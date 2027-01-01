@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import Annotated, Any, Literal, cast, get_type_hints
+from typing import Literal, cast, get_type_hints
 
 from fastmcp import FastMCP
-from pydantic import Field, JsonValue, StrictBool
+from pydantic import JsonValue, StrictBool
 
 from moneybin import error_codes
 from moneybin.config import get_settings
@@ -21,14 +21,10 @@ from moneybin.mcp.confirmation import (
 )
 from moneybin.mcp.decorator import mcp_tool
 from moneybin.mcp.direct_input import require_no_pending_input
+from moneybin.mcp.filters import LimitFilter
 from moneybin.mcp.remote.context import confirmation_context
-from moneybin.privacy.classified_envelope import build_classified_envelope
-from moneybin.privacy.introspection import PrivacyContractError
 from moneybin.privacy.metadata import (
-    ClassifiedValue,
     classified_value,
-    encoded_value,
-    formatted_text,
     mapping_value,
     public_literal,
     sequence_value,
@@ -42,12 +38,12 @@ from moneybin.privacy.payloads.taxonomy import (
     TaxonomyStateResult,
 )
 from moneybin.privacy.sensitivity import Sensitivity
-from moneybin.privacy.taxonomy import DataClass
 from moneybin.protocol.envelope import ResponseEnvelope, build_envelope
 from moneybin.protocol.pagination import (
     KeysetPosition,
-    decode_keyset_cursor,
-    encode_keyset_cursor,
+    paginate_keyset_from_tail,
+    read_cursor,
+    validate_tail_position,
 )
 from moneybin.protocol.write_contracts import (
     CategoryStateRequest,
@@ -83,52 +79,15 @@ def _taxonomy_position(
     filters: dict[str, object],
 ) -> KeysetPosition | None:
     """Decode and type-check a stable-ID taxonomy cursor."""
-    if cursor is None:
-        return None
-    try:
-        position = decode_keyset_cursor(
-            cursor,
-            namespace=_TAXONOMY_TOOL,
-            scope=_taxonomy_scope(view, filters),
-        )
-        if (
-            len(position.snapshot) != 1
-            or len(position.after) != 1
-            or not all(
-                type(value) is str for value in (*position.snapshot, *position.after)
-            )
-        ):
-            raise ValueError("invalid taxonomy key")
-        snapshot = cast(tuple[str], position.snapshot)
-        after = cast(tuple[str], position.after)
-        if after > snapshot:
-            raise ValueError("invalid taxonomy key order")
-        return position
-    except ValueError as exc:
-        raise UserError(
+    return read_cursor(
+        cursor,
+        namespace=_TAXONOMY_TOOL,
+        scope=_taxonomy_scope(view, filters),
+        invalid=UserError(
             "Invalid taxonomy pagination cursor.",
             code=error_codes.TAXONOMY_CURSOR_INVALID,
-        ) from exc
-
-
-def _taxonomy_envelope[T](
-    data: T,
-    *,
-    contract_type: type[Any],
-    total_count: int,
-    returned_count: int,
-    next_cursor: str | None,
-    actions: list[str],
-) -> ResponseEnvelope[T]:
-    """Build one dynamically classified taxonomy envelope."""
-    return build_classified_envelope(
-        data,
-        contract_type=contract_type,
-        total_count=total_count,
-        returned_count=returned_count,
-        next_cursor=next_cursor,
-        actions=actions,
-        has_more=next_cursor is not None,
+        ),
+        check=lambda position: validate_tail_position(position, key_length=1),
     )
 
 
@@ -145,8 +104,10 @@ def _category_rows(
     include_inactive: bool,
     query: str | None,
 ) -> list[CategoryRow]:
-    """Return deterministically filtered category rows."""
-    rows = service.get_all_categories(include_inactive=include_inactive).categories
+    """Return the matching categories in id order."""
+    rows = service.queries.get_all_categories(
+        include_inactive=include_inactive
+    ).categories
     selected = [
         row
         for row in rows
@@ -167,9 +128,9 @@ def _merchant_rows(
     service: CategorizationService,
     *,
     query: str | None,
-) -> tuple[list[MerchantRow], frozenset[str]]:
-    """Return filtered rows and the complete current merchant source ID set."""
-    rows = service.list_merchants().merchants
+) -> list[MerchantRow]:
+    """Return the matching merchants in id order."""
+    rows = service.queries.list_merchants().merchants
     selected = [
         row
         for row in rows
@@ -185,199 +146,20 @@ def _merchant_rows(
             query,
         )
     ]
-    return (
-        sorted(selected, key=lambda row: row.merchant_id),
-        frozenset(row.merchant_id for row in rows),
-    )
+    return sorted(selected, key=lambda row: row.merchant_id)
 
 
-def _taxonomy_row_id(row: CategoryRow | MerchantRow) -> str:
+def _taxonomy_row_key(row: CategoryRow | MerchantRow) -> tuple[str]:
     """Return the stable identifier used by taxonomy pagination."""
-    return row.category_id if isinstance(row, CategoryRow) else row.merchant_id
-
-
-def _taxonomy_page[T: CategoryRow | MerchantRow](
-    rows: list[T],
-    *,
-    view: Literal["categories", "merchants"],
-    filters: dict[str, object],
-    limit: int,
-    position: KeysetPosition | None,
-) -> tuple[list[T], str | None, int]:
-    """Page stable IDs within the initial high-water boundary."""
-    if position is None:
-        eligible = rows
-        total_count = len(rows)
-        snapshot = (_taxonomy_row_id(rows[-1]),) if rows else None
-    else:
-        snapshot = cast(tuple[str], position.snapshot)
-        after = cast(tuple[str], position.after)
-        eligible = [
-            row for row in rows if after[0] < _taxonomy_row_id(row) <= snapshot[0]
-        ]
-        total_count = position.total
-    page = eligible[:limit]
-    if len(eligible) <= limit or not page or snapshot is None:
-        return page, None, total_count
-    after_id = _taxonomy_row_id(page[-1])
-    return (
-        page,
-        encode_keyset_cursor(
-            namespace=_TAXONOMY_TOOL,
-            scope=_taxonomy_scope(view, filters),
-            snapshot=snapshot,
-            after=(after_id,),
-            total=total_count,
-        ),
-        total_count,
-    )
-
-
-def _encode_taxonomy_cursor_source(value: JsonValue) -> str:
-    """Reproduce the unchanged shared encoding from a fully classified source."""
-    source = cast(dict[str, Any], value)
-    return encode_keyset_cursor(
-        namespace=_TAXONOMY_TOOL,
-        scope=source["scope"],
-        snapshot=tuple(source["snapshot"]),
-        after=tuple(source["after"]),
-        total=source["total"],
-    )
-
-
-def _taxonomy_cursor_disclosure(
-    cursor: str,
-    *,
-    view: Literal["categories", "merchants"],
-    filters: dict[str, object],
-    merchant_ids: frozenset[str],
-) -> ClassifiedValue:
-    """Prove every dynamic cursor field, including the canonical search scope."""
-    position = decode_keyset_cursor(
-        cursor, namespace=_TAXONOMY_TOOL, scope=_taxonomy_scope(view, filters)
-    )
-    # An unsigned incoming snapshot can contain arbitrary text, not a minted ID.
-    if view == "merchants" and not all(
-        key in merchant_ids for key in (*position.snapshot, *position.after)
-    ):
-        raise PrivacyContractError(
-            "Merchant cursor keys lack current source provenance."
-        )
-    row_type = CategoryRow if view == "categories" else MerchantRow
-    hints = get_type_hints(row_type, include_extras=True)
-    id_contract = hints["category_id" if view == "categories" else "merchant_id"]
-    query_contract = hints["category" if view == "categories" else "raw_pattern"]
-    source = mapping_value({
-        "scope": mapping_value({
-            "view": public_literal("categories")
-            if view == "categories"
-            else public_literal("merchants"),
-            "include_inactive": classified_value(
-                filters["include_inactive"],
-                contract_type=get_type_hints(CategoryRow, include_extras=True)[
-                    "is_active"
-                ],
-            ),
-            "query": classified_value(filters["query"], contract_type=query_contract),
-        }),
-        "snapshot": sequence_value([
-            classified_value(item, contract_type=id_contract)
-            for item in position.snapshot
-        ]),
-        "after": sequence_value([
-            classified_value(item, contract_type=id_contract) for item in position.after
-        ]),
-        "total": classified_value(
-            position.total, contract_type=Annotated[int, DataClass.AGGREGATE]
-        ),
-    })
-    return encoded_value(cursor, source, _encode_taxonomy_cursor_source)
-
-
-def _taxonomy_actions(
-    *,
-    view: Literal["categories", "merchants"],
-    include_inactive: bool,
-    query: str | None,
-    filters: dict[str, object],
-    merchant_ids: frozenset[str],
-    limit: int,
-    next_cursor: str | None,
-) -> tuple[list[str], dict[str, ClassifiedValue]]:
-    """Preserve navigation text and prove its exact typed source components."""
-    maintenance = formatted_text(
-        "Use taxonomy_set with kind={kind} to maintain this taxonomy",
-        kind=public_literal("'category'")
-        if view == "categories"
-        else public_literal("'merchant'"),
-    )
-    actions = [cast(str, maintenance.value)]
-    facts = [maintenance]
-    disclosures = {}
-    if next_cursor is not None:
-        template = (
-            "Continue with taxonomy(view={view}, include_inactive={include_inactive}, "
-            "query={query}, limit={limit}, cursor='{cursor}')"
-        )
-        actions.append(
-            template.format(
-                view=repr(view),
-                include_inactive=repr(include_inactive),
-                query=repr(query),
-                limit=limit,
-                cursor=next_cursor,
-            )
-        )
-        try:
-            cursor_fact = _taxonomy_cursor_disclosure(
-                next_cursor, view=view, filters=filters, merchant_ids=merchant_ids
-            )
-            # The public input schema leaves query unannotated; follow the actual
-            # searched category or merchant fields, not the opaque cursor string.
-            query_contract = get_type_hints(
-                CategoryRow if view == "categories" else MerchantRow,
-                include_extras=True,
-            )["category" if view == "categories" else "raw_pattern"]
-            facts.append(
-                formatted_text(
-                    template,
-                    view=public_literal("'categories'")
-                    if view == "categories"
-                    else public_literal("'merchants'"),
-                    include_inactive=encoded_value(
-                        repr(include_inactive),
-                        classified_value(
-                            include_inactive,
-                            contract_type=Annotated[bool, DataClass.TXN_TYPE],
-                        ),
-                        repr,
-                    ),
-                    query=encoded_value(
-                        repr(query),
-                        classified_value(query, contract_type=query_contract),
-                        repr,
-                    ),
-                    limit=classified_value(
-                        limit, contract_type=Annotated[int, DataClass.AGGREGATE]
-                    ),
-                    cursor=cursor_fact,
-                )
-            )
-            disclosures["next_cursor"] = cursor_fact
-        except (PrivacyContractError, ValueError):
-            # Preserve the local cursor contract; remote egress refuses missing
-            # evidence if redaction would change any encoded source component.
-            return actions, {}
-    disclosures["actions"] = sequence_value(facts)
-    return actions, disclosures
+    return (row.category_id if isinstance(row, CategoryRow) else row.merchant_id,)
 
 
 @mcp_tool(dynamic_classification=True, maximum_sensitivity=Sensitivity.MEDIUM)
-def taxonomy_coarse(
+def taxonomy(
     view: Literal["categories", "merchants"] = "categories",
     include_inactive: StrictBool = False,
     query: str | None = None,
-    limit: Annotated[int, Field(strict=True, ge=1)] = 100,
+    limit: LimitFilter = 100,
     cursor: str | None = None,
 ) -> ResponseEnvelope[TaxonomyCoarsePayload]:
     """Read category taxonomy or merchant mappings with exact pagination."""
@@ -393,7 +175,6 @@ def taxonomy_coarse(
     }
     position = _taxonomy_position(cursor, view=view, filters=filters)
 
-    merchant_ids: frozenset[str] = frozenset()
     with get_database(read_only=True) as db:
         service = CategorizationService(db)
         if view == "categories":
@@ -402,58 +183,42 @@ def taxonomy_coarse(
                 include_inactive=bool(include_inactive),
                 query=canonical_query,
             )
-            page, next_cursor, total_count = _taxonomy_page(
+            page, next_cursor, total_count = paginate_keyset_from_tail(
                 rows,
-                view=view,
-                filters=filters,
                 limit=limit,
+                key_of=_taxonomy_row_key,
+                namespace=_TAXONOMY_TOOL,
+                scope=_taxonomy_scope(view, filters),
                 position=position,
             )
             payload: TaxonomyCoarsePayload = TaxonomyCategoriesView(rows=page)
-            contract_type = TaxonomyCategoriesView
         else:
-            rows, merchant_ids = _merchant_rows(service, query=canonical_query)
-            page, next_cursor, total_count = _taxonomy_page(
+            rows = _merchant_rows(service, query=canonical_query)
+            page, next_cursor, total_count = paginate_keyset_from_tail(
                 rows,
-                view=view,
-                filters=filters,
                 limit=limit,
+                key_of=_taxonomy_row_key,
+                namespace=_TAXONOMY_TOOL,
+                scope=_taxonomy_scope(view, filters),
                 position=position,
             )
             payload = TaxonomyMerchantsView(rows=page)
-            contract_type = TaxonomyMerchantsView
 
-    actions, disclosures = _taxonomy_actions(
-        view=view,
-        include_inactive=bool(include_inactive),
-        query=query,
-        filters=filters,
-        merchant_ids=merchant_ids,
-        limit=limit,
-        next_cursor=next_cursor,
+    maintenance = public_literal(
+        "Use taxonomy_set with kind='category' to maintain this taxonomy"
+        if view == "categories"
+        else "Use taxonomy_set with kind='merchant' to maintain this taxonomy"
     )
-    envelope = _taxonomy_envelope(
-        payload,
-        contract_type=contract_type,
+    envelope = build_envelope(
+        data=payload,
+        has_more=next_cursor is not None,
         total_count=total_count,
         returned_count=len(page),
         next_cursor=next_cursor,
-        actions=actions,
+        actions=[cast(str, maintenance.value)],
     )
-    envelope.metadata_disclosures = disclosures
+    envelope.metadata_disclosures = {"actions": sequence_value([maintenance])}
     return envelope
-
-
-def register_taxonomy_coarse_reads(mcp: FastMCP) -> None:
-    """Register the standard normalized taxonomy read."""
-    register(
-        mcp,
-        taxonomy_coarse,
-        "taxonomy",
-        "Read categories or merchant mappings with deterministic filtering and "
-        "exact cursor pagination.",
-        privacy_actor="taxonomy",
-    )
 
 
 def _to_taxonomy_target(request: TaxonomyStateRequest) -> TaxonomyStateTarget:
@@ -486,6 +251,22 @@ def _to_taxonomy_target(request: TaxonomyStateRequest) -> TaxonomyStateTarget:
         match_type=request.match_type,
         category=request.category,
         subcategory=request.subcategory,
+        # An explicit null clears a category; a pattern or name has no null to set.
+        omitted=frozenset(
+            field
+            for field in (
+                "raw_pattern",
+                "canonical_name",
+                "match_type",
+                "category",
+                "subcategory",
+            )
+            if field not in request.model_fields_set
+            or (
+                field in {"raw_pattern", "canonical_name"}
+                and getattr(request, field) is None
+            )
+        ),
     )
 
 
@@ -526,7 +307,12 @@ def _taxonomy_binding(
         )
     )
     arguments: dict[str, JsonValue] = {
-        "items": [cast(JsonValue, item.model_dump(mode="json")) for item in items],
+        # An omitted merchant field is kept and a null one cleared, so the two
+        # must not bind alike.
+        "items": [
+            cast(JsonValue, item.model_dump(mode="json", exclude_unset=True))
+            for item in items
+        ],
         "before_state": cast(JsonValue, before_state),
     }
     resolved_ids: list[str] = []
@@ -565,7 +351,7 @@ def _preview_taxonomy_targets(
 ) -> TaxonomyTargetPlan:
     """Preflight one taxonomy batch on a read-only connection."""
     with get_database(read_only=True) as db:
-        return CategorizationService(db).plan_taxonomy_targets(targets)
+        return CategorizationService(db).applier.plan_taxonomy_targets(targets)
 
 
 def _apply_taxonomy_targets(
@@ -616,7 +402,7 @@ def _apply_taxonomy_targets(
 
 
 @mcp_tool(read_only=False, destructive=True, idempotent=True)
-async def taxonomy_set_coarse(
+async def taxonomy_set(
     items: list[TaxonomyStateRequest],
     confirmation_token: str | None = None,
 ) -> ResponseEnvelope[TaxonomySetPayload]:
@@ -681,15 +467,24 @@ async def taxonomy_set_coarse(
     return envelope
 
 
-def register_taxonomy_coarse_writes(mcp: FastMCP) -> None:
-    """Register the standard taxonomy target-state batch."""
+def register_taxonomy_tools(mcp: FastMCP) -> None:
+    """Register the standard taxonomy read and target-state boundaries."""
     register(
         mcp,
-        taxonomy_set_coarse,
+        taxonomy,
+        "taxonomy",
+        "Read categories or merchant mappings with deterministic filtering and "
+        "exact cursor pagination.",
+    )
+    register(
+        mcp,
+        taxonomy_set,
         "taxonomy_set",
         "Atomically declare category, merchant, and imported category-term "
         "target states. Categories are present, inactive, or absent; merchant "
-        "mappings present or absent; imported terms (kind='source_category', "
+        "mappings present (with merchant_id, edited in place: fields you omit "
+        "are kept) or absent; imported terms "
+        "(kind='source_category', "
         "listed by reviews(kind='source_categories')) present, mapped to a "
         "category that may be one the same batch creates, ignored, or absent. "
         "A changed term re-categorizes its transactions at once; results report "
@@ -698,11 +493,4 @@ def register_taxonomy_coarse_writes(mcp: FastMCP) -> None:
         "system_audit_undo(operation_id=...). "
         "The tool advertises maximum destructive risk and confirms only batches "
         "containing a resolved hard delete.",
-        privacy_actor="taxonomy_set",
     )
-
-
-def register_taxonomy_tools(mcp: FastMCP) -> None:
-    """Register the standard taxonomy read and target-state boundaries."""
-    register_taxonomy_coarse_reads(mcp)
-    register_taxonomy_coarse_writes(mcp)

@@ -72,9 +72,7 @@ CREATE TABLE IF NOT EXISTS app.proposed_rules (
     proposed_rule_id VARCHAR PRIMARY KEY,  -- 12-char truncated UUID4 hex
     merchant_pattern VARCHAR NOT NULL,     -- Pattern to match: canonical merchant name or cleaned description
     match_type VARCHAR DEFAULT 'contains', -- How the pattern is matched: contains, exact, or regex
-    category VARCHAR NOT NULL,             -- DEPRECATED in V014 (Phase 1 dual-write): display snapshot; category_id is canonical
-    subcategory VARCHAR,                   -- DEPRECATED in V014 (Phase 1 dual-write): display snapshot; category_id is canonical
-    category_id VARCHAR,                   -- FK to core.dim_categories.category_id (added in PR #174); NULL only for orphaned legacy rows
+    category_id VARCHAR NOT NULL,          -- FK to core.dim_categories.category_id; the name is read from there
     status VARCHAR DEFAULT 'pending',      -- Lifecycle: tracking, pending, approved, rejected, superseded
     trigger_count INTEGER DEFAULT 1,       -- Number of categorizations that triggered or reinforced this proposal
     source VARCHAR DEFAULT 'pattern_detection', -- How the proposal was generated: pattern_detection or ml
@@ -84,8 +82,6 @@ CREATE TABLE IF NOT EXISTS app.proposed_rules (
     decided_by VARCHAR                     -- Who decided: 'user' or NULL if still pending
 );
 ```
-
-> **PR #174 migration note.** The category text columns are dual-write display snapshots; `category_id` is the canonical reference. Phase 2 (post-launch) drops the text columns.
 
 ### `app.categorization_rules` (existing, no schema changes)
 
@@ -140,7 +136,7 @@ To guard against this, the description/memo fallback path checks the invented pa
 
 This floor applies **only to machine-invented patterns** from the description/memo fallback. A user-authored `app.user_merchants.raw_pattern` is never touched — the guard protects the inference, not the human's own judgment.
 
-The floor is implemented once (`_shared.is_unselective_contains`) and shared by two call sites: this pattern-extraction step (`AutoRuleService._invented_match_type`) and direct rule authoring through `transactions_categorize_rules_set(rules=[...])` / `moneybin transactions categorize rules create` (`MatchApplier.create_rules_core`). An agent or user creating a rule directly is refused the same short `contains` pattern. The MCP item declares `kind="rule"`, `state="present"`, a `matcher`, category, and priority.
+The floor is implemented once (`_shared.is_unselective_contains`) and shared by two call sites: this pattern-extraction step (`AutoRuleService._invented_match_type`) and direct rule authoring through `transactions_categorize_rules_set(rules=[...])` / `moneybin transactions categorize rules create` (both through `MatchApplier.plan_rule_targets`). An agent or user creating a rule directly is refused the same short `contains` pattern. The MCP item declares `kind="rule"`, `state="present"`, a `matcher`, category, and priority.
 
 ### Deduplication
 
@@ -166,7 +162,7 @@ The auto-rule engine hooks into the categorization service layer, which is share
 
 | Hook point | Trigger |
 |---|---|
-| `CategorizationService.categorize_items()` (in `src/moneybin/services/categorization/`) | Batch categorization via `transactions_categorize_commit` MCP tool or `moneybin transactions categorize commit` CLI |
+| `CategorizationOrchestrator.categorize_items()` (in `src/moneybin/services/categorization/`) | Batch categorization via `transactions_categorize_commit` MCP tool or `moneybin transactions categorize commit` CLI |
 
 **CLI parity:** CLI commands use the same service layer as MCP tools. Same code path, not a separate implementation.
 
@@ -311,7 +307,7 @@ Env var overrides:
 
 - Existing rule engine (`app.categorization_rules`, rule evaluation logic)
 - Existing merchant normalization (`core.dim_merchants`, canonical name resolution)
-- Existing categorization service layer (`CategorizationService.categorize_items()` in `src/moneybin/services/categorization/`, backing `transactions_categorize_commit` MCP tool — service was split into a facade + collaborators in PR #155)
+- Existing categorization service layer (`CategorizationOrchestrator.categorize_items()` in `src/moneybin/services/categorization/`, backing `transactions_categorize_commit` MCP tool — service was split into a facade + collaborators in PR #155)
 - Database migration system (`database-migration.md`) for `app.proposed_rules` table creation
 
 ## Out of Scope

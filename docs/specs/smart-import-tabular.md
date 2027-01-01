@@ -216,7 +216,7 @@ Converts the file into a format-agnostic Polars DataFrame.
     the wrong 50k-row file silently is worse than rejecting it loudly.
 - Use `polars.read_csv()` with detected delimiter, encoding, skip_rows.
 
-**Excel reader (.xlsx):**
+**Excel reader (.xlsx, .xls):**
 
 - Sheet selection: if `--sheet` specified, use it. Otherwise list sheets with row counts,
   pick the one with the most data rows. If ambiguous (multiple sheets with similar row
@@ -226,8 +226,8 @@ Converts the file into a format-agnostic Polars DataFrame.
 - Cell values: use the raw/computed value, not the display format. A date stored as an
   Excel serial number gets converted to a date. Currency-formatted cells yield the
   numeric value. Formula cells yield the computed result.
-- Use `polars.read_excel()` (delegates to `openpyxl`).
-- Legacy `.xls` support deferred — note as future enhancement.
+- Use `fastexcel` for every read, directly or through `polars.read_excel()`. It reads
+  both formats, so both choose the sheet and the header row the same way.
 
 **Parquet reader:**
 
@@ -653,8 +653,8 @@ CREATE TABLE raw.tabular_transactions (
        Parquet, Feather). Each row represents a single transaction as extracted from the
        source file with minimal transformation — amounts are sign-normalized but all
        original values are preserved for audit. */
-    transaction_id VARCHAR NOT NULL,            -- Deterministic identifier: source_transaction_id when available, else SHA-256 hash of date|amount|description|account_id|row_number
-    account_id VARCHAR NOT NULL,                -- Source-system account identifier; for multi-account files extracted from per-row account column, for single-account files provided or generated <!-- NOTE: should not be a slug of account_name. See testing-synthetic-data.md for corrected semantics. -->
+    transaction_id VARCHAR NOT NULL,            -- Deterministic identifier: source_transaction_id when available, else SHA-256 hash of date|amount|description|source_account_key|row_number
+    source_account_key VARCHAR NOT NULL,                -- Source-system account identifier; for multi-account files extracted from per-row account column, for single-account files provided or generated <!-- NOTE: should not be a slug of account_name. See testing-synthetic-data.md for corrected semantics. -->
     transaction_date DATE NOT NULL,             -- Primary transaction date parsed from source using detected or specified date format
     post_date DATE,                             -- Settlement or posting date when distinct from transaction date; NULL if source provides only one date
     amount DECIMAL(18, 2) NOT NULL,             -- Normalized amount: negative = expense, positive = income regardless of source sign convention
@@ -679,7 +679,7 @@ CREATE TABLE raw.tabular_transactions (
     row_number INTEGER,                         -- 1-based row/line number in the source file; invaluable for debugging import issues and deterministic hash generation
     extracted_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP, -- Timestamp when the extraction pipeline processed this record
     loaded_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,    -- Timestamp when this record was written to the raw table
-    PRIMARY KEY (transaction_id, account_id, source_file)
+    PRIMARY KEY (transaction_id, source_account_key, source_file)
 );
 
 CREATE TABLE raw.tabular_accounts (
@@ -687,21 +687,22 @@ CREATE TABLE raw.tabular_accounts (
        record is created from the --new-account flag. For multi-account files (Tiller,
        Mint), one record per unique account found in the data. Account numbers are stored
        here (not per-transaction) and masked at the application layer for display. */
-    account_id VARCHAR NOT NULL,                -- Source-system account identifier; not derived from account_name <!-- NOTE: should not be a slug. See testing-synthetic-data.md for corrected semantics. -->
+    source_account_key VARCHAR NOT NULL,                -- Source-system account identifier; not derived from account_name <!-- NOTE: should not be a slug. See testing-synthetic-data.md for corrected semantics. -->
     account_name VARCHAR NOT NULL,              -- Human-readable account label provided by user or extracted from multi-account file
     account_label VARCHAR,                      -- Display-safe form of account_name for core.dim_accounts.account_name: trailing last-four token dropped, embedded account numbers masked. NULL when no human authored a name and the importer synthesized one from the filename
     account_number VARCHAR,                     -- Full account number if available in source; stored encrypted at rest, masked at application layer for all output
     account_number_masked VARCHAR,              -- Last 4 digits for display (e.g. "...4521"); derived from account_number or extracted directly if source only provides masked
     account_type VARCHAR,                       -- Account type if known (e.g. checking, savings, credit, brokerage, investment)
     institution_name VARCHAR,                   -- Financial institution name from format metadata, source file content, or user input
-    currency VARCHAR,                           -- Default currency for this account if known (ISO 4217 code)
+    currency VARCHAR,                           -- Currency the file states for this account, if any (ISO 4217 code)
     source_file VARCHAR NOT NULL,               -- Absolute path to the imported file that created or updated this account record
     source_type VARCHAR NOT NULL,               -- Import pathway that produced this record: csv, tsv, excel, parquet, feather, pipe
     source_origin VARCHAR NOT NULL,             -- Institution/connection/format that produced this data; matches the format name for tabular imports
     import_id VARCHAR NOT NULL,                 -- UUID linking this row to its import batch in app.import_log; enables import reverting and history
     extracted_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP, -- Timestamp when the extraction pipeline processed this record
     loaded_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,    -- Timestamp when this record was written to the raw table
-    PRIMARY KEY (account_id, source_file)
+    default_currency VARCHAR,                   -- Home currency at first import, used only when nothing else states the account's currency
+    PRIMARY KEY (source_account_key, source_file)
 );
 ```
 
@@ -1202,23 +1203,29 @@ Confirming a file the import log already holds loads nothing and returns
 ### `import_preview` — preview file structure
 
 ```python
-def import_preview(file_path: str, mapping: dict[str, str] | None = None) -> PreviewResult:
+def import_preview(
+    file_path: str,
+    mapping: dict[str, str] | None = None,
+    sheet: str | None = None,
+    date_format: str | None = None,
+    number_format: NumberFormatType | None = None,
+) -> PreviewResult:
     # Returns: headers, sample_rows, detected_format, delimiter, encoding,
-    #          sheet_names (Excel), row_count_estimate, has_header, skip_rows,
-    #          rows_in_file (row-count reconciliation), header_row_looks_like_data
-    #          (structural red flag — forces confidence to low)
+    #          sheet, other_sheets (Excel), row_count_estimate, has_header, skip_rows,
+    #          rows_in_file (row-count reconciliation)
 ```
+
+The preview runs the import's own read, saved-format match and layout decision, so the
+columns, date format, signs and row count it reports are the ones an import would use.
+It loads nothing, and it stops with the same question or error the import would.
 
 `mapping` is a partial field→column override — the same partial-merge
 validation `resolve_or_confirm`'s Override signal uses (Req 11): unrecognized
 destination fields or absent source columns raise. A validated override
-resolves the detected ambiguity and reports `confidence="high"` — except on the
-two facts an override does not answer. `header_row_looks_like_data` is orthogonal
-to the column mapping (a real transaction row was consumed as column names), so
-that structural red flag keeps the tier at `low` and the confirm gate armed; an
-override cannot clear it. A date column whose values nothing could parse
-(`date_format is None`) likewise keeps the detector's own tier, because remapping
-the column does not change how its values read.
+resolves the detected ambiguity and reports `confidence="high"` — except when
+nothing could parse the date column's values (`date_format is None`), which keeps
+the detector's own tier, because remapping the column does not change how its
+values read.
 An override that changes the amount shape also re-derives `sign_convention` and
 drops samples for the retired destination, so the persisted plan never carries a
 split rule against a single `amount` column. Staged previews are immutable
@@ -1348,7 +1355,7 @@ skip_trailing_patterns: null
 | Delimiter sniffing | `csv.Sniffer` (stdlib) | Built for exactly this; no dependency needed |
 | Encoding detection | `charset-normalizer` | Standard (used by `requests`); better than `chardet` |
 | CSV/TSV/pipe reading | `polars.read_csv()` | Already a project dependency; handles delimiter, encoding, skip_rows |
-| Excel reading | `polars.read_excel()` → `openpyxl` | Polars delegates to openpyxl for .xlsx; one API surface |
+| Excel reading | `polars.read_excel()` → `fastexcel` | One engine for .xlsx and legacy .xls |
 | Parquet reading | `polars.read_parquet()` | Native, zero-copy, Arrow-backed |
 | Feather/IPC reading | `polars.read_ipc()` | Arrow-native, zero-copy |
 | Date parsing | `polars.Expr.str.strptime()` | Vectorized; no row-by-row Python datetime parsing |
@@ -1366,10 +1373,9 @@ storage. The format-agnostic boundary is a Polars DataFrame.
 
 | Package | Purpose | Notes |
 |---|---|---|
-| `openpyxl` | Excel (.xlsx) reading via Polars | Required for Excel support |
+| `fastexcel` | Excel (.xlsx, .xls) reading, also via Polars | Required for Excel support |
 
-`charset-normalizer` is likely already a transitive dependency via `requests`. `xlrd`
-(legacy `.xls`) deferred.
+`charset-normalizer` is likely already a transitive dependency via `requests`.
 
 ---
 
@@ -1495,7 +1501,7 @@ a bulletproof importer matters more than shipping early.
 | 2 | TSV (tab-delimited) | Tab delimiter sniffing |
 | 3 | Pipe-delimited text | Pipe delimiter sniffing |
 | 4 | Semicolon-delimited CSV (European convention) | Semicolon delimiter sniffing |
-| 5 | Excel (.xlsx) single sheet | Basic Excel reading via openpyxl |
+| 5 | Excel (.xlsx) single sheet | Basic Excel reading |
 | 6 | Parquet with typed columns | Schema preservation, minimal detection |
 | 7 | Feather/Arrow IPC with typed columns | Arrow-native reading, schema preservation |
 
@@ -1669,7 +1675,7 @@ is catastrophic. Fixtures are the primary defense against regression.
 | Package | Purpose |
 |---|---|
 | `polars` | DataFrame operations, all file readers (existing dependency) |
-| `openpyxl` | Excel .xlsx reading via `polars.read_excel()` (**new dependency**) |
+| `fastexcel` | Excel .xlsx and .xls reading, also via `polars.read_excel()` (**new dependency**) |
 | `pyyaml` | Built-in format YAML files (existing dependency) |
 | `duckdb` | Database storage and queries (existing dependency) |
 | `pydantic` | `TabularFormat` model, validation (existing dependency) |
@@ -1679,12 +1685,6 @@ is catastrophic. Fixtures are the primary defense against regression.
 | Package | Purpose |
 |---|---|
 | `charset-normalizer` | Encoding detection (transitive via `requests`) |
-
-### Deferred
-
-| Package | Purpose | When |
-|---|---|---|
-| `xlrd` | Legacy Excel .xls reading | If .xls demand materializes |
 
 ---
 
@@ -1792,7 +1792,6 @@ silently changing financial data:
 | JSON / JSONL import | JSON's nested data types (objects, arrays) map better to DuckDB's native STRUCT/LIST/MAP types than to a flattened tabular DataFrame. A future JSON importer should leverage `duckdb.read_json_auto()` for native type inference rather than squeezing through the tabular pipeline. Separate spec when needed. |
 | Investment transaction routing | Architecture supports it (field alias table, routing hook). Implementation deferred to M1J. |
 | Partitioned Parquet datasets | Single-file Parquet in v1. `polars.read_parquet()` accepts globs — minimal lift when needed. |
-| Legacy Excel (.xls) | `.xlsx` is universal for modern exports. Add `xlrd` if demand materializes. |
 | Compressed files (.csv.gz, .zip) | Polars can read gzipped CSV natively. ZIP requires extraction logic. Defer and add incrementally. |
 | Fixed-width text files | Different detection approach (column positions, not delimiters). Niche — legacy mainframe exports. |
 | Password-protected files | User unlocks before import. Per `smart-import-overview.md` out-of-scope. |
@@ -1810,7 +1809,6 @@ Noted for future specs or incremental improvements, not part of v1.
 - **JSON / JSONL import** — separate extractor using `duckdb.read_json_auto()` for native nested type support (STRUCT, LIST, MAP). Should handle both flat array-of-objects and nested API response shapes ergonomically rather than forcing through tabular flattening
 - **Partitioned Parquet support** — directory-of-files with `year=`/`month=` partitions
 - **Compressed file support** — `.csv.gz` (Polars native), `.zip` (extraction + routing)
-- **Legacy .xls** — add `xlrd` dependency
 - **Google Sheets API** — direct import without export step (connector, not file import)
 - **YNAB API connector** — full migration including budgets and category hierarchy
 - **Beancount native parser** — `.beancount` file parsing preserving lots, prices, metadata

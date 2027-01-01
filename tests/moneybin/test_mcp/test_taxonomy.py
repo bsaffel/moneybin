@@ -10,10 +10,9 @@ import pytest
 
 from moneybin import error_codes
 from moneybin.mcp.tools.taxonomy import (
-    register_taxonomy_coarse_reads,
-    register_taxonomy_coarse_writes,
-    taxonomy_coarse,
-    taxonomy_set_coarse,
+    register_taxonomy_tools,
+    taxonomy,
+    taxonomy_set,
 )
 from moneybin.privacy.payloads.categories import (
     CategoriesPayload,
@@ -21,13 +20,14 @@ from moneybin.privacy.payloads.categories import (
     MerchantRow,
     MerchantsPayload,
 )
-from moneybin.protocol.pagination import encode_keyset_cursor
+from moneybin.protocol.pagination import NEXT_PAGE_ACTION, encode_keyset_cursor
 from moneybin.protocol.write_contracts import (
     CategoryStateRequest,
     MerchantStateRequest,
     SourceCategoryStateRequest,
 )
 from moneybin.services.categorization import CategorizationService
+from moneybin.services.categorization.queries import CategorizationQueries
 
 from .schema_assertions import (
     assert_literal_values,
@@ -40,12 +40,12 @@ pytestmark = pytest.mark.usefixtures("mcp_db")
 
 
 async def test_taxonomy_projects_categories_and_merchants() -> None:
-    assert (await taxonomy_coarse(view="categories")).data.kind == "categories"
-    assert (await taxonomy_coarse(view="merchants")).data.kind == "merchants"
+    assert (await taxonomy(view="categories")).data.kind == "categories"
+    assert (await taxonomy(view="merchants")).data.kind == "merchants"
 
 
 async def test_taxonomy_batch_routes_category_and_merchant_targets() -> None:
-    response = await taxonomy_set_coarse(
+    response = await taxonomy_set(
         items=[
             CategoryStateRequest(
                 kind="category",
@@ -66,6 +66,60 @@ async def test_taxonomy_batch_routes_category_and_merchant_targets() -> None:
         "category",
         "merchant",
     ]
+
+
+def _cafe_merchant(category: str) -> MerchantStateRequest:
+    return MerchantStateRequest(
+        kind="merchant",
+        state="present",
+        raw_pattern="TASK 6 CAFE",
+        canonical_name="Task 6 Cafe",
+        category=category,
+    )
+
+
+async def test_taxonomy_merchant_category_ignores_letter_case() -> None:
+    """A category matched in another case is saved by its id, new or existing."""
+    new = CategoryStateRequest(
+        kind="category", state="present", category="Task 6 Dining"
+    )
+    for items in (
+        [new, _cafe_merchant("task 6 dining")],
+        [_cafe_merchant("TASK 6 DINING")],
+    ):
+        response = await taxonomy_set(items=items)
+        assert response.error is None or (
+            response.error.code == error_codes.MUTATION_NOTHING_TO_DO
+        )
+
+    (merchant,) = (await taxonomy(view="merchants")).data.rows
+    assert merchant.category == "Task 6 Dining"
+    assert merchant.category_id is not None
+
+
+async def test_taxonomy_refuses_a_merchant_for_an_unusable_category() -> None:
+    new = CategoryStateRequest(
+        kind="category", state="present", category="Task 6 Dining"
+    )
+    created = await taxonomy_set(items=[new])
+    typo = await taxonomy_set(items=[_cafe_merchant("Task 6 Dinning")])
+    inactive = await taxonomy_set(
+        items=[
+            CategoryStateRequest(
+                kind="category",
+                state="inactive",
+                category_id=created.data.results[0].target_id,
+            ),
+            _cafe_merchant("Task 6 Dining"),
+        ]
+    )
+
+    for response in (typo, inactive):
+        assert response.error is not None
+        assert response.error.code == error_codes.TAXONOMY_CATEGORY_REFERENCE_NOT_FOUND
+    assert typo.error is not None
+    assert "Task 6 Dining" in typo.error.message
+    assert (await taxonomy(view="merchants")).data.rows == []
 
 
 def _import_coffee_term() -> None:
@@ -98,17 +152,17 @@ _COFFEE_TERM: dict[str, Any] = {
 
 async def test_source_category_round_trip_from_review_to_removal() -> None:
     """A pending term is mapped in one batch, read back as history, then removed."""
-    from moneybin.mcp.tools.reviews import reviews_coarse
+    from moneybin.mcp.tools.reviews import reviews
     from moneybin.mcp.tools.system import system_audit_undo
 
     _import_coffee_term()
-    pending = await reviews_coarse(kind="source_categories", status="pending")
+    pending = await reviews(kind="source_categories", status="pending")
     (row,) = pending.data.rows
     assert row.details.source_category_code == "Coffee Shops"
     assert row.details.transaction_count == 1
     assert any("taxonomy_set" in action for action in pending.actions)
 
-    mapped = await taxonomy_set_coarse(
+    mapped = await taxonomy_set(
         items=[
             CategoryStateRequest(kind="category", state="present", category="Coffee"),
             SourceCategoryStateRequest(
@@ -123,36 +177,34 @@ async def test_source_category_round_trip_from_review_to_removal() -> None:
         True,
         1,
     )
-    assert (await reviews_coarse(kind="source_categories")).data.rows == []
-    (history,) = (
-        await reviews_coarse(kind="source_categories", status="history")
-    ).data.rows
+    assert (await reviews(kind="source_categories")).data.rows == []
+    (history,) = (await reviews(kind="source_categories", status="history")).data.rows
     assert (history.details.target_state, history.details.category) == (
         "present",
         "Coffee",
     )
 
-    first = await taxonomy_set_coarse(
+    first = await taxonomy_set(
         items=[SourceCategoryStateRequest(**_COFFEE_TERM, state="absent")]
     )
     assert first.error is not None
-    removed = await taxonomy_set_coarse(
+    removed = await taxonomy_set(
         items=[SourceCategoryStateRequest(**_COFFEE_TERM, state="absent")],
         confirmation_token=first.error.details["confirmation_token"],
     )
     assert removed.error is None
     assert removed.data.results[0].recategorized == 1
-    assert len((await reviews_coarse(kind="source_categories")).data.rows) == 1
+    assert len((await reviews(kind="source_categories")).data.rows) == 1
 
     undo = await system_audit_undo(removed.data.operation_id)
     assert undo.error is None
-    assert (await reviews_coarse(kind="source_categories")).data.rows == []
+    assert (await reviews(kind="source_categories")).data.rows == []
 
 
 async def test_source_category_history_pages_more_than_one_curated_term() -> None:
     """History orders by the term, so several curated terms read back together."""
     from moneybin.database import get_database
-    from moneybin.mcp.tools.reviews import reviews_coarse
+    from moneybin.mcp.tools.reviews import reviews
 
     _import_coffee_term()
     with get_database(read_only=False) as db:
@@ -164,7 +216,7 @@ async def test_source_category_history_pages_more_than_one_curated_term() -> Non
             "INSERT INTO core.fct_transactions (transaction_id, amount, "
             "transaction_date) VALUES ('t2', -9.00, '2026-01-02')"
         )
-    mapped = await taxonomy_set_coarse(
+    mapped = await taxonomy_set(
         items=[
             CategoryStateRequest(kind="category", state="present", category="Coffee"),
             SourceCategoryStateRequest(
@@ -180,7 +232,7 @@ async def test_source_category_history_pages_more_than_one_curated_term() -> Non
     )
     assert mapped.error is None
 
-    history = await reviews_coarse(kind="source_categories", status="history")
+    history = await reviews(kind="source_categories", status="history")
 
     assert history.error is None
     assert [row.details.source_category_code for row in history.data.rows] == [
@@ -203,8 +255,8 @@ async def test_source_category_binding_names_the_resolved_destination() -> None:
     )
     with get_database(read_only=False) as db:
         service = CategorizationService(db)
-        category_id = service.create_category("Coffee", actor="test")
-        plan = service.plan_taxonomy_targets([_to_taxonomy_target(request)])
+        category_id = service.applier.create_category("Coffee", actor="test")
+        plan = service.applier.plan_taxonomy_targets([_to_taxonomy_target(request)])
 
     assert category_id in _taxonomy_binding([request], plan).resolved_ids
 
@@ -227,7 +279,7 @@ def test_source_category_request_rejects_a_misplaced_target(
 
 
 async def test_taxonomy_merchant_absent_is_audited_and_undoable() -> None:
-    created = await taxonomy_set_coarse(
+    created = await taxonomy_set(
         items=[
             MerchantStateRequest(
                 kind="merchant",
@@ -240,7 +292,7 @@ async def test_taxonomy_merchant_absent_is_audited_and_undoable() -> None:
     merchant_id = created.data.results[0].target_id
     assert merchant_id is not None
 
-    first = await taxonomy_set_coarse(
+    first = await taxonomy_set(
         items=[
             MerchantStateRequest(
                 kind="merchant",
@@ -251,7 +303,7 @@ async def test_taxonomy_merchant_absent_is_audited_and_undoable() -> None:
     )
     assert first.error is not None
     token = first.error.details["confirmation_token"]
-    removed = await taxonomy_set_coarse(
+    removed = await taxonomy_set(
         items=[
             MerchantStateRequest(
                 kind="merchant",
@@ -263,19 +315,127 @@ async def test_taxonomy_merchant_absent_is_audited_and_undoable() -> None:
     )
     assert removed.error is None
 
-    rows = (await taxonomy_coarse(view="merchants")).data.rows
+    rows = (await taxonomy(view="merchants")).data.rows
     assert merchant_id not in {row.merchant_id for row in rows}
 
     from moneybin.mcp.tools.system import system_audit_undo
 
     undo = await system_audit_undo(removed.data.operation_id)
     assert undo.error is None
-    restored = (await taxonomy_coarse(view="merchants")).data.rows
+    restored = (await taxonomy(view="merchants")).data.rows
     assert merchant_id in {row.merchant_id for row in restored}
 
 
+async def test_taxonomy_merchant_id_edits_in_place_and_keeps_omitted_fields() -> None:
+    created = await taxonomy_set(
+        items=[
+            CategoryStateRequest(
+                kind="category", state="present", category="Task 6 Dining"
+            ),
+            _cafe_merchant("Task 6 Dining"),
+        ]
+    )
+    merchant_id = created.data.results[1].target_id
+
+    edited = await taxonomy_set(
+        items=[
+            MerchantStateRequest(
+                kind="merchant",
+                state="present",
+                merchant_id=merchant_id,
+                raw_pattern="TASK 6 CAFETERIA",
+                canonical_name="Task 6 Cafeteria",
+            )
+        ]
+    )
+
+    assert edited.error is None
+    (row,) = (await taxonomy(view="merchants")).data.rows
+    assert (row.merchant_id, row.raw_pattern, row.canonical_name, row.category) == (
+        merchant_id,
+        "TASK 6 CAFETERIA",
+        "Task 6 Cafeteria",
+        "Task 6 Dining",
+    )
+
+    cleared = await taxonomy_set(
+        items=[
+            MerchantStateRequest(
+                kind="merchant",
+                state="present",
+                merchant_id=merchant_id,
+                category=None,
+            )
+        ]
+    )
+    assert cleared.error is None
+    (row,) = (await taxonomy(view="merchants")).data.rows
+    assert row.category is None
+
+
+async def test_taxonomy_renames_a_learned_mapping_without_a_pattern() -> None:
+    from moneybin.database import get_database
+
+    with get_database(read_only=False) as db:
+        merchant_id = CategorizationService(db).create_merchant(
+            None, "Task 6 Learned", exemplars=["TASK 6 LEARNED 1"]
+        )
+
+    renamed = await taxonomy_set(
+        items=[
+            MerchantStateRequest(
+                kind="merchant",
+                state="present",
+                merchant_id=merchant_id,
+                canonical_name="Task 6 Renamed",
+            )
+        ]
+    )
+
+    assert renamed.error is None
+    (row,) = (await taxonomy(view="merchants")).data.rows
+    assert (row.canonical_name, row.match_type) == ("Task 6 Renamed", "oneOf")
+
+
+async def test_taxonomy_moves_a_merchant_off_a_category_the_batch_removes() -> None:
+    created = await taxonomy_set(
+        items=[
+            CategoryStateRequest(
+                kind="category", state="present", category="Task 6 Old"
+            ),
+            CategoryStateRequest(
+                kind="category", state="present", category="Task 6 New"
+            ),
+            _cafe_merchant("Task 6 Old"),
+        ]
+    )
+    old_id, _, merchant_id = (r.target_id for r in created.data.results)
+
+    def batch(**fields: Any) -> list[CategoryStateRequest | MerchantStateRequest]:
+        return [
+            MerchantStateRequest(
+                kind="merchant", state="present", merchant_id=merchant_id, **fields
+            ),
+            CategoryStateRequest(kind="category", state="absent", category_id=old_id),
+        ]
+
+    first = await taxonomy_set(items=batch(category="Task 6 New"))
+    assert first.error is not None
+    assert first.error.code == error_codes.MUTATION_CONFIRMATION_REQUIRED
+    assert first.error.details["blast_radius"]["hard_deletes"] == 1
+    token = first.error.details["confirmation_token"]
+
+    # The token covers keeping the subcategory, not an explicit null.
+    altered = await taxonomy_set(
+        items=batch(category="Task 6 New", subcategory=None),
+        confirmation_token=token,
+    )
+    assert altered.error is not None
+    assert altered.error.code == error_codes.MUTATION_CONFIRMATION_MISMATCH
+
+
 async def test_taxonomy_category_absent_is_audited_and_undoable() -> None:
-    created = await taxonomy_set_coarse(
+    created = await taxonomy_set(
         items=[
             CategoryStateRequest(
                 kind="category",
@@ -287,7 +447,7 @@ async def test_taxonomy_category_absent_is_audited_and_undoable() -> None:
     category_id = created.data.results[0].target_id
     assert category_id is not None
 
-    first = await taxonomy_set_coarse(
+    first = await taxonomy_set(
         items=[
             CategoryStateRequest(
                 kind="category",
@@ -298,7 +458,7 @@ async def test_taxonomy_category_absent_is_audited_and_undoable() -> None:
     )
     assert first.error is not None
     token = first.error.details["confirmation_token"]
-    removed = await taxonomy_set_coarse(
+    removed = await taxonomy_set(
         items=[
             CategoryStateRequest(
                 kind="category",
@@ -309,21 +469,19 @@ async def test_taxonomy_category_absent_is_audited_and_undoable() -> None:
         confirmation_token=token,
     )
     assert removed.error is None
-    rows = (await taxonomy_coarse(view="categories", include_inactive=True)).data.rows
+    rows = (await taxonomy(view="categories", include_inactive=True)).data.rows
     assert category_id not in {row.category_id for row in rows}
 
     from moneybin.mcp.tools.system import system_audit_undo
 
     undo = await system_audit_undo(removed.data.operation_id)
     assert undo.error is None
-    restored = (
-        await taxonomy_coarse(view="categories", include_inactive=True)
-    ).data.rows
+    restored = (await taxonomy(view="categories", include_inactive=True)).data.rows
     assert category_id in {row.category_id for row in restored}
 
 
 async def test_taxonomy_category_delete_preflights_usage_before_confirmation() -> None:
-    created = await taxonomy_set_coarse(
+    created = await taxonomy_set(
         items=[
             CategoryStateRequest(
                 kind="category",
@@ -342,7 +500,7 @@ async def test_taxonomy_category_delete_preflights_usage_before_confirmation() -
     category_id = created.data.results[0].target_id
     assert category_id is not None
 
-    response = await taxonomy_set_coarse(
+    response = await taxonomy_set(
         items=[
             CategoryStateRequest(
                 kind="category",
@@ -358,7 +516,7 @@ async def test_taxonomy_category_delete_preflights_usage_before_confirmation() -
 
 
 async def test_taxonomy_force_delete_cascades_and_undoes_one_operation() -> None:
-    created = await taxonomy_set_coarse(
+    created = await taxonomy_set(
         items=[
             CategoryStateRequest(
                 kind="category",
@@ -383,33 +541,38 @@ async def test_taxonomy_force_delete_cascades_and_undoes_one_operation() -> None
 
     with get_database(read_only=False) as db:
         db.execute(
-            "INSERT INTO app.transaction_categories "
-            "(transaction_id, category, category_id, categorized_by) "
-            "VALUES ('task6-txn', 'Task 6 Cascade', ?, 'user')",
+            """
+            INSERT INTO app.transaction_categories (transaction_id, category_id, categorized_by)
+            VALUES ('task6-txn', ?, 'user')
+            """,
             [category_id],
         )
         db.execute(
-            "INSERT INTO app.budgets "
-            "(budget_id, category, category_id, monthly_amount, start_month) "
-            "VALUES ('task6-budget', 'Task 6 Cascade', ?, 100, '2026-07')",
+            """
+            INSERT INTO app.budgets (budget_id, category_id, monthly_amount, start_month)
+            VALUES ('task6-budget', ?, 100, '2026-07')
+            """,
             [category_id],
         )
         db.execute(
-            "INSERT INTO app.transaction_splits "
-            "(split_id, transaction_id, amount, category, category_id, created_by) "
-            "VALUES ('task6-split', 'task6-txn', -10, 'Task 6 Cascade', ?, 'mcp')",
+            """
+            INSERT INTO app.transaction_splits (split_id, transaction_id, amount, category_id, created_by)
+            VALUES ('task6-split', 'task6-txn', -10, ?, 'mcp')
+            """,
             [category_id],
         )
         db.execute(
-            "INSERT INTO app.categorization_rules "
-            "(rule_id, name, merchant_pattern, category, category_id) "
-            "VALUES ('task6-rule', 'Task 6', 'TASK6', 'Task 6 Cascade', ?)",
+            """
+            INSERT INTO app.categorization_rules (rule_id, name, merchant_pattern, category_id)
+            VALUES ('task6-rule', 'Task 6', 'TASK6', ?)
+            """,
             [category_id],
         )
         db.execute(
-            "INSERT INTO app.proposed_rules "
-            "(proposed_rule_id, merchant_pattern, category, category_id) "
-            "VALUES ('task6-proposal', 'TASK6', 'Task 6 Cascade', ?)",
+            """
+            INSERT INTO app.proposed_rules (proposed_rule_id, merchant_pattern, category_id)
+            VALUES ('task6-proposal', 'TASK6', ?)
+            """,
             [category_id],
         )
         db.execute(
@@ -419,7 +582,7 @@ async def test_taxonomy_force_delete_cascades_and_undoes_one_operation() -> None
             [category_id],
         )
 
-    first = await taxonomy_set_coarse(
+    first = await taxonomy_set(
         items=[
             CategoryStateRequest(
                 kind="category",
@@ -437,7 +600,7 @@ async def test_taxonomy_force_delete_cascades_and_undoes_one_operation() -> None
         "cascade_hard_deletes": 7,
         "hard_deletes": 8,
     }
-    removed = await taxonomy_set_coarse(
+    removed = await taxonomy_set(
         items=[
             CategoryStateRequest(
                 kind="category",
@@ -450,7 +613,7 @@ async def test_taxonomy_force_delete_cascades_and_undoes_one_operation() -> None
     )
     assert removed.error is None
     assert merchant_id not in {
-        row.merchant_id for row in (await taxonomy_coarse(view="merchants")).data.rows
+        row.merchant_id for row in (await taxonomy(view="merchants")).data.rows
     }
 
     with get_database(read_only=True) as db:
@@ -474,7 +637,7 @@ async def test_taxonomy_force_delete_cascades_and_undoes_one_operation() -> None
 
     undo = await system_audit_undo(removed.data.operation_id)
     assert undo.error is None
-    restored_merchants = (await taxonomy_coarse(view="merchants")).data.rows
+    restored_merchants = (await taxonomy(view="merchants")).data.rows
     assert merchant_id in {row.merchant_id for row in restored_merchants}
     with get_database(read_only=True) as db:
         restored_counts = db.execute(
@@ -497,7 +660,7 @@ async def test_taxonomy_force_delete_cascades_and_undoes_one_operation() -> None
 
 
 async def test_taxonomy_force_delete_rejects_same_count_different_row_token() -> None:
-    created = await taxonomy_set_coarse(
+    created = await taxonomy_set(
         items=[
             CategoryStateRequest(
                 kind="category",
@@ -512,9 +675,10 @@ async def test_taxonomy_force_delete_rejects_same_count_different_row_token() ->
 
     with get_database(read_only=False) as db:
         db.execute(
-            "INSERT INTO app.transaction_categories "
-            "(transaction_id, category, category_id, categorized_by) "
-            "VALUES ('task6-snapshot-a', 'Task 6 Snapshot', ?, 'user')",
+            """
+            INSERT INTO app.transaction_categories (transaction_id, category_id, categorized_by)
+            VALUES ('task6-snapshot-a', ?, 'user')
+            """,
             [category_id],
         )
     request = CategoryStateRequest(
@@ -523,7 +687,7 @@ async def test_taxonomy_force_delete_rejects_same_count_different_row_token() ->
         category_id=category_id,
         force=True,
     )
-    first = await taxonomy_set_coarse(items=[request])
+    first = await taxonomy_set(items=[request])
     assert first.error is not None
 
     with get_database(read_only=False) as db:
@@ -532,12 +696,13 @@ async def test_taxonomy_force_delete_rejects_same_count_different_row_token() ->
             "WHERE transaction_id = 'task6-snapshot-a'"
         )
         db.execute(
-            "INSERT INTO app.transaction_categories "
-            "(transaction_id, category, category_id, categorized_by) "
-            "VALUES ('task6-snapshot-b', 'Task 6 Snapshot', ?, 'user')",
+            """
+            INSERT INTO app.transaction_categories (transaction_id, category_id, categorized_by)
+            VALUES ('task6-snapshot-b', ?, 'user')
+            """,
             [category_id],
         )
-    stale = await taxonomy_set_coarse(
+    stale = await taxonomy_set(
         items=[request],
         confirmation_token=first.error.details["confirmation_token"],
     )
@@ -553,7 +718,7 @@ async def test_taxonomy_force_delete_rejects_same_count_different_row_token() ->
 
 
 async def test_taxonomy_force_delete_rejects_changed_dependent_before_image() -> None:
-    created = await taxonomy_set_coarse(
+    created = await taxonomy_set(
         items=[
             CategoryStateRequest(
                 kind="category",
@@ -568,9 +733,10 @@ async def test_taxonomy_force_delete_rejects_changed_dependent_before_image() ->
 
     with get_database(read_only=False) as db:
         db.execute(
-            "INSERT INTO app.budgets "
-            "(budget_id, category, category_id, monthly_amount, start_month) "
-            "VALUES ('task6-before-image', 'Task 6 Before Image', ?, 100, '2026-07')",
+            """
+            INSERT INTO app.budgets (budget_id, category_id, monthly_amount, start_month)
+            VALUES ('task6-before-image', ?, 100, '2026-07')
+            """,
             [category_id],
         )
     request = CategoryStateRequest(
@@ -579,7 +745,7 @@ async def test_taxonomy_force_delete_rejects_changed_dependent_before_image() ->
         category_id=category_id,
         force=True,
     )
-    first = await taxonomy_set_coarse(items=[request])
+    first = await taxonomy_set(items=[request])
     assert first.error is not None
 
     with get_database(read_only=False) as db:
@@ -587,7 +753,7 @@ async def test_taxonomy_force_delete_rejects_changed_dependent_before_image() ->
             "UPDATE app.budgets SET monthly_amount = 200 "
             "WHERE budget_id = 'task6-before-image'"
         )
-    stale = await taxonomy_set_coarse(
+    stale = await taxonomy_set(
         items=[request],
         confirmation_token=first.error.details["confirmation_token"],
     )
@@ -602,11 +768,11 @@ async def test_taxonomy_rejects_duplicate_normalized_category_candidates() -> No
     with get_database(read_only=False) as db:
         service = CategorizationService(db)
         candidate_ids = {
-            service.create_category("Task 6 Ambiguous"),
-            service.create_category("task 6 ambiguous"),
+            service.applier.create_category("Task 6 Ambiguous"),
+            service.applier.create_category("task 6 ambiguous"),
         }
 
-    response = await taxonomy_set_coarse(
+    response = await taxonomy_set(
         items=[
             CategoryStateRequest(
                 kind="category",
@@ -626,7 +792,7 @@ async def test_taxonomy_rejects_duplicate_normalized_category_candidates() -> No
     assert response.error.details["candidate_ids"] == sorted(candidate_ids)
     assert not any(
         row.category == "Task 6 Must Not Persist"
-        for row in (await taxonomy_coarse(view="categories")).data.rows
+        for row in (await taxonomy(view="categories")).data.rows
     )
 
 
@@ -645,7 +811,7 @@ async def test_taxonomy_rejects_duplicate_normalized_merchant_candidates() -> No
             for _ in range(2)
         }
 
-    response = await taxonomy_set_coarse(
+    response = await taxonomy_set(
         items=[
             CategoryStateRequest(
                 kind="category",
@@ -667,12 +833,12 @@ async def test_taxonomy_rejects_duplicate_normalized_merchant_candidates() -> No
     assert response.error.details["candidate_ids"] == sorted(candidate_ids)
     assert not any(
         row.category == "Task 6 Merchant Must Not Persist"
-        for row in (await taxonomy_coarse(view="categories")).data.rows
+        for row in (await taxonomy(view="categories")).data.rows
     )
 
 
 async def test_taxonomy_preflight_composes_merchant_and_category_removal() -> None:
-    created = await taxonomy_set_coarse(
+    created = await taxonomy_set(
         items=[
             CategoryStateRequest(
                 kind="category",
@@ -705,7 +871,7 @@ async def test_taxonomy_preflight_composes_merchant_and_category_removal() -> No
         ),
     ]
 
-    first = await taxonomy_set_coarse(items=requests)
+    first = await taxonomy_set(items=requests)
     assert first.error is not None
     assert first.error.code == error_codes.MUTATION_CONFIRMATION_REQUIRED
     assert first.error.details["blast_radius"] == {
@@ -715,7 +881,7 @@ async def test_taxonomy_preflight_composes_merchant_and_category_removal() -> No
         "cascade_hard_deletes": 0,
         "hard_deletes": 2,
     }
-    removed = await taxonomy_set_coarse(
+    removed = await taxonomy_set(
         items=requests,
         confirmation_token=first.error.details["confirmation_token"],
     )
@@ -725,7 +891,7 @@ async def test_taxonomy_preflight_composes_merchant_and_category_removal() -> No
 
 
 async def test_taxonomy_delete_rejects_token_after_live_state_changes() -> None:
-    created = await taxonomy_set_coarse(
+    created = await taxonomy_set(
         items=[
             CategoryStateRequest(
                 kind="category",
@@ -736,7 +902,7 @@ async def test_taxonomy_delete_rejects_token_after_live_state_changes() -> None:
     )
     category_id = created.data.results[0].target_id
     assert category_id is not None
-    first = await taxonomy_set_coarse(
+    first = await taxonomy_set(
         items=[
             CategoryStateRequest(
                 kind="category",
@@ -747,7 +913,7 @@ async def test_taxonomy_delete_rejects_token_after_live_state_changes() -> None:
     )
     assert first.error is not None
 
-    inactive = await taxonomy_set_coarse(
+    inactive = await taxonomy_set(
         items=[
             CategoryStateRequest(
                 kind="category",
@@ -757,7 +923,7 @@ async def test_taxonomy_delete_rejects_token_after_live_state_changes() -> None:
         ]
     )
     assert inactive.error is None
-    stale = await taxonomy_set_coarse(
+    stale = await taxonomy_set(
         items=[
             CategoryStateRequest(
                 kind="category",
@@ -773,7 +939,7 @@ async def test_taxonomy_delete_rejects_token_after_live_state_changes() -> None:
 
 
 async def test_taxonomy_all_noop_batch_returns_nothing_to_do() -> None:
-    response = await taxonomy_set_coarse(
+    response = await taxonomy_set(
         items=[
             CategoryStateRequest(
                 kind="category",
@@ -793,10 +959,8 @@ async def test_taxonomy_all_noop_batch_returns_nothing_to_do() -> None:
 
 
 async def test_taxonomy_write_registrar_advertises_maximum_destructive_risk() -> None:
-    mcp = isolated_server(register_taxonomy_coarse_writes)
+    mcp = isolated_server(register_taxonomy_tools)
 
-    tools = await mcp._list_tools()  # pyright: ignore[reportPrivateUsage]
-    assert {tool.name for tool in tools} == {"taxonomy_set"}
     tool = await listed_tool(mcp, "taxonomy_set")
     assert tool.output_schema is None
     assert tool.annotations is not None
@@ -810,7 +974,7 @@ async def test_taxonomy_write_registrar_advertises_maximum_destructive_risk() ->
 
 
 async def test_taxonomy_explicit_category_id_must_match_target_fields() -> None:
-    created = await taxonomy_set_coarse(
+    created = await taxonomy_set(
         items=[
             CategoryStateRequest(
                 kind="category",
@@ -822,7 +986,7 @@ async def test_taxonomy_explicit_category_id_must_match_target_fields() -> None:
     category_id = created.data.results[0].target_id
     assert category_id is not None
 
-    mismatch = await taxonomy_set_coarse(
+    mismatch = await taxonomy_set(
         items=[
             CategoryStateRequest(
                 kind="category",
@@ -838,7 +1002,7 @@ async def test_taxonomy_explicit_category_id_must_match_target_fields() -> None:
 
 
 async def test_taxonomy_rejects_merchant_target_for_removed_category() -> None:
-    created = await taxonomy_set_coarse(
+    created = await taxonomy_set(
         items=[
             CategoryStateRequest(
                 kind="category",
@@ -850,7 +1014,7 @@ async def test_taxonomy_rejects_merchant_target_for_removed_category() -> None:
     category_id = created.data.results[0].target_id
     assert category_id is not None
 
-    response = await taxonomy_set_coarse(
+    response = await taxonomy_set(
         items=[
             MerchantStateRequest(
                 kind="merchant",
@@ -871,7 +1035,7 @@ async def test_taxonomy_rejects_merchant_target_for_removed_category() -> None:
     assert response.error.code == error_codes.MUTATION_INVALID_INPUT
     assert not any(
         row.raw_pattern == "TASK 6 CONTRADICTION"
-        for row in (await taxonomy_coarse(view="merchants")).data.rows
+        for row in (await taxonomy(view="merchants")).data.rows
     )
 
 
@@ -940,11 +1104,11 @@ async def test_taxonomy_filters_sorts_and_paginates_exactly() -> None:
         ]
     )
     with patch.object(
-        CategorizationService,
+        CategorizationQueries,
         "get_all_categories",
         return_value=payload,
     ):
-        first = await taxonomy_coarse(
+        first = await taxonomy(
             view="categories",
             query=" coffee ",
             limit=1,
@@ -954,12 +1118,9 @@ async def test_taxonomy_filters_sorts_and_paginates_exactly() -> None:
         assert first.summary.returned_count == 1
         assert first.summary.has_more is True
         assert first.next_cursor is not None
-        assert (
-            "taxonomy(view='categories', include_inactive=False, query=' coffee ', "
-            f"limit=1, cursor='{first.next_cursor}')"
-        ) in " ".join(first.actions)
+        assert first.actions[-1] == NEXT_PAGE_ACTION
 
-        second = await taxonomy_coarse(
+        second = await taxonomy(
             view="categories",
             query=" coffee ",
             limit=1,
@@ -968,7 +1129,7 @@ async def test_taxonomy_filters_sorts_and_paginates_exactly() -> None:
         assert [row.category_id for row in second.data.rows] == ["cat-c"]
         assert second.summary.has_more is False
 
-        incompatible = await taxonomy_coarse(
+        incompatible = await taxonomy(
             view="categories",
             query="travel",
             limit=1,
@@ -986,8 +1147,8 @@ async def test_taxonomy_merchants_filter_is_deterministic() -> None:
             _merchant("merchant-c", "Grocer", "market"),
         ]
     )
-    with patch.object(CategorizationService, "list_merchants", return_value=payload):
-        response = await taxonomy_coarse(view="merchants", query="COFFEE")
+    with patch.object(CategorizationQueries, "list_merchants", return_value=payload):
+        response = await taxonomy(view="merchants", query="COFFEE")
 
     assert [row.merchant_id for row in response.data.rows] == [
         "merchant-a",
@@ -1001,15 +1162,15 @@ async def test_taxonomy_continuation_survives_first_page_removal(
     view: Literal["categories", "merchants"],
 ) -> None:
     with patch.object(
-        CategorizationService,
+        CategorizationQueries,
         _taxonomy_method(view),
         side_effect=[
             _taxonomy_payload(view, ["item-b", "item-c"]),
             _taxonomy_payload(view, ["item-c"]),
         ],
     ):
-        first = await taxonomy_coarse(view=view, limit=1)
-        second = await taxonomy_coarse(
+        first = await taxonomy(view=view, limit=1)
+        second = await taxonomy(
             view=view,
             limit=1,
             cursor=first.next_cursor,
@@ -1029,15 +1190,15 @@ async def test_taxonomy_continuation_excludes_prepended_row(
     view: Literal["categories", "merchants"],
 ) -> None:
     with patch.object(
-        CategorizationService,
+        CategorizationQueries,
         _taxonomy_method(view),
         side_effect=[
             _taxonomy_payload(view, ["item-b", "item-c"]),
             _taxonomy_payload(view, ["item-a", "item-b", "item-c"]),
         ],
     ):
-        first = await taxonomy_coarse(view=view, limit=1)
-        second = await taxonomy_coarse(
+        first = await taxonomy(view=view, limit=1)
+        second = await taxonomy(
             view=view,
             limit=1,
             cursor=first.next_cursor,
@@ -1057,15 +1218,15 @@ async def test_taxonomy_continuation_excludes_appended_row(
     view: Literal["categories", "merchants"],
 ) -> None:
     with patch.object(
-        CategorizationService,
+        CategorizationQueries,
         _taxonomy_method(view),
         side_effect=[
             _taxonomy_payload(view, ["item-b", "item-c"]),
             _taxonomy_payload(view, ["item-b", "item-c", "item-z"]),
         ],
     ):
-        first = await taxonomy_coarse(view=view, limit=1)
-        second = await taxonomy_coarse(
+        first = await taxonomy(view=view, limit=1)
+        second = await taxonomy(
             view=view,
             limit=1,
             cursor=first.next_cursor,
@@ -1095,8 +1256,8 @@ async def test_taxonomy_rejects_typed_key_shape_before_reading_live_rows(
         after=(2,),
         total=2,
     )
-    with patch.object(CategorizationService, _taxonomy_method(view)) as read:
-        response = await taxonomy_coarse(view=view, cursor=cursor)
+    with patch.object(CategorizationQueries, _taxonomy_method(view)) as read:
+        response = await taxonomy(view=view, cursor=cursor)
 
     assert response.error is not None
     assert response.error.code == "taxonomy_cursor_invalid"
@@ -1118,8 +1279,8 @@ async def test_taxonomy_rejects_after_beyond_snapshot_before_reading_live_rows(
         after=("item-c",),
         total=2,
     )
-    with patch.object(CategorizationService, _taxonomy_method(view)) as read:
-        response = await taxonomy_coarse(view=view, cursor=cursor)
+    with patch.object(CategorizationQueries, _taxonomy_method(view)) as read:
+        response = await taxonomy(view=view, cursor=cursor)
 
     assert response.error is not None
     assert response.error.code == "taxonomy_cursor_invalid"
@@ -1134,14 +1295,14 @@ async def test_taxonomy_cursor_is_bound_to_view() -> None:
         ]
     )
     with patch.object(
-        CategorizationService,
+        CategorizationQueries,
         "get_all_categories",
         return_value=payload,
     ):
-        first = await taxonomy_coarse(view="categories", limit=1)
+        first = await taxonomy(view="categories", limit=1)
 
-    with patch.object(CategorizationService, "list_merchants") as read:
-        response = await taxonomy_coarse(
+    with patch.object(CategorizationQueries, "list_merchants") as read:
+        response = await taxonomy(
             view="merchants",
             limit=1,
             cursor=first.next_cursor,
@@ -1163,7 +1324,7 @@ async def test_taxonomy_actions_name_valid_set_kinds(
     view: Literal["categories", "merchants"],
     expected_kind: str,
 ) -> None:
-    response = await taxonomy_coarse(view=view)
+    response = await taxonomy(view=view)
 
     assert response.actions[0] == (
         f"Use taxonomy_set with kind='{expected_kind}' to maintain this taxonomy"
@@ -1171,17 +1332,15 @@ async def test_taxonomy_actions_name_valid_set_kinds(
 
 
 async def test_taxonomy_rejects_category_only_argument_for_merchants() -> None:
-    response = await taxonomy_coarse(view="merchants", include_inactive=True)
+    response = await taxonomy(view="merchants", include_inactive=True)
 
     assert response.error is not None
     assert response.error.code == "taxonomy_include_inactive_not_allowed"
 
 
 async def test_taxonomy_standard_registrar_renders_closed_contract() -> None:
-    mcp = isolated_server(register_taxonomy_coarse_reads)
+    mcp = isolated_server(register_taxonomy_tools)
 
-    tools = await mcp._list_tools()  # pyright: ignore[reportPrivateUsage]
-    assert {tool.name for tool in tools} == {"taxonomy"}
     tool = await listed_tool(mcp, "taxonomy")
     assert tool.output_schema is None
     assert tool.input_schema["properties"]["include_inactive"]["type"] == "boolean"
@@ -1213,7 +1372,7 @@ async def test_taxonomy_raw_transport_is_canonical_and_uses_public_actor(
     expected_classes: list[str],
 ) -> None:
     captured: list[dict[str, Any]] = []
-    mcp = isolated_server(register_taxonomy_coarse_reads)
+    mcp = isolated_server(register_taxonomy_tools)
 
     with patch("moneybin.mcp.decorator.write_privacy_event", captured.append):
         response = await call_tool_raw(mcp, "taxonomy", {"view": view})
@@ -1230,7 +1389,7 @@ async def test_taxonomy_raw_transport_is_canonical_and_uses_public_actor(
 
 
 async def test_taxonomy_cursor_error_is_canonical_and_sanitized() -> None:
-    mcp = isolated_server(register_taxonomy_coarse_reads)
+    mcp = isolated_server(register_taxonomy_tools)
     invalid_cursor = "secret-merchant-1234"
 
     response = await call_tool_raw(
@@ -1259,7 +1418,7 @@ async def test_taxonomy_cursor_error_is_canonical_and_sanitized() -> None:
 async def test_taxonomy_raw_transport_rejects_invalid_arguments(
     arguments: dict[str, Any],
 ) -> None:
-    mcp = isolated_server(register_taxonomy_coarse_reads)
+    mcp = isolated_server(register_taxonomy_tools)
 
     response = await call_tool_raw(mcp, "taxonomy", arguments)
 

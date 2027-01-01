@@ -455,31 +455,17 @@ class TestProfileShow:
         assert info["name"] == "alice"
 
 
-class TestRecordedKeyMode:
-    """The key mode `db info` reports comes from the profile's config.yaml."""
-
-    def test_reads_the_recorded_mode(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setenv("MONEYBIN_HOME", str(tmp_path))
-        svc = ProfileService()
-        svc.create("alice")
-        assert svc.recorded_key_mode("alice") == "auto"
-        svc.set("alice", "database.encryption_key_mode", "passphrase")
-        assert svc.recorded_key_mode("alice") == "passphrase"
-
-    def test_unknown_or_missing_mode_is_none(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setenv("MONEYBIN_HOME", str(tmp_path))
-        svc = ProfileService()
-        assert svc.recorded_key_mode("ghost") is None
-        svc.create("alice")
-        # Hand-edited: `profile set` refuses a mode the field rejects.
-        (tmp_path / "profiles" / "alice" / "config.yaml").write_text(
-            "database:\n  encryption_key_mode: bogus\n"
-        )
-        assert svc.recorded_key_mode("alice") is None
+def test_profile_with_a_retired_database_setting_still_loads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Profiles created before ADR-018 carry an ``encryption_key_mode`` line."""
+    monkeypatch.setenv("MONEYBIN_HOME", str(tmp_path))
+    svc = ProfileService()
+    svc.create("alice")
+    (tmp_path / "profiles" / "alice" / "config.yaml").write_text(
+        "database:\n  encryption_key_mode: auto\n"
+    )
+    assert svc.show("alice")["name"] == "alice"
 
 
 class TestProfileSet:

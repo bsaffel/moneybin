@@ -2,16 +2,24 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import pytest
 
 from moneybin.database import Database
+from moneybin.privacy.payloads.merchants import MerchantLinksRunPayload
+from moneybin.repositories.merchant_link_decisions_repo import MerchantLinkDecisionsRepo
+from moneybin.repositories.merchant_links_repo import MerchantLinksRepo
 from moneybin.services.audit_service import AuditService
 from moneybin.services.categorization.applier import MatchApplier
+from moneybin.services.merchant_links_service import MerchantLinksService
 from moneybin.services.merchant_resolver import (
-    HarvestResult,
     MerchantResolution,
     MerchantResolver,
 )
+from moneybin.services.mutation_context import operation
+from moneybin.services.undo_service import UndoService
+from tests.moneybin.db_helpers import ensure_category
 
 
 @pytest.fixture()
@@ -195,7 +203,7 @@ def test_rung4_mints_with_real_name_when_name_is_provided(
 
 
 def test_harvest_degrades_when_bridge_absent(db: Database) -> None:
-    """harvest() returns HarvestResult(0, 0) on a never-transformed DB.
+    """harvest() returns MerchantLinksRunPayload(0, 0) on a never-transformed DB.
 
     The ``db`` fixture has the app tables (merchant_links, transaction_categories)
     but SQLMesh has not run, so ``core.bridge_merchant_entities`` does not exist.
@@ -213,7 +221,7 @@ def test_harvest_degrades_when_bridge_absent(db: Database) -> None:
     )
 
     r = MerchantResolver(db)
-    assert r.harvest() == HarvestResult(bound=0, conflicts=0)
+    assert r.harvest() == MerchantLinksRunPayload(bound=0, conflicts=0)
 
 
 def test_propose_dedups_pending_decisions(db: Database) -> None:
@@ -588,6 +596,29 @@ def _setup_bridge_table(db: Database) -> None:
     )
 
 
+def _create_assigned_merchants(db: Database) -> None:
+    """Create the merchants that seeded categorizations name; harvest skips others."""
+    db.execute(
+        """
+        INSERT INTO app.user_merchants
+            (merchant_id, canonical_name, match_type, created_by)
+        SELECT DISTINCT merchant_id, merchant_id, 'oneOf', 'user'
+        FROM app.transaction_categories
+        WHERE merchant_id NOT IN (SELECT merchant_id FROM app.user_merchants)
+        """
+    )
+
+
+def test_harvest_ignores_a_deleted_merchant(db: Database) -> None:
+    _seed_categorized_entity(db)
+    db.execute("DELETE FROM app.user_merchants")
+
+    MerchantResolver(db).harvest()
+
+    assert _linked_to(db) is None
+    assert _pending(db) == []
+
+
 def test_harvest_conflict_not_counted_when_already_queued(db: Database) -> None:
     """harvest() returns conflicts=0 when the conflict is already in the queue.
 
@@ -605,10 +636,12 @@ def test_harvest_conflict_not_counted_when_already_queued(db: Database) -> None:
         "('txn_c2', 'ent_conflict', 'plaid', NULL)"
     )
     db.execute(
-        "INSERT INTO app.transaction_categories "
-        "(transaction_id, category, merchant_id) VALUES "
-        "('txn_c1', 'Shopping', 'm_dominant'), "
-        "('txn_c2', 'Shopping', 'm_other')"
+        """
+        INSERT INTO app.transaction_categories (transaction_id, category_id, merchant_id)
+        VALUES ('txn_c1', ?, 'm_dominant'),
+               ('txn_c2', ?, 'm_other')
+        """,
+        [ensure_category(db, "Shopping"), ensure_category(db, "Shopping")],
     )
 
     # Pre-insert a pending decision for the dominant candidate (higher count).
@@ -630,6 +663,7 @@ def test_harvest_conflict_not_counted_when_already_queued(db: Database) -> None:
         status="pending",
     )
 
+    _create_assigned_merchants(db)
     result = r.harvest()
     assert result.conflicts == 0, (
         "already-queued conflict must not be re-counted (harvest is idempotent for conflicts)"
@@ -651,12 +685,15 @@ def test_harvest_conflict_counted_when_fresh(db: Database) -> None:
         "('txn_f2', 'ent_fresh_c', 'plaid', NULL)"
     )
     db.execute(
-        "INSERT INTO app.transaction_categories "
-        "(transaction_id, category, merchant_id) VALUES "
-        "('txn_f1', 'Shopping', 'mf_a'), "
-        "('txn_f2', 'Shopping', 'mf_b')"
+        """
+        INSERT INTO app.transaction_categories (transaction_id, category_id, merchant_id)
+        VALUES ('txn_f1', ?, 'mf_a'),
+               ('txn_f2', ?, 'mf_b')
+        """,
+        [ensure_category(db, "Shopping"), ensure_category(db, "Shopping")],
     )
 
+    _create_assigned_merchants(db)
     result = MerchantResolver(db).harvest()
     assert result.conflicts == 1, "a freshly queued conflict must be counted as 1"
 
@@ -667,7 +704,7 @@ def test_harvest_conflict_counted_when_fresh(db: Database) -> None:
 
 
 def test_harvest_degrades_when_bridge_stale(db: Database) -> None:
-    """harvest() returns HarvestResult(0, 0) when the bridge lacks entity columns.
+    """harvest() returns MerchantLinksRunPayload(0, 0) when the bridge lacks entity columns.
 
     On a DB where ``core.bridge_merchant_entities`` exists but predates
     ``merchant_entity_id`` / ``merchant_entity_source_type`` (e.g. upgraded
@@ -681,7 +718,7 @@ def test_harvest_degrades_when_bridge_stale(db: Database) -> None:
     db.execute("INSERT INTO core.bridge_merchant_entities VALUES ('txn_stale')")
 
     r = MerchantResolver(db)
-    assert r.harvest() == HarvestResult(bound=0, conflicts=0)
+    assert r.harvest() == MerchantLinksRunPayload(bound=0, conflicts=0)
 
 
 # ---------------------------------------------------------------------------
@@ -714,9 +751,11 @@ def test_harvest_skips_rejected_sole_merchant(db: Database) -> None:
         "INSERT INTO core.bridge_merchant_entities VALUES ('txn_r1', 'ent_rej', 'plaid', NULL)"
     )
     db.execute(
-        "INSERT INTO app.transaction_categories "
-        "(transaction_id, category, merchant_id) VALUES "
-        "('txn_r1', 'Shopping', 'mRej')"
+        """
+        INSERT INTO app.transaction_categories (transaction_id, category_id, merchant_id)
+        VALUES ('txn_r1', ?, 'mRej')
+        """,
+        [ensure_category(db, "Shopping")],
     )
     r = MerchantResolver(db)
     # Pre-seed a rejected decision for (plaid, ent_rej, mRej).
@@ -737,6 +776,7 @@ def test_harvest_skips_rejected_sole_merchant(db: Database) -> None:
         "d_rej1", status="rejected", decided_by="user", actor="cli"
     )
 
+    _create_assigned_merchants(db)
     result = r.harvest()
 
     assert result.bound == 0, "rejected sole merchant must NOT be bound"
@@ -752,11 +792,14 @@ def test_harvest_binds_non_rejected_sole_merchant(db: Database) -> None:
         "INSERT INTO core.bridge_merchant_entities VALUES ('txn_nr1', 'ent_ok', 'plaid', NULL)"
     )
     db.execute(
-        "INSERT INTO app.transaction_categories "
-        "(transaction_id, category, merchant_id) VALUES "
-        "('txn_nr1', 'Shopping', 'mOk')"
+        """
+        INSERT INTO app.transaction_categories (transaction_id, category_id, merchant_id)
+        VALUES ('txn_nr1', ?, 'mOk')
+        """,
+        [ensure_category(db, "Shopping")],
     )
 
+    _create_assigned_merchants(db)
     result = MerchantResolver(db).harvest()
 
     assert result.bound == 1
@@ -783,12 +826,19 @@ def test_harvest_proposes_non_rejected_candidate_in_conflict(db: Database) -> No
         "('txn_pr4', 'ent_prc', 'plaid', NULL)"
     )
     db.execute(
-        "INSERT INTO app.transaction_categories "
-        "(transaction_id, category, merchant_id) VALUES "
-        "('txn_pr1', 'Shopping', 'm_rejected'), "
-        "('txn_pr2', 'Shopping', 'm_rejected'), "
-        "('txn_pr3', 'Shopping', 'm_zzz'), "
-        "('txn_pr4', 'Shopping', 'm_aaa')"
+        """
+        INSERT INTO app.transaction_categories (transaction_id, category_id, merchant_id)
+        VALUES ('txn_pr1', ?, 'm_rejected'),
+               ('txn_pr2', ?, 'm_rejected'),
+               ('txn_pr3', ?, 'm_zzz'),
+               ('txn_pr4', ?, 'm_aaa')
+        """,
+        [
+            ensure_category(db, "Shopping"),
+            ensure_category(db, "Shopping"),
+            ensure_category(db, "Shopping"),
+            ensure_category(db, "Shopping"),
+        ],
     )
     r = MerchantResolver(db)
     r._decisions.insert(  # pyright: ignore[reportPrivateUsage]
@@ -808,6 +858,7 @@ def test_harvest_proposes_non_rejected_candidate_in_conflict(db: Database) -> No
         "d_prc_rej", status="rejected", decided_by="user", actor="cli"
     )
 
+    _create_assigned_merchants(db)
     result = r.harvest()
 
     # live_pairs after filtering = [('m_zzz', 1), ('m_aaa', 1)] — 2 distinct merchants → conflict
@@ -907,9 +958,11 @@ def test_harvest_skips_entity_with_pending_decision(db: Database) -> None:
         "INSERT INTO core.bridge_merchant_entities VALUES ('txn_pend1', 'ent_pend', 'plaid', NULL)"
     )
     db.execute(
-        "INSERT INTO app.transaction_categories "
-        "(transaction_id, category, merchant_id) VALUES "
-        "('txn_pend1', 'Shopping', 'mPendMerchant')"
+        """
+        INSERT INTO app.transaction_categories (transaction_id, category_id, merchant_id)
+        VALUES ('txn_pend1', ?, 'mPendMerchant')
+        """,
+        [ensure_category(db, "Shopping")],
     )
     r = MerchantResolver(db)
     # Pre-seed a pending decision for (plaid, ent_pend, mPendMerchant).
@@ -927,6 +980,7 @@ def test_harvest_skips_entity_with_pending_decision(db: Database) -> None:
         status="pending",
     )
 
+    _create_assigned_merchants(db)
     result = r.harvest()
 
     assert result.bound == 0, "pending entity must NOT be auto-bound"
@@ -948,11 +1002,14 @@ def test_harvest_binds_entity_with_no_pending_or_rejected_decision(
         "('txn_ctrl1', 'ent_ctrl', 'plaid', NULL)"
     )
     db.execute(
-        "INSERT INTO app.transaction_categories "
-        "(transaction_id, category, merchant_id) VALUES "
-        "('txn_ctrl1', 'Shopping', 'mCtrlMerchant')"
+        """
+        INSERT INTO app.transaction_categories (transaction_id, category_id, merchant_id)
+        VALUES ('txn_ctrl1', ?, 'mCtrlMerchant')
+        """,
+        [ensure_category(db, "Shopping")],
     )
 
+    _create_assigned_merchants(db)
     result = MerchantResolver(db).harvest()
 
     assert result.bound == 1, "no-decision single-merchant entity must be bound"
@@ -1063,13 +1120,16 @@ def test_harvest_conflict_carries_provider_name(db: Database) -> None:
         "('txn_pn2', 'ent_pn', 'plaid', 'Starbucks')"
     )
     db.execute(
-        "INSERT INTO app.transaction_categories "
-        "(transaction_id, category, merchant_id) VALUES "
-        "('txn_pn1', 'Restaurants', 'mf_x'), "
-        "('txn_pn2', 'Restaurants', 'mf_y')"
+        """
+        INSERT INTO app.transaction_categories (transaction_id, category_id, merchant_id)
+        VALUES ('txn_pn1', ?, 'mf_x'),
+               ('txn_pn2', ?, 'mf_y')
+        """,
+        [ensure_category(db, "Restaurants"), ensure_category(db, "Restaurants")],
     )
 
     r = MerchantResolver(db)
+    _create_assigned_merchants(db)
     result = r.harvest()
 
     assert result.conflicts == 1
@@ -1268,7 +1328,7 @@ def test_harvest_binds_from_core_bridge_without_prep(db: Database) -> None:
     MB-53: ``core.bridge_merchant_entities`` is internal to the pipeline and
     free to change shape without notice, so harvest must bind to the licensed
     core bridge instead. With no ``prep`` schema at all, the pre-migration
-    harvest hits its CatalogException guard and returns HarvestResult(0, 0).
+    harvest hits its CatalogException guard and returns MerchantLinksRunPayload(0, 0).
     """
     db.execute("CREATE SCHEMA IF NOT EXISTS core")
     db.execute(
@@ -1285,12 +1345,164 @@ def test_harvest_binds_from_core_bridge_without_prep(db: Database) -> None:
         "('txn_core_h2', 'ent_core_h', 'plaid', 'Example Cafe')"
     )
     db.execute(
-        "INSERT INTO app.transaction_categories "
-        "(transaction_id, category, merchant_id) VALUES "
-        "('txn_core_h1', 'Shopping', 'm_core_h'), "
-        "('txn_core_h2', 'Shopping', 'm_core_h')"
+        """
+        INSERT INTO app.transaction_categories (transaction_id, category_id, merchant_id)
+        VALUES ('txn_core_h1', ?, 'm_core_h'),
+               ('txn_core_h2', ?, 'm_core_h')
+        """,
+        [ensure_category(db, "Shopping"), ensure_category(db, "Shopping")],
     )
 
+    _create_assigned_merchants(db)
     result = MerchantResolver(db).harvest()
 
-    assert result == HarvestResult(bound=1, conflicts=0)
+    assert result == MerchantLinksRunPayload(bound=1, conflicts=0)
+
+
+# ---------------------------------------------------------------------------
+# An undone link is asked about, not remade (MB-398)
+# ---------------------------------------------------------------------------
+
+
+def _seed_categorized_entity(db: Database) -> None:
+    """One categorized transaction carrying entity ``ent_u`` for merchant ``mU``."""
+    _setup_bridge_table_with_entity(db)
+    db.execute(
+        "INSERT INTO core.bridge_merchant_entities "
+        "VALUES ('txn_u', 'ent_u', 'plaid', 'Example Shop')"
+    )
+    db.execute(
+        """
+        INSERT INTO app.transaction_categories (transaction_id, category_id, merchant_id)
+        VALUES ('txn_u', ?, 'mU')
+        """,
+        [ensure_category(db, "Shopping")],
+    )
+    db.execute(
+        "INSERT INTO app.user_merchants (merchant_id, canonical_name, match_type, created_by) "
+        "VALUES ('mU', 'Example Shop', 'oneOf', 'user')"
+    )
+
+
+def _link_by_harvest(db: Database, applier: MatchApplier) -> None:
+    MerchantResolver(db).harvest()
+
+
+def _link_by_exact_name(db: Database, applier: MatchApplier) -> None:
+    r = MerchantResolver(db)
+    res = r.resolve(
+        merchant_entity_id="ent_u",
+        source_type="plaid",
+        provider_merchant_name="Example Shop",
+        name_match={"merchant_id": "mU", "strength": "exact"},
+        bindings=r.load_bindings(),
+        rejected=r.load_rejected(),
+        pending=r.load_pending(),
+        applier=applier,
+    )
+    # The transaction keeps its merchant whether or not the id is linked.
+    assert res.merchant_id == "mU"
+
+
+def _linked_to(db: Database) -> str | None:
+    return MerchantLinksRepo(db).lookup("plaid", "ent_u")
+
+
+def _pending(db: Database) -> list[tuple[str, str]]:
+    return [
+        (row["candidate_merchant_id"], row["match_reason"])
+        for row in MerchantLinkDecisionsRepo(db).list_pending()
+    ]
+
+
+_LINKERS = pytest.mark.parametrize(
+    "link", [_link_by_harvest, _link_by_exact_name], ids=["harvest", "exact-name"]
+)
+
+
+def _link_and_undo(
+    db: Database,
+    applier: MatchApplier,
+    link: Callable[[Database, MatchApplier], None],
+) -> str:
+    """Link automatically, undo it, and return the undo's operation id."""
+    _seed_categorized_entity(db)
+    with operation() as linking:
+        link(db, applier)
+    assert _linked_to(db) == "mU"
+    undo = UndoService(db).undo(linking, actor="cli")
+    assert _linked_to(db) is None
+    return undo.undo_operation_id
+
+
+@_LINKERS
+def test_undone_link_is_queued_once_instead_of_remade(
+    db: Database,
+    applier: MatchApplier,
+    link: Callable[[Database, MatchApplier], None],
+) -> None:
+    _link_and_undo(db, applier, link)
+
+    for run in (link, link, _link_by_harvest, _link_by_exact_name):
+        run(db, applier)
+
+    assert _linked_to(db) is None
+    assert _pending(db) == [("mU", "link_was_undone")]
+
+
+@_LINKERS
+def test_undone_link_can_be_accepted_from_the_queue(
+    db: Database,
+    applier: MatchApplier,
+    link: Callable[[Database, MatchApplier], None],
+) -> None:
+    _link_and_undo(db, applier, link)
+    link(db, applier)
+    [decision] = MerchantLinkDecisionsRepo(db).list_pending()
+
+    MerchantLinksService(db).set(decision["decision_id"], target_merchant_id="mU")
+    link(db, applier)
+
+    assert _linked_to(db) == "mU"
+    assert _pending(db) == []
+
+
+def test_undone_link_rejected_from_the_queue_is_not_asked_again(
+    db: Database, applier: MatchApplier
+) -> None:
+    _link_and_undo(db, applier, _link_by_harvest)
+    _link_by_harvest(db, applier)
+    [decision] = MerchantLinkDecisionsRepo(db).list_pending()
+
+    MerchantLinksService(db).set(decision["decision_id"], target_merchant_id=None)
+    _link_by_harvest(db, applier)
+
+    assert _linked_to(db) is None
+    assert _pending(db) == []
+
+
+@_LINKERS
+def test_undoing_the_undo_restores_the_link_for_good(
+    db: Database,
+    applier: MatchApplier,
+    link: Callable[[Database, MatchApplier], None],
+) -> None:
+    undo_operation = _link_and_undo(db, applier, link)
+
+    UndoService(db).undo(undo_operation, actor="cli")
+    link(db, applier)
+
+    assert _linked_to(db) == "mU"
+    assert _pending(db) == []
+
+
+def test_undone_link_does_not_stop_a_different_merchant(
+    db: Database, applier: MatchApplier
+) -> None:
+    _link_and_undo(db, applier, _link_by_harvest)
+    db.execute("UPDATE app.transaction_categories SET merchant_id = 'mOther'")
+    _create_assigned_merchants(db)
+
+    _link_by_harvest(db, applier)
+
+    assert _linked_to(db) == "mOther"

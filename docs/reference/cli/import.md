@@ -15,6 +15,7 @@ Usage: `moneybin import [OPTIONS] COMMAND [ARGS]...`
 | [`moneybin import confirm`](#moneybin-import-confirm) | Accept or override the proposed mapping for a file awaiting confirmation. |
 | [`moneybin import history`](#moneybin-import-history) | List recent imports with batch details. |
 | [`moneybin import revert`](#moneybin-import-revert) | Revert an import — deletes all rows from that batch. |
+| [`moneybin import diagnose`](#moneybin-import-diagnose) | Say why a file would fail to import. |
 | [`moneybin import preview`](#moneybin-import-preview) | Preview file structure without importing. |
 | [`moneybin import status`](#moneybin-import-status) | Show a summary of all imported data: row counts, date ranges, and sources. |
 | [`moneybin import formats`](#moneybin-import-formats) | Manage tabular import format definitions |
@@ -164,7 +165,7 @@ Usage: `moneybin import history [OPTIONS]`
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `--limit, -n` | int | `20` | Max records to show |
+| `--limit, -n` | int (≥ 1) | `20` | Maximum rows to return |
 | `--import-id` | text |  | Show details for a specific import |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 | `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
@@ -198,6 +199,40 @@ Usage: `moneybin import revert [OPTIONS] {import_id}`
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `--yes, -y` | flag |  | Skip confirmation |
+| `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
+
+## moneybin import diagnose
+
+Say why a file would fail to import. Writes nothing.
+
+Reads the file as 'import files' would and states the reason and the choices.
+A file that would import says so. Exits 1 when the outcome is needs_help or
+unsupported. An interactive terminal also shows the lines that could not be
+read; JSON, a pipe and a detected AI app never get them. No network request
+is made.
+
+Examples:
+
+```console
+moneybin import diagnose ~/Downloads/statement.pdf
+moneybin import diagnose activity.csv -o json
+```
+
+Usage: `moneybin import diagnose [OPTIONS] {file_path}`
+
+**Arguments**
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `file_path` | text | yes | File to diagnose |
+
+**Options**
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
+| `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
+| `--no-pager` | flag |  | Print the complete text result directly instead of opening a pager. |
 
 ## moneybin import preview
 
@@ -212,7 +247,9 @@ the statement extracts cleanly, how many rows it would yield, and any
 pending sign-convention confirmation. A statement that needs AI help sends
 nothing until the person consents (a terminal prompt, a remembered consent,
 or --allow-ai-disclosure); then it prints the redacted text for the AI app.
-Nothing is imported either way. --output json applies to PDFs only.
+Nothing is imported either way. Every preview names the outcome an import
+would report, and exits 1 when that is needs_help or unsupported. OFX/QFX/QBO
+files have no preview step and are refused with that prediction.
 
 Examples:
 
@@ -371,6 +408,7 @@ Usage: `moneybin import formats delete [OPTIONS] {name}`
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `--yes, -y` | flag |  | Skip confirmation |
+| `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 
 ## moneybin import inbox
 

@@ -1,0 +1,1 @@
+`moneybin demo` now suggests commands that open the demo profile, use the sample's last month, and run as printed from a source checkout or an install. It also says when the sample data ends and why its old-balance warning is expected.

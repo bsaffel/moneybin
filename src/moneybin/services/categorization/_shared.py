@@ -14,6 +14,7 @@ import hashlib
 import json
 import logging
 import re
+from collections.abc import Sequence
 from decimal import Decimal
 from functools import lru_cache
 from typing import Any, Literal, NamedTuple
@@ -34,7 +35,7 @@ from moneybin.limits import (
     RULE_PRIORITY_MIN,
     to_amount_grain,
 )
-from moneybin.tables import CATEGORIES
+from moneybin.tables import CATEGORIES, FCT_TRANSACTIONS
 from moneybin.vocabulary import (
     CategorizationMatchType,
 )
@@ -53,7 +54,7 @@ MatchType = CategorizationMatchType
 InternalMatchType = Literal["exact", "contains", "regex", "oneOf"]
 
 # Who authored a categorization rule: a person, or an AI proposing it.
-RuleAuthor = Literal["user", "ai"]
+RuleAuthor = Literal["user", "ai", "mcp"]
 
 # OP_SCORES — adopted from Actual Budget's rules/rule-utils.ts. Higher score =
 # more specific match; specificity wins when multiple matchers fire on the same
@@ -304,7 +305,7 @@ def did_you_mean(
 
 
 class CategorizationItem(BaseModel):
-    """One row of input for ``CategorizationService.categorize_items``.
+    """One row of input for ``CategorizationOrchestrator.categorize_items``.
 
     Validated at every boundary (CLI, MCP). The service refuses untyped dicts.
     """
@@ -480,11 +481,12 @@ class Merchant(NamedTuple):
 
     Identity (``merchant_id``, ``canonical_name``), recognition rules
     (``raw_pattern`` + ``match_type`` + ``exemplars``), and the default
-    category mapping (``category`` + ``subcategory``) — all attributes of
+    category (``category_id`` with its ``category`` + ``subcategory`` names)
+    — all attributes of
     one entity. Backed by ``app.user_merchants``; surfaced through
     ``core.dim_merchants``. Nullability mirrors the DDL: ``raw_pattern`` is
-    None for exemplar-only merchants (``match_type='oneOf'``); ``category``
-    and ``subcategory`` are nullable when a merchant has no default mapping.
+    None for exemplar-only merchants (``match_type='oneOf'``); the category
+    fields are None when a merchant has no default category.
     ``exemplars`` is the set of exact ``match_text`` values for oneOf
     set-membership lookup.
 
@@ -497,6 +499,7 @@ class Merchant(NamedTuple):
     raw_pattern: str | None
     match_type: str
     canonical_name: str
+    category_id: str | None
     category: str | None
     subcategory: str | None
     exemplars: list[str]
@@ -514,9 +517,10 @@ class Merchant(NamedTuple):
             raw_pattern=str(row[1]) if row[1] is not None else None,
             match_type=str(row[2]),
             canonical_name=str(row[3]),
-            category=str(row[4]) if row[4] is not None else None,
-            subcategory=str(row[5]) if row[5] is not None else None,
-            exemplars=list(row[6] or []),
+            category_id=str(row[4]) if row[4] is not None else None,
+            category=str(row[5]) if row[5] is not None else None,
+            subcategory=str(row[6]) if row[6] is not None else None,
+            exemplars=list(row[7] or []),
         )
 
 
@@ -560,9 +564,7 @@ def resolve_category_id(
     unified view over seeds + ``app.user_categories``) or ``None`` when
     no match exists. ``category=None`` short-circuits to ``None`` so
     writers with optional categories (merchants, splits) can pass through
-    without a guard. Phase 1 dual-write callers must accept the ``None``
-    case — orphaned text is a real state (legacy rows pre-V014 backfill,
-    or text written before its target category was created).
+    without a guard.
 
     ``IS NOT DISTINCT FROM`` treats NULL symmetrically on the subcategory
     axis, so passing ``subcategory=None`` matches a dim row with
@@ -578,50 +580,87 @@ def resolve_category_id(
     return row[0] if row else None
 
 
-class CategoryIdCache:
-    """Resolve each distinct (category, subcategory) pair once.
-
-    Lives for one batch, never longer: a category created later must resolve.
-    """
-
-    def __init__(self, db: Database) -> None:
-        """Start empty for one batch over ``db``."""
-        self._db = db
-        self._ids: dict[tuple[str | None, str | None], str | None] = {}
-
-    def resolve(self, category: str | None, subcategory: str | None) -> str | None:
-        """Return :func:`resolve_category_id`'s answer, querying once per pair."""
-        key = (category, subcategory)
-        if key not in self._ids:
-            self._ids[key] = resolve_category_id(self._db, category, subcategory)
-        return self._ids[key]
+type _CategoryPair = tuple[str, str | None]
 
 
-def _close_categories(
-    db: Database, category: str, subcategory: str | None
-) -> list[tuple[str, str | None]]:
-    """Return active categories whose name resembles the one that did not match.
-
-    The narrowest name given is compared with category and subcategory names
-    alike, because a subcategory passed as the category is a common miss.
-    """
-    rows: list[tuple[str, str | None]] = [
+def _category_pairs(db: Database, sql: str) -> list[_CategoryPair]:
+    """Run a query that selects (category, subcategory)."""
+    return [
         (str(row[0]), str(row[1]) if row[1] is not None else None)
-        for row in db.execute(
-            f"SELECT category, subcategory FROM {CATEGORIES.full_name} "  # TableRef constant
-            "WHERE is_active ORDER BY category, subcategory NULLS FIRST"
-        ).fetchall()
+        for row in db.execute(sql).fetchall()
     ]
-    top_level = {name for name, child in rows if child is None}
-    by_name: dict[str, list[tuple[str, str | None]]] = {}
-    for name, child in rows:
-        by_name.setdefault((child or name).lower(), []).append((name, child))
+
+
+def _close_categories(rows: list[_CategoryPair], name: str) -> list[_CategoryPair]:
+    """Return the ``rows`` whose name resembles the one that did not match.
+
+    ``name`` is compared with category and subcategory names alike, because a
+    subcategory passed as the category is a common miss.
+    """
+    top_level = {category for category, child in rows if child is None}
+    by_name: dict[str, list[_CategoryPair]] = {}
+    for category, child in rows:
+        by_name.setdefault((child or category).lower(), []).append((category, child))
         # A parent with no row of its own is only reachable through a child.
-        if child is not None and name not in top_level:
-            by_name.setdefault(name.lower(), []).append((name, child))
-    matches = did_you_mean(subcategory or category, list(by_name))
+        if child is not None and category not in top_level:
+            by_name.setdefault(category.lower(), []).append((category, child))
+    matches = did_you_mean(name, list(by_name))
     pairs = [pair for match in matches for pair in by_name[match]]
     return list(dict.fromkeys(pairs))[:_CLOSE_CATEGORIES_CAP]
+
+
+def _close_matches_text(close: list[_CategoryPair]) -> str:
+    labels = ", ".join(f"{name} / {sub}" if sub else name for name, sub in close)
+    return f" Close matches (category / subcategory): {labels}" if labels else ""
+
+
+def _close_matches_details(close: list[_CategoryPair]) -> dict[str, Any]:
+    return {
+        "close_matches": [{"category": name, "subcategory": sub} for name, sub in close]
+    }
+
+
+def require_known_category_names(db: Database, names: Sequence[str]) -> None:
+    """Refuse a read filter naming a category that no row could ever carry.
+
+    An unknown name returns no rows, which reads as zero spending. Inactive
+    categories and names left only on old transactions stay valid, because
+    their history is still there to read.
+
+    Raises:
+        UserError(code=error_codes.TAXONOMY_CATEGORY_REFERENCE_NOT_FOUND): one
+            or more names match nothing; ``details`` lists close matches.
+    """
+    known = _category_pairs(
+        db,
+        f"""
+        SELECT category, subcategory FROM {CATEGORIES.full_name}
+        UNION
+        SELECT category, subcategory FROM {FCT_TRANSACTIONS.full_name}
+        WHERE category IS NOT NULL
+        ORDER BY category, subcategory NULLS FIRST
+        """,  # TableRef constants
+    )
+    valid = {category for category, _ in known}
+    unknown = [name for name in dict.fromkeys(names) if name not in valid]
+    if not unknown:
+        return
+    close = list(
+        dict.fromkeys(
+            pair for name in unknown for pair in _close_categories(known, name)
+        )
+    )
+    # The names ride the hint, which is never logged: they are free text.
+    given = ", ".join(repr(name) for name in unknown)
+    raise UserError(
+        f"The category filter matches no category.{_close_matches_text(close)}",
+        code=error_codes.TAXONOMY_CATEGORY_REFERENCE_NOT_FOUND,
+        hint=(
+            f"No category is named {given}. Filter by the exact top-level name, "
+            "not a subcategory; run 'moneybin categories list' to see them."
+        ),
+        details=_close_matches_details(close),
+    )
 
 
 def require_category_id(
@@ -671,19 +710,18 @@ def require_category_id(
             hint=f"You gave {given!r}. Reactivate it or use an active category.",
             details={"candidate_ids": [str(row[0]) for row in rows]},
         )
-    close = _close_categories(db, category, subcategory)
-    labels = ", ".join(f"{name} / {sub}" if sub else name for name, sub in close)
+    active_rows = _category_pairs(
+        db,
+        f"SELECT category, subcategory FROM {CATEGORIES.full_name} "  # TableRef constant
+        "WHERE is_active ORDER BY category, subcategory NULLS FIRST",
+    )
+    close = _close_categories(active_rows, subcategory or category)
     raise UserError(
-        f"{field} matches no category."
-        + (f" Close matches (category / subcategory): {labels}" if labels else ""),
+        f"{field} matches no category.{_close_matches_text(close)}",
         code=error_codes.TAXONOMY_CATEGORY_REFERENCE_NOT_FOUND,
         hint=(
             f"You gave {given!r}. Run 'moneybin categories list' to see every "
             "category, or 'moneybin categories create' to add one."
         ),
-        details={
-            "close_matches": [
-                {"category": name, "subcategory": sub} for name, sub in close
-            ]
-        },
+        details=_close_matches_details(close),
     )

@@ -11,14 +11,15 @@ from moneybin.synthetic.reset import (
     RESET_DELETIONS,
     has_any_user_content,
     has_non_synthetic_data,
+    profile_kind,
     reset_synthetic_rows,
 )
 from moneybin.tables import AUDIT_LOG, UTC_UPGRADE_PROVENANCE
-from tests.moneybin.db_helpers import name_account
+from tests.moneybin.db_helpers import ensure_category, name_account
 
 _INSERT = (
     "INSERT INTO raw.tabular_transactions "
-    "(transaction_id, account_id, transaction_date, amount, "
+    "(transaction_id, source_account_key, transaction_date, amount, "
     "source_file, source_type, source_origin, import_id) "
     "VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
 )
@@ -172,7 +173,7 @@ def test_has_non_synthetic_data_detects_plaid(db: Database) -> None:
     # Plaid rows are never generator-created — any row means real data.
     db.execute(
         "INSERT INTO raw.plaid_transactions "
-        "(transaction_id, account_id, transaction_date, amount, source_file, source_origin) "
+        "(transaction_id, source_account_key, transaction_date, amount, source_file, source_origin) "
         "VALUES (?, ?, ?, ?, ?, ?)",
         ["p1", "acct", "2025-01-01", "10.00", "sync_1", "item1"],
     )
@@ -336,9 +337,11 @@ def test_has_non_synthetic_data_detects_budgets_on_a_demo_profile(
     # Same class as securities — the structural point is that enumerating the app
     # tables that count would go stale exactly the way the raw allowlist did.
     db.execute(
-        "INSERT INTO app.budgets (budget_id, category, monthly_amount, start_month) "
-        "VALUES (?, ?, ?, ?)",
-        ["bud_1", "Dining", "500.00", "2025-01"],
+        """
+        INSERT INTO app.budgets (budget_id, category_id, monthly_amount, start_month)
+        VALUES (?, ?, ?, ?)
+        """,
+        ["bud_1", ensure_category(db, "Dining"), "500.00", "2025-01"],
     )
     assert has_non_synthetic_data(db) is True
 
@@ -387,9 +390,11 @@ def test_has_any_user_content_detects_app_tables_with_no_raw_rows(
     # them. Enumerating the app tables that count would go stale exactly the way
     # the raw allowlist did, so the not-ours guard counts any row at all.
     db.execute(
-        "INSERT INTO app.budgets (budget_id, category, monthly_amount, start_month) "
-        "VALUES (?, ?, ?, ?)",
-        ["bud_1", "Dining", "500.00", "2025-01"],
+        """
+        INSERT INTO app.budgets (budget_id, category_id, monthly_amount, start_month)
+        VALUES (?, ?, ?, ?)
+        """,
+        ["bud_1", ensure_category(db, "Dining"), "500.00", "2025-01"],
     )
     assert has_any_user_content(db) is True
 
@@ -406,3 +411,51 @@ def test_generator_written_tables_forbid_null_source_file(db: Database) -> None:
     ).fetchall()
     nullable = {f"raw.{r[0]}" for r in rows}
     assert nullable.isdisjoint(GENERATOR_WRITTEN_TABLES)
+
+
+def _insert_transaction(db: Database, transaction_id: str, source_file: str) -> None:
+    db.execute(
+        _INSERT,
+        [transaction_id, "k", "2025-01-01", "-5.00", source_file, "csv", "o", "i"],
+    )
+
+
+def test_profile_kind_of_an_empty_profile_is_personal(db: Database) -> None:
+    assert profile_kind(db) == "personal"
+
+
+def test_profile_kind_follows_where_the_records_came_from(db: Database) -> None:
+    _insert_transaction(db, "s1", "synthetic://basic/42/checking")
+    assert profile_kind(db) == "sample"
+
+    _insert_transaction(db, "r1", "/statements/checking.csv")
+    assert profile_kind(db) == "mixed"
+
+    reset_synthetic_rows(db)
+    assert profile_kind(db) == "personal"
+
+
+def test_profile_kind_counts_records_outside_the_generator_tables(
+    db: Database,
+) -> None:
+    _insert_transaction(db, "s1", "synthetic://basic/42/checking")
+    db.execute(
+        "INSERT INTO raw.manual_transactions "
+        "(source_transaction_id, import_id, account_id, transaction_date, "
+        "amount, description, created_by) "
+        "VALUES ('manual_1', 'i', 'a', DATE '2025-01-01', -5.00, 'Coffee', 'cli')"
+    )
+    assert profile_kind(db) == "mixed"
+
+
+def test_settings_and_market_quotes_leave_a_sample_profile_sample(
+    db: Database,
+) -> None:
+    _insert_transaction(db, "s1", "synthetic://basic/42/checking")
+    ProfileSettingsRepo(db).set_home_currency("USD", actor="cli")
+    db.execute(
+        "INSERT INTO raw.exchange_rates "
+        "(from_currency, to_currency, rate_date, rate, source_type, loaded_at) "
+        "VALUES ('EUR', 'USD', DATE '2025-01-02', 1.10, 'frankfurter', NOW())"
+    )
+    assert profile_kind(db) == "sample"

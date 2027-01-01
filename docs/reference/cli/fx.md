@@ -70,7 +70,8 @@ Usage: `moneybin fx list [OPTIONS] {from_currency} {to_currency}`
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `--since` | text |  | Only show rates from this ISO date forward |
+| `--from` | text |  | Start date YYYY-MM-DD, inclusive |
+| `--to` | text |  | End date YYYY-MM-DD, inclusive |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 | `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
 | `--no-pager` | flag |  | Print the complete text result directly instead of opening a pager. |

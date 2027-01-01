@@ -19,6 +19,7 @@ from moneybin.migrations import (
     record_version,
     sqlmesh_state_assessment,
 )
+from tests.moneybin.db_helpers import start_with_migrations
 from tests.moneybin.test_cli.test_message_hygiene import names_an_internal_dependency
 
 
@@ -582,7 +583,10 @@ class TestAutoUpgrade:
             db2.close()
 
     def test_pending_migrations_apply_without_version_change(
-        self, tmp_path: Path, mock_secret_store: MagicMock
+        self,
+        tmp_path: Path,
+        mock_secret_store: MagicMock,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """Pending migrations apply on reopen even when pkg version is unchanged.
 
@@ -594,12 +598,13 @@ class TestAutoUpgrade:
         ladder = tmp_path / "ladder"
         ladder.mkdir()
 
-        with (
-            patch("moneybin.database.importlib.metadata.version", return_value="1.0.0"),
-            patch("moneybin.migrations._MIGRATIONS_DIR", ladder),
+        with patch(
+            "moneybin.database.importlib.metadata.version", return_value="1.0.0"
         ):
+            start_with_migrations(monkeypatch, ladder)
             Database(db_path, secret_store=mock_secret_store, read_only=False).close()
             (ladder / "V999__added_later.sql").write_text("SELECT 1;")
+            start_with_migrations(monkeypatch, ladder)
             db2 = Database(db_path, secret_store=mock_secret_store, read_only=False)
         try:
             assert db2.execute(

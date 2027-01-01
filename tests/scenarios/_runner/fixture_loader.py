@@ -24,7 +24,7 @@ from moneybin.tables import (
     TABULAR_TRANSACTIONS,
     TRANSACTION_CATEGORIES,
 )
-from tests.moneybin.db_helpers import link_raw_accounts
+from tests.moneybin.db_helpers import ensure_category, link_raw_accounts
 from tests.scenarios._runner.loader import FIXTURES_ROOT, FixtureSpec
 
 
@@ -61,7 +61,7 @@ def load_fixture_into_db(db: Database, spec: FixtureSpec) -> None:
 def _seed_tabular_account(db: Database, account_id: str, source_file: str) -> None:
     df = pl.DataFrame([
         {
-            "account_id": account_id,
+            "source_account_key": account_id,
             "account_name": account_id,
             "account_type": "credit_card",
             "institution_name": "fixture",
@@ -78,7 +78,7 @@ def _seed_tabular_account(db: Database, account_id: str, source_file: str) -> No
 def _seed_ofx_account(db: Database, account_id: str, source_file: str) -> None:
     df = pl.DataFrame([
         {
-            "account_id": account_id,
+            "source_account_key": account_id,
             "routing_number": None,
             "account_type": "CREDITCARD",
             "institution_org": "fixture",
@@ -97,7 +97,7 @@ def _enrich_for_tabular_raw(
     import_id = uuid.uuid4().hex[:12]
     return df.select(
         pl.col("source_transaction_id").alias("transaction_id"),
-        pl.lit(account).alias("account_id"),
+        pl.lit(account).alias("source_account_key"),
         pl.col("date").str.strptime(pl.Date, "%Y-%m-%d").alias("transaction_date"),
         pl.col("amount").cast(pl.Decimal(18, 2)),
         pl.col("description"),
@@ -115,7 +115,7 @@ def _enrich_for_ofx_raw(
 ) -> pl.DataFrame:
     return df.select(
         pl.col("source_transaction_id"),
-        pl.lit(account).alias("account_id"),
+        pl.lit(account).alias("source_account_key"),
         pl.col("transaction_type"),
         pl
         .col("date")
@@ -155,11 +155,10 @@ def _seed_category_overrides(db: Database, spec: FixtureSpec) -> None:
     """
     _upsert_sql = (
         f"INSERT INTO {TRANSACTION_CATEGORIES.full_name}"  # noqa: S608  # TableRef constant; values parameterized
-        " (transaction_id, category, subcategory, categorized_by)"
-        " VALUES (?, ?, ?, ?)"
+        " (transaction_id, category_id, categorized_by)"
+        " VALUES (?, ?, ?)"
         " ON CONFLICT (transaction_id) DO UPDATE SET"
-        " category = EXCLUDED.category,"
-        " subcategory = EXCLUDED.subcategory,"
+        " category_id = EXCLUDED.category_id,"
         " categorized_by = EXCLUDED.categorized_by"
     )
     for override in spec.categories:
@@ -170,5 +169,9 @@ def _seed_category_overrides(db: Database, spec: FixtureSpec) -> None:
         gold_id = hashlib.sha256(raw.encode()).hexdigest()[:16]
         db.execute(
             _upsert_sql,
-            [gold_id, override.category, override.subcategory, override.categorized_by],
+            [
+                gold_id,
+                ensure_category(db, override.category, override.subcategory),
+                override.categorized_by,
+            ],
         )

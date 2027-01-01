@@ -27,7 +27,6 @@ import duckdb
 
 from moneybin.database import Database
 from moneybin.extractors.account_identity import IncomingTransaction
-from moneybin.metrics.registry import ACCOUNT_LINK_OVERLAP_PROBES_TOTAL
 from moneybin.tables import FCT_TRANSACTIONS
 
 logger = logging.getLogger(__name__)
@@ -167,7 +166,7 @@ def probe_incoming_ledger_overlap(
     different currencies veto an otherwise matching incoming transaction.
     """
     if not transactions:
-        return _record_probe(LedgerOverlap(*_EMPTY_WINDOW_ROW, window_days=window_days))
+        return LedgerOverlap(*_EMPTY_WINDOW_ROW, window_days=window_days)
 
     # Callers pass one statement's extracted rows, not an unbounded ledger.
     values_sql = ", ".join(["(?, ?, ?, ?)"] * len(transactions))
@@ -231,23 +230,13 @@ def probe_incoming_ledger_overlap(
         logger.debug("core.fct_transactions unavailable; ledger overlap unmeasurable")
         row = None
     comparable, matched, start, end = row or _EMPTY_WINDOW_ROW
-    return _record_probe(
-        LedgerOverlap(
-            comparable=int(comparable),
-            matched=int(matched),
-            window_start=start,
-            window_end=end,
-            window_days=window_days,
-        )
+    return LedgerOverlap(
+        comparable=int(comparable),
+        matched=int(matched),
+        window_start=start,
+        window_end=end,
+        window_days=window_days,
     )
-
-
-def _record_probe(overlap: LedgerOverlap) -> LedgerOverlap:
-    """Record one overlap probe and return its result."""
-    ACCOUNT_LINK_OVERLAP_PROBES_TOTAL.labels(
-        result="measurable" if overlap.measurable else "unmeasurable"
-    ).inc()
-    return overlap
 
 
 def probe_ledger_overlap(
@@ -324,7 +313,7 @@ def probe_ledger_overlaps(
 
     One read of ``core.fct_transactions`` for every pair, returned in input
     order. A review queue probing each pair separately re-read the fact twice per
-    candidate, which is what made ``accounts links pending`` take seconds.
+    candidate, which is what made the account-links review take seconds.
     """
     if not pairs:
         return []
@@ -406,18 +395,13 @@ def probe_ledger_overlaps(
         logger.debug("core.fct_transactions unavailable; ledger overlap unmeasurable")
         rows = []
     by_index = {int(row[0]): row[1:] for row in rows}
-    # Counted per pair rather than at the call sites so a new caller cannot forget:
-    # the failure this instruments is every probe going unmeasurable at once, and
-    # a counter that misses one caller cannot distinguish that from a quiet week.
     return [
-        _record_probe(
-            LedgerOverlap(
-                comparable=int(comparable),
-                matched=int(matched),
-                window_start=start,
-                window_end=end,
-                window_days=window_days,
-            )
+        LedgerOverlap(
+            comparable=int(comparable),
+            matched=int(matched),
+            window_start=start,
+            window_end=end,
+            window_days=window_days,
         )
         for comparable, matched, start, end in (
             by_index.get(index, _EMPTY_WINDOW_ROW) for index in range(len(pairs))

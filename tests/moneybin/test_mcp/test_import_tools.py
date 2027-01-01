@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import time
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,6 +26,7 @@ from jsonschema import validate as validate_json_schema
 from jsonschema.exceptions import ValidationError as JSONSchemaValidationError
 from mcp.types import ClientCapabilities
 from pytest import MonkeyPatch
+from pytest_mock import MockerFixture
 
 import moneybin.mcp.tools.import_tools as import_tools_module
 from moneybin import error_codes
@@ -31,15 +35,15 @@ from moneybin.extractors.confidence import Confidence
 from moneybin.mcp.tools.import_tools import (
     _bridge_confirm_action,  # pyright: ignore[reportPrivateUsage]
     _validate_file_path,  # pyright: ignore[reportPrivateUsage]
-    import_confirm_coarse,
+    import_confirm,
     import_files,
-    import_files_coarse,
-    import_preview_coarse,
-    import_revert_coarse,
-    import_status_coarse,
+    import_preview,
+    import_revert,
+    import_status,
 )
 from moneybin.metrics.observations import MetricObservations
 from moneybin.orchestration.refresh import RefreshResult
+from moneybin.protocol.pagination import NEXT_PAGE_ACTION
 from moneybin.services.import_confirmation import (
     BridgePayload,
     Channel,
@@ -47,12 +51,28 @@ from moneybin.services.import_confirmation import (
     ImportConfirmationRequiredError,
     ProposedMapping,
 )
+from moneybin.services.import_diagnosis import diagnose
+from moneybin.services.import_request import ImportRequest
 from moneybin.services.import_service import (
     BridgeApplyResult,
     ImportResult,
     ReviewedTabularPlan,
 )
-from tests.moneybin.pdf_statement_fixtures import write_card_statement_pdf
+from moneybin.services.inbox_service import InboxService, InboxStop
+from tests.import_helpers import sent_options
+from tests.moneybin.import_stops import import_stop
+from tests.moneybin.pdf_disclosure_helpers import (
+    ask_for_account_instead,
+    drain_cards_into_pending,
+    leave_a_asking_its_account,
+    make_inbox_settings,
+    name_card_institution,
+    statement_account,
+)
+from tests.moneybin.pdf_statement_fixtures import (
+    credits_first_card_bridge_response,
+    write_card_statement_pdf,
+)
 from tests.moneybin.test_mcp.schema_assertions import isolated_server, listed_tool
 
 
@@ -65,7 +85,7 @@ def import_refresh(monkeypatch: MonkeyPatch) -> MagicMock:
 
 
 async def test_import_workflow_registrar_preserves_seven_trust_boundaries() -> None:
-    registrar = import_tools_module.register_import_workflow_tools
+    registrar = import_tools_module.register_import_tools
     mcp = isolated_server(registrar)
 
     tools = await mcp._list_tools()  # pyright: ignore[reportPrivateUsage]
@@ -96,6 +116,263 @@ async def test_import_workflow_registrar_preserves_seven_trust_boundaries() -> N
     assert "approved_sign_convention" in confirm.parameters["properties"]
 
 
+@pytest.fixture
+def account_statements(
+    mcp_db: Path, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> list[str]:
+    """Same basename and last four, different full numbers and directories."""
+    from moneybin.database import get_database
+    from moneybin.repositories.account_names_repo import AccountNamesRepo
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    with get_database(read_only=False) as db:
+        db.execute("""
+            UPDATE core.dim_accounts SET institution_slug='sample-bank', last_four='1111'
+        """)
+        names = AccountNamesRepo(db)
+        names.rename("ACC001", "Joint Checking", actor="human")
+        names.rename("ACC002", "Family Savings", actor="human")
+    template = Path("tests/fixtures/ofx/sample_minimal.ofx").read_text()
+    paths: list[str] = []
+    for index in range(3):
+        path = tmp_path / str(index) / "statement.ofx"
+        path.parent.mkdir()
+        path.write_text(template.replace("<ACCTID>1111", f"<ACCTID>98765{index}1111"))
+        paths.append(str(path.resolve()))
+    return paths
+
+
+@pytest.mark.parametrize(
+    ("selector", "other"),
+    [("Family Savings", "ACC002"), ("family-savings", "ACC002"), ("ACC001", "ACC001")],
+)
+async def test_batch_routes_each_ref_to_its_explicit_account(
+    account_statements: list[str], selector: str, other: str
+) -> None:
+    from moneybin.database import get_database
+    from moneybin.orchestration.refresh import RefreshResult
+
+    first, second, _ = account_statements
+    paths = [first, second]
+    pending = await import_files(paths=paths, refresh=False)
+    assert [row.status for row in pending.data.files] == ["confirmation_required"] * 2
+    [retry] = [a for a in pending.actions if "account_bindings_by_path" in a]
+    assert all(path in retry for path in paths)
+    assert retry.count("@0") == 2
+    assert "9876501111" not in pending.to_json()
+    assert "9876511111" not in pending.to_json()
+    with get_database(read_only=True) as db:
+        assert db.execute(
+            "SELECT COUNT(*) FROM app.account_links WHERE source_type = 'ofx'"
+        ).fetchone() == (0,)
+
+    bindings = {second: {"@0": selector}, first: {"@0": "ACC001"}}
+    with patch(
+        "moneybin.services.import_service._refresh",
+        return_value=RefreshResult(applied=True, duration_seconds=0.1),
+    ) as refresh:
+        result = await import_files(paths=paths, account_bindings_by_path=bindings)
+    assert result.data.imported_count == 2
+    assert result.data.transforms_applied
+    refresh.assert_called_once()
+    with get_database(read_only=True) as db:
+        assert db.execute("""
+            SELECT ref_value, account_id FROM app.account_links
+            WHERE source_type='ofx' AND ref_kind='source_native' AND status='accepted'
+            ORDER BY ref_value
+        """).fetchall() == [("9876501111", "ACC001"), ("9876511111", other)]
+
+    again = await import_files(
+        paths=paths, refresh=False, account_bindings_by_path=bindings
+    )
+    assert again.error is None
+    assert again.data.imported_count == again.data.failed_count == 0
+    assert again.data.already_imported_count == 2
+    assert [(row.status, row.import_id) for row in again.data.files] == [
+        ("already_imported", row.import_id) for row in result.data.files
+    ]
+    assert all(row.rows_loaded == 0 for row in again.data.files)
+    with get_database(read_only=True) as db:
+        assert db.execute("SELECT COUNT(*) FROM raw.ofx_transactions").fetchone() == (
+            4,
+        )
+        assert db.execute("SELECT COUNT(*) FROM app.import_log").fetchone() == (2,)
+    forced = await import_files(
+        paths=paths, refresh=False, force=True, account_bindings_by_path=bindings
+    )
+    assert forced.data.imported_count == 2
+    assert {row.import_id for row in forced.data.files}.isdisjoint(
+        row.import_id for row in result.data.files
+    )
+    with get_database(read_only=True) as db:
+        assert db.execute("SELECT COUNT(*) FROM raw.ofx_transactions").fetchone() == (
+            4,
+        )
+        assert db.execute("SELECT COUNT(*) FROM app.import_log").fetchone() == (4,)
+
+
+@pytest.mark.parametrize("with_sibling", [False, True])
+async def test_batch_ref_cannot_fall_back_to_an_ofx_source_key(
+    account_statements: list[str], with_sibling: bool
+) -> None:
+    from moneybin.database import get_database
+
+    first, second, _ = account_statements
+    path = Path(first)
+    path.write_text(path.read_text().replace("9876501111", "@9"))
+    result = await import_files(
+        paths=[first, second] if with_sibling else [first],
+        refresh=False,
+        account_bindings_by_path={first: {"@9": "ACC001"}},
+    )
+    assert result.data.files[0].status == "failed"
+    assert "proposal_ref" in (result.data.files[0].error or "")
+    with get_database(read_only=True) as db:
+        assert db.execute(
+            "SELECT COUNT(*) FROM app.account_links WHERE source_type = 'ofx'"
+        ).fetchone() == (0,)
+        assert db.execute("SELECT COUNT(*) FROM app.import_log").fetchone() == (0,)
+
+    # The single-file argument still accepts the institution's raw source key.
+    flat = await import_files(
+        paths=[first], refresh=False, account_bindings={"@9": "ACC001"}
+    )
+    assert flat.data.imported_count == 1
+
+
+async def test_batch_retries_only_pending_accounts(
+    account_statements: list[str],
+) -> None:
+    first, second, third = account_statements
+    result = await import_files(
+        paths=account_statements,
+        refresh=False,
+        account_bindings_by_path={first: {"@0": "new"}, second: {"@0": "missing"}},
+    )
+    created, invalid, pending = result.data.files
+    assert created.status == "imported" and len(created.accounts_created) == 1
+    assert invalid.status == "failed" and "9876511111" not in str(invalid.error)
+    assert pending.status == "confirmation_required"
+    [retry] = [a for a in result.actions if "account_bindings" in a]
+    assert third in retry and first not in retry and second not in retry
+    retried = await import_files(
+        paths=[third], refresh=False, account_bindings_by_path={third: {"@0": "ACC002"}}
+    )
+    assert retried.data.imported_count == 1
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "mixed",
+        "metadata_by_path",
+        "metadata_batch",
+        "duplicate",
+        "symlink",
+        "hardlink",
+        "alias",
+        "unknown",
+        "raw",
+        "basename",
+    ],
+)
+async def test_invalid_batch_routing_precedes_any_write(
+    case: str, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+
+    def unexpected_database(**_kwargs: object) -> None:
+        pytest.fail("database opened")
+
+    monkeypatch.setattr(import_tools_module, "get_database", unexpected_database)
+    first = tmp_path / "first.ofx"
+    first.touch()
+    alias = tmp_path / "alias.ofx"
+    if case == "hardlink":
+        alias.hardlink_to(first)
+    else:
+        alias.symlink_to(first)
+    paths = [str(first)]
+    by_path = {str(first): {"@0": "new"}}
+    if case == "metadata_batch":
+        second = tmp_path / "second.ofx"
+        second.touch()
+        paths.append(str(second))
+    elif case == "duplicate":
+        paths *= 2
+    elif case in {"symlink", "hardlink"}:
+        paths.append(str(alias))
+    elif case == "alias":
+        by_path[str(alias)] = {"@0": "ACC001"}
+    elif case == "unknown":
+        by_path[str(tmp_path / "other.ofx")] = {"@0": "new"}
+    elif case == "raw":
+        by_path[str(first)] = {"9876501111": "new"}
+    elif case == "basename":
+        monkeypatch.chdir(tmp_path)
+        other = tmp_path / "other" / first.name
+        other.parent.mkdir()
+        other.write_text("different statement")
+        paths.append(str(other))
+        by_path = {first.name: {"@0": "new"}}
+    result = await import_files(
+        paths=paths,
+        account_bindings={"@0": "new"} if case == "mixed" else None,
+        account_bindings_by_path=None if case == "metadata_batch" else by_path,
+        account_metadata=(
+            {"@0": {"account_name": "Trip Fund"}}
+            if case.startswith("metadata_")
+            else None
+        ),
+    )
+    assert result.error is not None
+    assert result.error.code == error_codes.INFRA_INVALID_INPUT
+    assert "9876501111" not in result.to_json()
+
+
+async def test_batch_routes_explicit_relative_paths_before_content_dedup(
+    account_statements: list[str], monkeypatch: MonkeyPatch
+) -> None:
+    first, second, _ = map(Path, account_statements)
+    monkeypatch.chdir(first.parent)
+    second.write_bytes(first.read_bytes())
+    result = await import_files(
+        paths=[first.name, str(second)],
+        refresh=False,
+        account_bindings_by_path={first.name: {"@0": "ACC001"}},
+    )
+    first_row, second_row = result.data.files
+    assert first_row.status == "imported"
+    assert second_row.status == "already_imported"
+    assert second_row.import_id == first_row.import_id
+    assert second_row.rows_loaded == 0
+
+
+async def test_import_files_preserves_single_file_account_naming(
+    account_statements: list[str],
+) -> None:
+    from moneybin.database import get_database
+    from moneybin.services.account_service import AccountService
+
+    first, *_ = account_statements
+    pending = await import_files(paths=[first], refresh=False)
+    assert pending.data.files[0].status == "confirmation_required"
+    [retry] = [a for a in pending.actions if "account_bindings_by_path" in a]
+    assert "account_metadata" in retry
+    assert "suggested_name" in retry
+
+    result = await import_files(
+        paths=[first],
+        refresh=False,
+        account_bindings={"@0": "new"},
+        account_metadata={"@0": {"account_name": "Trip Fund"}},
+    )
+    [created] = result.data.files[0].accounts_created
+    assert created["account_name"] == "Trip Fund"
+    with get_database(read_only=True) as db:
+        assert AccountService(db).resolve_account("trip-fund") == created["account_id"]
+
+
 async def test_import_revert_schema_admits_the_confirmation_token_round_trip() -> None:
     """The advertised schema must accept the token the tool tells clients to send.
 
@@ -105,7 +382,7 @@ async def test_import_revert_schema_admits_the_confirmation_token_round_trip() -
     revert branch admits ``confirmation_token``, leaving the fallback gate
     unusable for exactly the clients it exists to serve.
     """
-    mcp = isolated_server(import_tools_module.register_import_workflow_tools)
+    mcp = isolated_server(import_tools_module.register_import_tools)
     revert = await listed_tool(mcp, "import_revert")
 
     Draft202012Validator.check_schema(revert.input_schema)
@@ -132,7 +409,7 @@ async def test_import_revert_schema_still_forbids_cross_branch_targets(
     arguments: dict[str, str],
 ) -> None:
     """Admitting the token must not open the branches' target fields to each other."""
-    mcp = isolated_server(import_tools_module.register_import_workflow_tools)
+    mcp = isolated_server(import_tools_module.register_import_tools)
     revert = await listed_tool(mcp, "import_revert")
 
     with pytest.raises(JSONSchemaValidationError):
@@ -141,8 +418,8 @@ async def test_import_revert_schema_still_forbids_cross_branch_targets(
 
 def test_import_human_confirmation_tools_allow_decision_window() -> None:
     """Every public import tool that can elicit allows the established timeout."""
-    assert import_confirm_coarse._mcp_timeout_seconds == 180.0  # type: ignore[attr-defined]
-    assert import_revert_coarse._mcp_timeout_seconds == 180.0  # type: ignore[attr-defined]
+    assert import_confirm._mcp_timeout_seconds == 180.0  # type: ignore[attr-defined]
+    assert import_revert._mcp_timeout_seconds == 180.0  # type: ignore[attr-defined]
 
 
 async def test_import_files_coarse_preserves_warning_actions(
@@ -177,11 +454,11 @@ async def test_import_files_coarse_preserves_warning_actions(
     )
     monkeypatch.setattr(
         import_tools_module,
-        "import_files",
+        "_import_batch",
         MagicMock(return_value=response),
     )
 
-    result = await import_files_coarse(paths=["/Users/example/statement.csv"])
+    result = await import_files(paths=["/Users/example/statement.csv"])
 
     assert "Refresh failed after import — call refresh_run to retry" in result.actions
     assert any(
@@ -211,11 +488,11 @@ async def test_import_revert_coarse_preserves_error_recovery(
     )
     monkeypatch.setattr(
         import_tools_module,
-        "import_revert",
+        "_revert_import",
         AsyncMock(return_value=response),
     )
 
-    result = await import_revert_coarse(import_id="imp_accepted")
+    result = await import_revert(import_id="imp_accepted")
 
     assert result.error is not None
     assert result.actions == ["Inspect the accepted decision before retrying."]
@@ -242,7 +519,7 @@ async def test_import_revert_coarse_preserves_error_recovery(
 async def test_import_revert_strictly_discriminates_destructive_targets(
     kwargs: dict[str, str],
 ) -> None:
-    result = (await import_revert_coarse(**kwargs)).to_dict()  # type: ignore[arg-type]
+    result = (await import_revert(**kwargs)).to_dict()  # type: ignore[arg-type]
 
     assert result["error"]["code"] == "import_revert_invalid_target"
     assert "exactly" in result["error"]["message"]
@@ -269,7 +546,7 @@ async def test_import_revert_deletes_a_saved_format_with_audit(
     with get_database(read_only=False) as db:
         save_format_to_db(db, saved, actor="test")
 
-    required = await import_revert_coarse(
+    required = await import_revert(
         operation="delete_saved_format",
         format_name="parity_saved",
     )
@@ -279,7 +556,7 @@ async def test_import_revert_deletes_a_saved_format_with_audit(
     assert required.error.details["operation_kind"] == "saved_format_delete"
     assert required.error.details["blast_radius"] == {"saved_formats": 1}
 
-    result = await import_revert_coarse(
+    result = await import_revert(
         operation="delete_saved_format",
         format_name="parity_saved",
         confirmation_token=str(required.error.details["confirmation_token"]),
@@ -335,7 +612,7 @@ async def test_import_revert_rejects_stale_saved_format_confirmation(
     )
     with get_database(read_only=False) as db:
         save_format_to_db(db, original, actor="test")
-    required = await import_revert_coarse(
+    required = await import_revert(
         operation="delete_saved_format",
         format_name="stale_saved",
     )
@@ -346,7 +623,7 @@ async def test_import_revert_rejects_stale_saved_format_confirmation(
     with get_database(read_only=False) as db:
         save_format_to_db(db, changed, actor="test")
 
-    result = await import_revert_coarse(
+    result = await import_revert(
         operation="delete_saved_format",
         format_name="stale_saved",
         confirmation_token=str(required.error.details["confirmation_token"]),
@@ -385,14 +662,14 @@ async def test_import_revert_confirmation_is_bound_to_one_format(
                 ),
                 actor="test",
             )
-    required = await import_revert_coarse(
+    required = await import_revert(
         operation="delete_saved_format",
         format_name="bound_a",
     )
     assert required.error is not None
     assert required.error.details is not None
 
-    result = await import_revert_coarse(
+    result = await import_revert(
         operation="delete_saved_format",
         format_name="bound_b",
         confirmation_token=str(required.error.details["confirmation_token"]),
@@ -407,7 +684,7 @@ async def test_import_revert_confirmation_is_bound_to_one_format(
 
 async def test_import_revert_refuses_builtin_format_deletion(mcp_db: Path) -> None:
     result = (
-        await import_revert_coarse(
+        await import_revert(
             operation="delete_saved_format",
             format_name="tiller",
         )
@@ -433,7 +710,7 @@ def _seed_revertable_import(*, rows: int = 2) -> str:
             db.execute(
                 """
                 INSERT INTO raw.tabular_transactions (
-                    transaction_id, account_id, transaction_date, amount,
+                    transaction_id, source_account_key, transaction_date, amount,
                     description, source_file, source_type, source_origin,
                     import_id
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -473,7 +750,7 @@ def _append_raw_row(import_id: str, *, index: int) -> None:
         db.execute(
             """
             INSERT INTO raw.tabular_transactions (
-                transaction_id, account_id, transaction_date, amount,
+                transaction_id, source_account_key, transaction_date, amount,
                 description, source_file, source_type, source_origin, import_id
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
@@ -508,7 +785,7 @@ async def test_import_revert_requires_confirmation_before_deleting_raw_rows(
     """The first no-token revert call must propose, never destroy raw rows."""
     import_id = _seed_revertable_import(rows=2)
 
-    required = await import_revert_coarse(
+    required = await import_revert(
         operation="revert_import",
         import_id=import_id,
     )
@@ -522,7 +799,7 @@ async def test_import_revert_deletes_raw_rows_once_confirmed(mcp_db: Path) -> No
     """The opaque-token round trip a degraded client uses does revert."""
     import_id = _seed_revertable_import(rows=3)
 
-    required = await import_revert_coarse(
+    required = await import_revert(
         operation="revert_import",
         import_id=import_id,
     )
@@ -534,7 +811,7 @@ async def test_import_revert_deletes_raw_rows_once_confirmed(mcp_db: Path) -> No
     assert blast_radius["total_rows"] == 3
     assert blast_radius["raw.tabular_transactions"] == 3
 
-    result = await import_revert_coarse(
+    result = await import_revert(
         operation="revert_import",
         import_id=import_id,
         confirmation_token=str(required.error.details["confirmation_token"]),
@@ -551,7 +828,7 @@ async def test_import_revert_refuses_a_token_bound_to_stale_row_counts(
 ) -> None:
     """A row arriving after approval widens the blast radius, so the token dies."""
     import_id = _seed_revertable_import(rows=2)
-    required = await import_revert_coarse(
+    required = await import_revert(
         operation="revert_import",
         import_id=import_id,
     )
@@ -560,7 +837,7 @@ async def test_import_revert_refuses_a_token_bound_to_stale_row_counts(
 
     _append_raw_row(import_id, index=99)
 
-    result = await import_revert_coarse(
+    result = await import_revert(
         operation="revert_import",
         import_id=import_id,
         confirmation_token=str(required.error.details["confirmation_token"]),
@@ -589,7 +866,7 @@ async def test_import_revert_confirms_inline_when_the_client_can_elicit(
         _supports_elicitation,
     )
 
-    result = await import_revert_coarse(
+    result = await import_revert(
         operation="revert_import",
         import_id=import_id,
     )
@@ -618,7 +895,7 @@ async def test_import_revert_declined_elicitation_keeps_every_row(
         _supports_elicitation,
     )
 
-    result = await import_revert_coarse(
+    result = await import_revert(
         operation="revert_import",
         import_id=import_id,
     )
@@ -630,7 +907,7 @@ async def test_import_revert_declined_elicitation_keeps_every_row(
 
 async def test_import_revert_does_not_confirm_a_no_op(mcp_db: Path) -> None:
     """An unknown batch deletes nothing, so it must not raise a prompt."""
-    result = await import_revert_coarse(
+    result = await import_revert(
         operation="revert_import",
         import_id="00000000-0000-0000-0000-000000000000",
     )
@@ -777,7 +1054,7 @@ async def test_import_preview_binds_parse_hash_and_storage_to_one_byte_read(
 
     monkeypatch.setattr(column_mapper, "map_columns", swap_after_parse)
 
-    response = await import_preview_coarse(file_path=str(csv))
+    response = await import_preview(file_path=str(csv))
 
     from moneybin.database import get_database
     from moneybin.repositories.import_previews_repo import ImportPreviewsRepo
@@ -821,7 +1098,7 @@ async def test_import_preview_coarse_maps_native_date_excel_column_correctly(
     xlsx = tmp_path / "native_dates_unaliased.xlsx"
     wb.save(xlsx)
 
-    response = await import_preview_coarse(file_path=str(xlsx))
+    response = await import_preview(file_path=str(xlsx))
 
     assert response.error is None, response.error
     assert response.data.mapping.get("transaction_date") == "Col1"
@@ -835,13 +1112,7 @@ async def test_import_preview_coarse_keeps_header_position_warning_with_real_pre
 ) -> None:
     """A header-position warning must survive the placeholder-actions rewrite.
 
-    ``import_preview_coarse`` appends
-    ``header_position_ambiguous_recovery_mcp()`` to ``actions`` when the
-    signal is present and the plan is otherwise confirmable, but the later
-    step that swaps the placeholder ``preview_id`` for the real one must not
-    REASSIGN the whole ``actions`` list to a single-element list containing
-    only the confirm hint — that would silently discard the warning the
-    agent needs to see before ratifying.
+    The id is only known once the preview is stored, after the steps are built.
     """
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     csv = tmp_path / "data_before_header.csv"
@@ -853,7 +1124,7 @@ async def test_import_preview_coarse_keeps_header_position_warning_with_real_pre
         encoding="utf-8",
     )
 
-    response = await import_preview_coarse(file_path=str(csv))
+    response = await import_preview(file_path=str(csv))
 
     assert response.error is None, response.error
     assert response.data.header_position_ambiguous is True
@@ -861,11 +1132,8 @@ async def test_import_preview_coarse_keeps_header_position_warning_with_real_pre
     preview_id = response.data.preview_id
     assert any(f"preview_id='{preview_id}'" in action for action in response.actions)
 
-    from moneybin.services.import_confirmation import (
-        header_position_ambiguous_recovery_mcp,
-    )
-
-    assert header_position_ambiguous_recovery_mcp() in response.actions
+    header_step = next(a for a in response.actions if "balance summary" in a)
+    assert f"import_confirm(preview_id='{preview_id}')" in header_step
 
 
 async def test_import_preview_coarse_discloses_the_disputed_rows(
@@ -893,7 +1161,7 @@ async def test_import_preview_coarse_discloses_the_disputed_rows(
         encoding="utf-8",
     )
 
-    response = await import_preview_coarse(file_path=str(csv))
+    response = await import_preview(file_path=str(csv))
 
     assert response.error is None, response.error
     assert response.data.header_position_ambiguous is True
@@ -935,7 +1203,7 @@ async def test_import_preview_coarse_omits_unmapped_disputed_row_cells(
         encoding="utf-8",
     )
 
-    response = await import_preview_coarse(file_path=str(csv))
+    response = await import_preview(file_path=str(csv))
 
     assert response.error is None, response.error
     disputed = response.data.header_position_ambiguous_rows
@@ -979,7 +1247,7 @@ async def test_import_preview_coarse_disputed_row_evidence_survives_quoted_heade
         encoding="utf-8",
     )
 
-    response = await import_preview_coarse(file_path=str(csv))
+    response = await import_preview(file_path=str(csv))
 
     assert response.error is None, response.error
     disputed = response.data.header_position_ambiguous_rows
@@ -1014,7 +1282,7 @@ async def test_import_preview_coarse_disputed_row_evidence_survives_fully_quoted
         encoding="utf-8",
     )
 
-    response = await import_preview_coarse(file_path=str(csv))
+    response = await import_preview(file_path=str(csv))
 
     assert response.error is None, response.error
     disputed = response.data.header_position_ambiguous_rows
@@ -1054,7 +1322,7 @@ async def test_import_preview_coarse_quoted_description_with_delimiter_not_omitt
         encoding="utf-8",
     )
 
-    response = await import_preview_coarse(file_path=str(csv))
+    response = await import_preview(file_path=str(csv))
 
     assert response.error is None, response.error
     disputed = response.data.header_position_ambiguous_rows
@@ -1094,7 +1362,7 @@ async def test_import_preview_coarse_ragged_short_row_shows_its_own_cells(
         encoding="utf-8",
     )
 
-    response = await import_preview_coarse(file_path=str(csv))
+    response = await import_preview(file_path=str(csv))
 
     assert response.error is None, response.error
     disputed = response.data.header_position_ambiguous_rows
@@ -1131,7 +1399,7 @@ async def test_import_preview_coarse_ragged_long_row_shows_its_aligned_prefix(
         encoding="utf-8",
     )
 
-    response = await import_preview_coarse(file_path=str(csv))
+    response = await import_preview(file_path=str(csv))
 
     assert response.error is None, response.error
     disputed = response.data.header_position_ambiguous_rows
@@ -1184,7 +1452,7 @@ async def test_import_preview_coarse_mapping_scopes_native_date_normalization(
     xlsx = tmp_path / "second_native_date_column.xlsx"
     wb.save(xlsx)
 
-    response = await import_preview_coarse(
+    response = await import_preview(
         file_path=str(xlsx), mapping={"transaction_date": "Date"}
     )
 
@@ -1207,7 +1475,7 @@ async def test_import_preview_coarse_persists_explicit_optional_omission(
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     path = tmp_path / "geography.csv"
     path.write_text("Date,Amount,Description,State\n2026-01-01,-2,Example,WA\n")
-    response = await import_preview_coarse(file_path=str(path), omit_fields=["status"])
+    response = await import_preview(file_path=str(path), omit_fields=["status"])
     assert response.error is None, response.error
     assert "status" not in response.data.mapping
 
@@ -1239,7 +1507,7 @@ async def test_import_preview_coarse_rejects_invalid_omission(
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     path = tmp_path / "geography.csv"
     path.write_text("Date,Amount,Description,State\n2026-01-01,-2,Example,WA\n")
-    response = await import_preview_coarse(
+    response = await import_preview(
         file_path=str(path), omit_fields=omitted, mapping=mapping
     )
     assert response.error is not None
@@ -1271,7 +1539,7 @@ async def test_import_preview_coarse_post_date_matches_what_import_stores(
     xlsx = tmp_path / "preview_post_date_native.xlsx"
     wb.save(xlsx)
 
-    preview = await import_preview_coarse(
+    preview = await import_preview(
         file_path=str(xlsx),
         mapping={"transaction_date": "Date", "post_date": "Posted"},
     )
@@ -1287,15 +1555,14 @@ async def test_import_preview_coarse_post_date_matches_what_import_stores(
             ImportConfirmationRequiredError,
         )
 
-        import_kwargs: dict[str, Any] = {
-            "new_account": "post_date_preview_test",
-            "refresh": False,
-            "confirm": True,
-            "overrides": {"transaction_date": "Date", "post_date": "Posted"},
-            "save_format": False,
-        }
+        request = ImportRequest(
+            new_account="post_date_preview_test",
+            confirm=True,
+            overrides={"transaction_date": "Date", "post_date": "Posted"},
+            save_format=False,
+        )
         try:
-            result = ImportService(db).import_file(xlsx, **import_kwargs)
+            result = ImportService(db).import_file(xlsx, request, refresh=False)
         except ImportConfirmationRequiredError as exc:
             # Incidental to this test: the account resolver's fallback rung
             # always offers mcp_db's seeded accounts as weak candidates for a
@@ -1308,7 +1575,7 @@ async def test_import_preview_coarse_post_date_matches_what_import_stores(
                 for proposal in exc.outcome.account_proposals
             }
             result = ImportService(db).import_file(
-                xlsx, account_bindings=bindings, **import_kwargs
+                xlsx, replace(request, account_bindings=bindings), refresh=False
             )
         assert result.rows_loaded == 2
         stored_post_dates = [
@@ -1350,9 +1617,7 @@ async def test_import_preview_post_date_only_override_matches_what_import_stores
     xlsx = tmp_path / "preview_post_date_only_override.xlsx"
     wb.save(xlsx)
 
-    preview = await import_preview_coarse(
-        file_path=str(xlsx), mapping={"post_date": "Posted"}
-    )
+    preview = await import_preview(file_path=str(xlsx), mapping={"post_date": "Posted"})
 
     assert preview.error is None, preview.error
     assert preview.data.mapping.get("transaction_date") == "Date"
@@ -1368,15 +1633,14 @@ async def test_import_preview_post_date_only_override_matches_what_import_stores
             ImportConfirmationRequiredError,
         )
 
-        import_kwargs: dict[str, Any] = {
-            "new_account": "post_date_only_preview_test",
-            "refresh": False,
-            "confirm": True,
-            "overrides": {"post_date": "Posted"},
-            "save_format": False,
-        }
+        request = ImportRequest(
+            new_account="post_date_only_preview_test",
+            confirm=True,
+            overrides={"post_date": "Posted"},
+            save_format=False,
+        )
         try:
-            result = ImportService(db).import_file(xlsx, **import_kwargs)
+            result = ImportService(db).import_file(xlsx, request, refresh=False)
         except ImportConfirmationRequiredError as exc:
             assert exc.outcome.reason == "account_confirmation"
             bindings = {
@@ -1384,7 +1648,7 @@ async def test_import_preview_post_date_only_override_matches_what_import_stores
                 for proposal in exc.outcome.account_proposals
             }
             result = ImportService(db).import_file(
-                xlsx, account_bindings=bindings, **import_kwargs
+                xlsx, replace(request, account_bindings=bindings), refresh=False
             )
         assert result.rows_loaded == 2
         stored_post_dates = [
@@ -1424,9 +1688,7 @@ async def test_import_preview_post_date_only_override_with_native_transaction_da
     xlsx = tmp_path / "preview_post_date_only_native_transaction_date.xlsx"
     wb.save(xlsx)
 
-    preview = await import_preview_coarse(
-        file_path=str(xlsx), mapping={"post_date": "Posted"}
-    )
+    preview = await import_preview(file_path=str(xlsx), mapping={"post_date": "Posted"})
 
     assert preview.error is None, preview.error
     assert preview.data.mapping.get("transaction_date") == "Date"
@@ -1444,15 +1706,14 @@ async def test_import_preview_post_date_only_override_with_native_transaction_da
             ImportConfirmationRequiredError,
         )
 
-        import_kwargs: dict[str, Any] = {
-            "new_account": "e1_native_preview_test",
-            "refresh": False,
-            "confirm": True,
-            "overrides": {"post_date": "Posted"},
-            "save_format": False,
-        }
+        request = ImportRequest(
+            new_account="e1_native_preview_test",
+            confirm=True,
+            overrides={"post_date": "Posted"},
+            save_format=False,
+        )
         try:
-            result = ImportService(db).import_file(xlsx, **import_kwargs)
+            result = ImportService(db).import_file(xlsx, request, refresh=False)
         except ImportConfirmationRequiredError as exc:
             assert exc.outcome.reason == "account_confirmation"
             bindings = {
@@ -1460,7 +1721,7 @@ async def test_import_preview_post_date_only_override_with_native_transaction_da
                 for proposal in exc.outcome.account_proposals
             }
             result = ImportService(db).import_file(
-                xlsx, account_bindings=bindings, **import_kwargs
+                xlsx, replace(request, account_bindings=bindings), refresh=False
             )
         assert result.rows_loaded == 2
         stored = db.execute(
@@ -1504,7 +1765,7 @@ async def test_import_preview_rejects_oversized_tabular_before_full_read(
         lambda: limited_settings,
     )
     with patch.object(Path, "open", autospec=True) as full_open:
-        response = await import_preview_coarse(file_path=str(source))
+        response = await import_preview(file_path=str(source))
 
     assert response.error is not None
     assert response.error.code == "import_preview_error"
@@ -1533,7 +1794,7 @@ async def test_import_preview_rejects_oversized_pdf_before_full_read(
         lambda: limited_settings,
     )
     with patch.object(Path, "open", autospec=True) as full_open:
-        response = await import_preview_coarse(file_path=str(source))
+        response = await import_preview(file_path=str(source))
 
     assert response.error is not None
     assert response.error.code == "import_preview_error"
@@ -1563,7 +1824,7 @@ async def test_import_preview_rejects_pdf_growth_during_bounded_capture(
         autospec=True,
         return_value=TrackedBytesIO(expected + b"x"),
     ) as bounded_open:
-        response = await import_preview_coarse(file_path=str(source))
+        response = await import_preview(file_path=str(source))
 
     assert response.error is not None
     assert response.error.code == "import_preview_changed"
@@ -1617,7 +1878,7 @@ async def test_import_preview_rejects_file_growth_during_bounded_capture(
         autospec=True,
         return_value=TrackedBytesIO(source_bytes),
     ) as bounded_open:
-        response = await import_preview_coarse(file_path=str(source))
+        response = await import_preview(file_path=str(source))
 
     assert response.error is not None
     assert response.error.code == "import_preview_changed"
@@ -1635,7 +1896,7 @@ async def test_import_confirm_loads_stored_bytes_after_post_hash_swap(
     replacement = b"Date,Description,Amount\n2026-07-01,Unreviewed Wire,-9000.00\n"
     csv.write_bytes(original)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    preview = await import_preview_coarse(file_path=str(csv))
+    preview = await import_preview(file_path=str(csv))
 
     real_identity = import_tools_module._file_identity  # pyright: ignore[reportPrivateUsage]
 
@@ -1649,13 +1910,16 @@ async def test_import_confirm_loads_stored_bytes_after_post_hash_swap(
 
     from moneybin.services.import_service import ImportResult
 
-    def capture_import(_service: object, path: Path, **kwargs: object) -> ImportResult:
+    def capture_import(
+        _service: object, path: Path, _request: ImportRequest, **kwargs: object
+    ) -> ImportResult:
         captured["live_bytes"] = path.read_bytes()
         captured.update(kwargs)
         return ImportResult(
             file_path=str(path),
             file_type="tabular",
             transactions=1,
+            outcome="imported",
             import_id="imp_snapshot",
             field_mapping={
                 "transaction_date": "Date",
@@ -1669,7 +1933,7 @@ async def test_import_confirm_loads_stored_bytes_after_post_hash_swap(
         capture_import,
     )
 
-    response = await import_confirm_coarse(
+    response = await import_confirm(
         preview_id=preview.data.preview_id,
         new_account="Checking",
     )
@@ -1700,7 +1964,7 @@ async def test_import_confirm_ignores_format_created_after_preview(
     csv = tmp_path / "statement.csv"
     csv.write_text("Date,Description,Amount\n2026-07-01,Reviewed Coffee,-4.50\n")
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    preview = await import_preview_coarse(file_path=str(csv))
+    preview = await import_preview(file_path=str(csv))
 
     from moneybin.database import get_database
     from moneybin.extractors.tabular.formats import TabularFormat, save_format_to_db
@@ -1723,7 +1987,7 @@ async def test_import_confirm_ignores_format_created_after_preview(
     with get_database(read_only=False) as db:
         save_format_to_db(db, conflicting, actor="test")
 
-    confirmed = await import_confirm_coarse(
+    confirmed = await import_confirm(
         preview_id=preview.data.preview_id,
         new_account="Checking",
         account_bindings={"checking": "new"},
@@ -1747,8 +2011,8 @@ def previewed_csv(mcp_db: object, tmp_path: Path, monkeypatch: MonkeyPatch) -> P
 
 
 async def _confirm_csv(path: Path, **kwargs: Any) -> Any:
-    preview = await import_preview_coarse(file_path=str(path))
-    return await import_confirm_coarse(
+    preview = await import_preview(file_path=str(path))
+    return await import_confirm(
         preview_id=preview.data.preview_id,
         account_bindings={"@0": "new"},
         **kwargs,
@@ -1811,7 +2075,7 @@ async def test_import_files_reports_a_repeat_as_a_success(
     copy.write_bytes(previewed_csv.read_bytes())
 
     for paths in ([str(copy)], [str(previewed_csv), str(copy)]):
-        repeat = await import_files_coarse(paths=paths, refresh=False)
+        repeat = await import_files(paths=paths, refresh=False)
         assert repeat.error is None, repeat.error
         assert repeat.data.already_imported_count == len(paths)
         assert repeat.data.imported_count == repeat.data.failed_count == 0
@@ -1840,11 +2104,11 @@ async def test_preview_hint_asks_for_the_mapping_when_a_field_is_missing(
     )
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
 
-    preview = await import_preview_coarse(file_path=str(csv))
+    preview = await import_preview(file_path=str(csv))
 
     hint = " ".join(preview.actions)
     assert "--date-format" not in hint, hint
-    assert "'<dest_field>'" in hint, hint
+    assert "'<field>'" in hint, hint
 
 
 async def test_override_does_not_promote_an_untouched_weak_match(
@@ -1858,7 +2122,7 @@ async def test_override_does_not_promote_an_untouched_weak_match(
     so an override that fixed field A promoted a plan whose field B was still
     weakly matched. "high" is the tier eligible for agent self-accept, so that
     walked an unreviewed weak match straight past the confirm gate. Re-scoring
-    through score_mapping/resolve_tier bands a surviving flag at 0.85 →
+    through score_mapping/tier_for bands a surviving flag at 0.85 →
     medium under the default t_high=0.90.
     """
     csv = tmp_path / "weak_description.csv"
@@ -1873,10 +2137,10 @@ async def test_override_does_not_promote_an_untouched_weak_match(
     )
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
 
-    plain = await import_preview_coarse(file_path=str(csv))
+    plain = await import_preview(file_path=str(csv))
     assert plain.data.flagged_fields, "fixture must leave a field flagged"
 
-    corrected = await import_preview_coarse(
+    corrected = await import_preview(
         file_path=str(csv),
         mapping={"amount": "Total"},
     )
@@ -1911,10 +2175,10 @@ async def test_preview_override_rereads_number_format_from_the_kept_columns(
     )
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
 
-    plain = await import_preview_coarse(file_path=str(csv))
+    plain = await import_preview(file_path=str(csv))
     assert plain.data.number_format == "us", plain.data.number_format
 
-    corrected = await import_preview_coarse(
+    corrected = await import_preview(
         file_path=str(csv),
         mapping={"debit_amount": "Soll", "credit_amount": "Haben"},
     )
@@ -1950,7 +2214,7 @@ async def test_import_preview_refuses_a_mapping_override_on_a_pdf(
     pdf.write_bytes(b"%PDF mapping-guard fixture")
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
 
-    response = await import_preview_coarse(
+    response = await import_preview(
         file_path=str(pdf),
         mapping={"transaction_date": "Date"},
     )
@@ -1974,12 +2238,10 @@ async def test_import_preview_pdf_bridge_keeps_recipe_inputs_usable(
         "moneybin.services.import_service.ImportService",
         return_value=service,
     ):
-        first = await import_preview_coarse(file_path=str(pdf))
+        first = await import_preview(file_path=str(pdf))
         assert first.data.kind == "pdf_ai_assistance"
         token = first.data.consent_request["confirmation_token"]
-        response = await import_preview_coarse(
-            file_path=str(pdf), confirmation_token=token
-        )
+        response = await import_preview(file_path=str(pdf), confirmation_token=token)
 
     from moneybin.privacy.payloads.imports import ImportPdfBridgePreviewPayload
 
@@ -2024,7 +2286,7 @@ async def test_import_preview_pdf_direct_modes_are_typed_and_route_to_import_fil
         "moneybin.services.import_service.ImportService",
         return_value=service,
     ):
-        response = await import_preview_coarse(file_path=str(pdf))
+        response = await import_preview(file_path=str(pdf))
 
     assert response.data.kind in {"pdf_deterministic", "pdf_seed"}
     assert any("import_files" in action for action in response.actions)
@@ -2047,7 +2309,7 @@ async def test_import_preview_pdf_sign_mode_routes_to_human_confirm(
         "moneybin.services.import_service.ImportService",
         return_value=service,
     ):
-        response = await import_preview_coarse(file_path=str(pdf))
+        response = await import_preview(file_path=str(pdf))
 
     assert response.data.kind == "pdf_sign"
     assert response.data.sign_convention == "negative_is_income"
@@ -2079,7 +2341,7 @@ async def test_import_confirm_coarse_elicits_pdf_sign_then_imports_snapshot(
         "moneybin.services.import_service.ImportService",
         return_value=preview_service,
     ):
-        preview = await import_preview_coarse(file_path=str(pdf))
+        preview = await import_preview(file_path=str(pdf))
 
     apply = MagicMock(
         side_effect=[
@@ -2089,6 +2351,7 @@ async def test_import_confirm_coarse_elicits_pdf_sign_then_imports_snapshot(
                 file_path=str(pdf),
                 file_type="pdf",
                 transactions=2,
+                outcome="imported",
                 import_id="imp_pdf_sign",
             ),
         ]
@@ -2116,7 +2379,7 @@ async def test_import_confirm_coarse_elicits_pdf_sign_then_imports_snapshot(
 
     monkeypatch.setattr(import_tools_module.asyncio, "to_thread", observed_to_thread)
 
-    response = await import_confirm_coarse(preview_id=preview.data.preview_id)
+    response = await import_confirm(preview_id=preview.data.preview_id)
 
     assert response.error is None
     assert isinstance(response.data, ImportPdfSignAppliedPayload)
@@ -2124,9 +2387,9 @@ async def test_import_confirm_coarse_elicits_pdf_sign_then_imports_snapshot(
     assert response.data.import_id == "imp_pdf_sign"
     confirm.assert_awaited_once()
     assert apply.call_count == 3
-    assert apply.call_args_list[0].kwargs["confirm"] is False
-    assert apply.call_args_list[1].kwargs["confirm"] is False
-    assert apply.call_args_list[2].kwargs["confirm"] is True
+    assert sent_options(apply.call_args_list[0])["confirm"] is False
+    assert sent_options(apply.call_args_list[1])["confirm"] is False
+    assert sent_options(apply.call_args_list[2])["confirm"] is True
     assert apply.call_args_list[2].kwargs["source_bytes"] == source_bytes
     assert [name for name in threaded if name.startswith("_")] == [
         "_load_import_confirm_preview",
@@ -2168,12 +2431,15 @@ async def test_import_confirm_coarse_refuses_changed_pdf_sign_proposal(
         confirm,
     )
 
-    response = await import_confirm_coarse(preview_id=preview_id)
+    response = await import_confirm(preview_id=preview_id)
 
     assert response.error is not None
     assert response.error.code == "import_sign_proposal_changed"
     confirm.assert_awaited_once()
-    assert [call.kwargs["confirm"] for call in apply.call_args_list] == [False, False]
+    assert [sent_options(call)["confirm"] for call in apply.call_args_list] == [
+        False,
+        False,
+    ]
     from moneybin.database import get_database
     from moneybin.repositories.import_previews_repo import ImportPreviewsRepo
 
@@ -2204,6 +2470,7 @@ async def test_import_confirm_coarse_refuses_disappeared_pdf_sign_proposal(
         side_effect=[
             _coarse_sign_error("pdf"),
             ImportResult(
+                outcome="imported",
                 file_path=str(pdf),
                 file_type="pdf",
                 transactions=1,
@@ -2220,11 +2487,14 @@ async def test_import_confirm_coarse_refuses_disappeared_pdf_sign_proposal(
         AsyncMock(return_value=MagicMock()),
     )
 
-    response = await import_confirm_coarse(preview_id=preview_id)
+    response = await import_confirm(preview_id=preview_id)
 
     assert response.error is not None
     assert response.error.code == "import_sign_proposal_changed"
-    assert [call.kwargs["confirm"] for call in apply.call_args_list] == [False, False]
+    assert [sent_options(call)["confirm"] for call in apply.call_args_list] == [
+        False,
+        False,
+    ]
     from moneybin.database import get_database
     from moneybin.repositories.import_previews_repo import ImportPreviewsRepo
 
@@ -2256,9 +2526,7 @@ async def test_import_confirm_sign_revalidation_rolls_back_all_raw_rows(
         source.write_bytes(b"%PDF sign fixture")
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     if channel == "tabular":
-        preview_id = (
-            await import_preview_coarse(file_path=str(source))
-        ).data.preview_id
+        preview_id = (await import_preview(file_path=str(source))).data.preview_id
     else:
         preview_id = _issue_coarse_preview(
             source,
@@ -2324,6 +2592,7 @@ async def test_import_confirm_sign_revalidation_rolls_back_all_raw_rows(
                 reject_reason=None,
             )
         return ImportResult(
+            outcome="imported",
             file_path=str(source),
             file_type="pdf" if channel == "pdf" else "tabular",
             transactions=1,
@@ -2335,6 +2604,19 @@ async def test_import_confirm_sign_revalidation_rolls_back_all_raw_rows(
         f"moneybin.services.import_service.ImportService.{method}",
         apply,
     )
+
+    def prepare(*_args: object, **_kwargs: object) -> object:
+        nonlocal calls
+        calls += 1
+        changed = _coarse_sign_error(
+            proposal_channel, evidence=("proposal changed after approval",)
+        )
+        return SimpleNamespace(
+            read=None,
+            confirmation=changed.outcome if proposal_state == "changed" else None,
+        )
+
+    monkeypatch.setattr(ImportService, "prepare_tabular_import", prepare)
     args: dict[str, Any] = {
         "preview_id": preview_id,
         "bridge_response": {"recipe": {"version": 1}, "rows": [{}]}
@@ -2346,7 +2628,7 @@ async def test_import_confirm_sign_revalidation_rolls_back_all_raw_rows(
         from fastmcp import Client
         from mcp.types import ElicitResult, InputRequiredResult
 
-        app = isolated_server(import_tools_module.register_import_workflow_tools)
+        app = isolated_server(import_tools_module.register_import_tools)
         async with Client(app, elicitation_handler=AsyncMock()) as client:
             call = client.session.call_tool
             ask = await call("import_confirm", args, allow_input_required=True)
@@ -2370,7 +2652,7 @@ async def test_import_confirm_sign_revalidation_rolls_back_all_raw_rows(
             "moneybin.mcp.tools.import_tools.grant_confirmation_or_raise",
             AsyncMock(return_value=MagicMock()),
         )
-        response = await import_confirm_coarse(**args)
+        response = await import_confirm(**args)
         assert response.error is not None
         assert response.error.code == "import_sign_proposal_changed"
     assert calls == 2
@@ -2398,13 +2680,20 @@ async def test_import_confirm_coarse_revalidates_tabular_sign_inside_write_attem
     csv = tmp_path / "statement.csv"
     csv.write_text("Date,Description,Amount\n2026-07-01,Coffee,4.50\n")
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    preview = await import_preview_coarse(file_path=str(csv))
+    preview = await import_preview(file_path=str(csv))
     proposal = _coarse_sign_error("tabular")
+    prepare = MagicMock(
+        return_value=SimpleNamespace(read=object(), confirmation=proposal.outcome)
+    )
+    monkeypatch.setattr(
+        "moneybin.services.import_service.ImportService.prepare_tabular_import",
+        prepare,
+    )
     apply = MagicMock(
         side_effect=[
             proposal,
-            proposal,
             ImportResult(
+                outcome="imported",
                 file_path=str(csv),
                 file_type="tabular",
                 transactions=1,
@@ -2421,15 +2710,59 @@ async def test_import_confirm_coarse_revalidates_tabular_sign_inside_write_attem
         AsyncMock(return_value=MagicMock()),
     )
 
-    response = await import_confirm_coarse(
+    response = await import_confirm(
         preview_id=preview.data.preview_id,
         new_account="Credit card",
     )
 
     assert response.error is None
     assert [
-        call.kwargs["human_sign_confirmation"] for call in apply.call_args_list
-    ] == [False, False, True]
+        sent_options(call)["human_sign_confirmation"] for call in apply.call_args_list
+    ] == [False, True]
+    prepare.assert_called_once()
+    assert not sent_options(prepare.call_args)["human_sign_confirmation"]
+    assert apply.call_args.kwargs["held_read"] is prepare.return_value.read
+
+
+async def test_confirming_a_tabular_sign_change_reads_the_file_twice(
+    mcp_db: object,
+    tmp_path: Path,
+    monkeypatch: MonkeyPatch,
+    mocker: MockerFixture,
+) -> None:
+    """Once to find the question, once to check the answer still fits and load."""
+    from moneybin.extractors.tabular import readers
+
+    csv = tmp_path / "card.csv"
+    csv.write_text(
+        "Date,Transaction Credit,Description\n"
+        "2026-07-01,-2.00,Coffee\n2026-07-02,5.00,Payment\n"
+    )
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    preview = await import_preview(
+        file_path=str(csv),
+        mapping={
+            "transaction_date": "Date",
+            "amount": "Transaction Credit",
+            "description": "Description",
+        },
+    )
+    monkeypatch.setattr(
+        "moneybin.mcp.tools.import_tools.grant_confirmation_or_raise",
+        AsyncMock(return_value=MagicMock()),
+    )
+    read = mocker.spy(readers, "read_file")
+
+    response = await import_confirm(
+        preview_id=preview.data.preview_id,
+        new_account="Credit card",
+        account_bindings={"@0": "new"},
+        refresh=False,
+    )
+
+    assert response.error is None
+    assert response.data.rows_loaded == 2
+    assert read.call_count == 2
 
 
 async def test_import_confirm_coarse_names_the_account_it_created(
@@ -2447,32 +2780,39 @@ async def test_import_confirm_coarse_names_the_account_it_created(
     csv = tmp_path / "statement.csv"
     csv.write_text("Date,Description,Amount\n2026-07-01,Coffee,4.50\n")
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    preview = await import_preview_coarse(file_path=str(csv))
+    preview = await import_preview(file_path=str(csv))
     monkeypatch.setattr(
         "moneybin.services.import_service.ImportService.import_file",
         MagicMock(
             return_value=ImportResult(
+                outcome="imported",
                 file_path=str(csv),
                 file_type="tabular",
                 transactions=1,
                 import_id="imp_tabular_mint",
                 accounts_created=(
                     CreatedAccount(
-                        account_id="acct00000001", account_name="WF Checking"
+                        account_id="acct00000001",
+                        account_name="WF Checking",
+                        currency_code="USD",
                     ),
                 ),
             )
         ),
     )
 
-    response = await import_confirm_coarse(
+    response = await import_confirm(
         preview_id=preview.data.preview_id,
         new_account="WF Checking",
     )
 
     assert response.error is None
     assert response.data.accounts_created == [
-        {"account_id": "acct00000001", "account_name": "WF Checking"}
+        {
+            "account_id": "acct00000001",
+            "account_name": "WF Checking",
+            "currency_code": "USD",
+        }
     ]
     joined = " ".join(response.actions or [])
     assert "accounts_set" in joined
@@ -2518,13 +2858,15 @@ async def test_import_confirm_coarse_revalidates_bridge_sign_inside_write_attemp
         AsyncMock(return_value=MagicMock()),
     )
 
-    response = await import_confirm_coarse(
+    response = await import_confirm(
         preview_id=preview_id,
         bridge_response={"recipe": {"version": 1}, "rows": [{}]},
     )
 
     assert response.error is None
-    assert [call.kwargs["confirm"] for call in apply.call_args_list] == [
+    assert (response.data.outcome, response.data.row_count) == ("imported", 1)
+    assert response.data.row_kind == "transactions"
+    assert [sent_options(call)["confirm"] for call in apply.call_args_list] == [
         False,
         False,
         True,
@@ -2559,12 +2901,14 @@ async def test_import_confirm_duration_excludes_human_confirmation_wait(
         return (
             None,
             ImportResult(
+                outcome="imported",
                 file_path=str(pdf),
                 file_type="pdf",
                 transactions=1,
                 import_id="imp_duration",
             ),
             "imp_duration",
+            None,
         )
 
     monkeypatch.setattr(import_tools_module, "_run_import_confirm_attempt", attempt)
@@ -2575,10 +2919,11 @@ async def test_import_confirm_duration_excludes_human_confirmation_wait(
     monkeypatch.setattr(
         import_tools_module,
         "time",
-        SimpleNamespace(monotonic=MagicMock(side_effect=[10.0, 1000.0])),
+        # The call starts, the person is asked, the person answers.
+        SimpleNamespace(monotonic=MagicMock(side_effect=[10.0, 20.0, 1000.0])),
     )
 
-    response = await import_confirm_coarse(preview_id=preview_id)
+    response = await import_confirm(preview_id=preview_id)
 
     assert response.error is None
     assert starts == [10.0, 1000.0]
@@ -2631,7 +2976,7 @@ async def test_direct_sign_reply_authorizes_one_unchanged_import(
     from mcp.shared.exceptions import MCPError
     from mcp.types import ElicitResult, InputRequiredResult
 
-    app = isolated_server(import_tools_module.register_import_workflow_tools)
+    app = isolated_server(import_tools_module.register_import_tools)
     async with Client(app, elicitation_handler=AsyncMock()) as client:
         call = client.session.call_tool
         args = {"preview_id": card_preview, "save_format": True}
@@ -2695,9 +3040,9 @@ def _foreground_context(capabilities: dict[str, Any]) -> MagicMock:
 
 
 async def test_sign_token_alone_cannot_approve_an_inversion(card_preview: str) -> None:
-    required = await import_confirm_coarse(preview_id=card_preview)
+    required = await import_confirm(preview_id=card_preview)
     assert required.error and required.error.details
-    refused = await import_confirm_coarse(
+    refused = await import_confirm(
         preview_id=card_preview,
         confirmation_token=required.error.details["confirmation_token"],
     )
@@ -2711,14 +3056,14 @@ async def test_sign_relay_names_the_proposal_and_retention(
     ctx = _foreground_context(capabilities)
     ctx.elicit = AsyncMock(side_effect=AssertionError("no form support"))
     monkeypatch.setattr("moneybin.mcp.confirmation._active_context", lambda: ctx)
-    required = await import_confirm_coarse(preview_id=card_preview, save_format=False)
+    required = await import_confirm(preview_id=card_preview, save_format=False)
     assert required.error and required.error.details
     details = required.error.details
     assert details["sign_convention"] == "negative_is_income"
     assert details["save_format"] is False
     assert "expenses" in details["approval_request"]
     assert "approved_sign_convention" in (required.error.hint or "")
-    confirmed = await import_confirm_coarse(
+    confirmed = await import_confirm(
         preview_id=card_preview,
         save_format=False,
         confirmation_token=details["confirmation_token"],
@@ -2731,18 +3076,18 @@ async def test_sign_relay_names_the_proposal_and_retention(
 async def test_sign_prompt_cannot_be_bypassed_with_a_relay_token(
     card_preview: str, monkeypatch: MonkeyPatch, mode: dict[str, Any]
 ) -> None:
-    required = await import_confirm_coarse(preview_id=card_preview)
+    required = await import_confirm(preview_id=card_preview)
     assert required.error and required.error.details
     ctx = _foreground_context({"elicitation": mode})
     ctx.elicit = AsyncMock(return_value=AcceptedElicitation(data=True))
     monkeypatch.setattr("moneybin.mcp.confirmation._active_context", lambda: ctx)
-    refused = await import_confirm_coarse(
+    refused = await import_confirm(
         preview_id=card_preview,
         confirmation_token=required.error.details["confirmation_token"],
         approved_sign_convention="negative_is_income",
     )
     assert refused.error and refused.error.code == error_codes.MUTATION_INVALID_INPUT
-    confirmed = await import_confirm_coarse(preview_id=card_preview)
+    confirmed = await import_confirm(preview_id=card_preview)
     assert confirmed.error is None and confirmed.data.rows_loaded > 0
     ctx.elicit.assert_awaited_once()
     message = ctx.elicit.await_args.args[0]
@@ -2768,7 +3113,7 @@ async def test_unapproved_sign_prompt_leaves_preview_pending_without_token(
     ctx = _foreground_context({"elicitation": {"form": {}}})
     ctx.elicit = AsyncMock(side_effect=[answer])
     monkeypatch.setattr("moneybin.mcp.confirmation._active_context", lambda: ctx)
-    refused = await import_confirm_coarse(preview_id=card_preview)
+    refused = await import_confirm(preview_id=card_preview)
     assert refused.error and "confirmation_token" not in (refused.error.details or {})
     if not isinstance(answer, RuntimeError):
         assert refused.error.code == error_codes.MUTATION_CONFIRMATION_DECLINED
@@ -2778,7 +3123,7 @@ async def test_unapproved_sign_prompt_leaves_preview_pending_without_token(
 
 
 async def test_sign_convention_alone_cannot_approve(card_preview: str) -> None:
-    refused = await import_confirm_coarse(
+    refused = await import_confirm(
         preview_id=card_preview, approved_sign_convention="negative_is_income"
     )
     assert refused.error and refused.error.code == error_codes.MUTATION_INVALID_INPUT
@@ -2788,10 +3133,10 @@ async def test_sign_convention_alone_cannot_approve(card_preview: str) -> None:
 async def test_changed_sign_approval_is_rejected_and_spends_token(
     card_preview: str, change: str
 ) -> None:
-    required = await import_confirm_coarse(preview_id=card_preview)
+    required = await import_confirm(preview_id=card_preview)
     assert required.error and required.error.details
     token = required.error.details["confirmation_token"]
-    refused = await import_confirm_coarse(
+    refused = await import_confirm(
         preview_id=card_preview,
         confirmation_token=token,
         approved_sign_convention=(
@@ -2804,7 +3149,7 @@ async def test_changed_sign_approval_is_rejected_and_spends_token(
         refused.error
         and refused.error.code == error_codes.MUTATION_CONFIRMATION_MISMATCH
     )
-    replay = await import_confirm_coarse(
+    replay = await import_confirm(
         preview_id=card_preview,
         confirmation_token=token,
         approved_sign_convention="negative_is_income",
@@ -2858,17 +3203,18 @@ async def test_import_confirm_bridge_sign_degraded_client_retries_with_opaque_to
     )
     bridge_response = {"recipe": {"version": 1}, "rows": [{}]}
 
-    required = await import_confirm_coarse(
+    required = await import_confirm(
         preview_id=preview_id,
         bridge_response=bridge_response,
     )
 
     assert required.error is not None
     assert required.error.details is not None
+    assert required.error.details["outcome"] == "needs_decision"
     token = str(required.error.details["confirmation_token"])
     assert "bridge_response" not in required.error.details
     assert "COFFEE SHOP" not in required.to_json()
-    confirmed = await import_confirm_coarse(
+    confirmed = await import_confirm(
         preview_id=preview_id,
         bridge_response=bridge_response,
         confirmation_token=token,
@@ -2877,13 +3223,13 @@ async def test_import_confirm_bridge_sign_degraded_client_retries_with_opaque_to
 
     assert confirmed.error is None
     assert confirmed.data.import_id == "imp_bridge_token"
-    assert [call.kwargs["confirm"] for call in apply.call_args_list] == [
+    assert [sent_options(call)["confirm"] for call in apply.call_args_list] == [
         False,
         False,
         False,
         True,
     ]
-    replayed = await import_confirm_coarse(
+    replayed = await import_confirm(
         preview_id=preview_id,
         bridge_response=bridge_response,
         confirmation_token=token,
@@ -2893,12 +3239,11 @@ async def test_import_confirm_bridge_sign_degraded_client_retries_with_opaque_to
     assert replayed.error.code == "mutation_confirmation_replayed"
 
 
-async def test_import_confirm_token_reconstruction_does_not_double_count_sign_proposal(
+async def test_import_confirm_token_reconstructs_an_approved_sign_proposal(
     mcp_db: object,
     tmp_path: Path,
     monkeypatch: MonkeyPatch,
 ) -> None:
-    from moneybin.metrics.registry import PDF_SIGN_GATE_TOTAL
 
     pdf = write_card_statement_pdf(tmp_path)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
@@ -2915,24 +3260,15 @@ async def test_import_confirm_token_reconstruction_does_not_double_count_sign_pr
         "moneybin.mcp.confirmation._active_context",
         MagicMock(return_value=None),
     )
-    proposed = PDF_SIGN_GATE_TOTAL.labels(outcome="proposed")
-    confirmed_metric = PDF_SIGN_GATE_TOTAL.labels(outcome="confirmed")
-    proposed_before = proposed._value.get()  # type: ignore[attr-defined]  # testing prometheus internals
-    confirmed_before = confirmed_metric._value.get()  # type: ignore[attr-defined]  # testing prometheus internals
 
-    # The binding rides both calls: the sign grant is bound to the canonical
-    # arguments, and the "confirmed" counter commits with the import, so a call
-    # the account gate stops would discard it. The positional ref is stable even
-    # though the PDF's opaque document key depends on its exact bytes.
+    # The sign grant is bound to the canonical arguments, so the binding rides
+    # both calls. The positional ref is stable even though the PDF's opaque document key depends on its exact bytes.
     bindings = {"@0": "new"}
-    required = await import_confirm_coarse(
-        preview_id=preview_id, account_bindings=bindings
-    )
+    required = await import_confirm(preview_id=preview_id, account_bindings=bindings)
 
     assert required.error is not None
     assert required.error.details is not None
-    assert proposed._value.get() == proposed_before + 1  # type: ignore[attr-defined]  # testing prometheus internals
-    confirmed = await import_confirm_coarse(
+    confirmed = await import_confirm(
         preview_id=preview_id,
         confirmation_token=str(required.error.details["confirmation_token"]),
         approved_sign_convention="negative_is_income",
@@ -2940,8 +3276,6 @@ async def test_import_confirm_token_reconstruction_does_not_double_count_sign_pr
     )
 
     assert confirmed.error is None
-    assert proposed._value.get() == proposed_before + 1  # type: ignore[attr-defined]  # testing prometheus internals
-    assert confirmed_metric._value.get() == confirmed_before + 1  # type: ignore[attr-defined]  # testing prometheus internals
 
 
 async def test_import_confirm_bridge_token_without_reconstructed_proposal_is_mismatch(
@@ -2974,6 +3308,7 @@ async def test_import_confirm_bridge_token_without_reconstructed_proposal_is_mis
         actual_row_count=0,
         rows_diverged=True,
         reject_reason="reconciliation_failed",
+        diagnosis=diagnose("reconciliation_failed"),
     )
     apply = MagicMock(side_effect=[proposal, invalid])
     monkeypatch.setattr(
@@ -2989,14 +3324,14 @@ async def test_import_confirm_bridge_token_without_reconstructed_proposal_is_mis
         MagicMock(return_value=False),
     )
     bridge_response = {"recipe": {"version": 1}, "rows": [{}]}
-    required = await import_confirm_coarse(
+    required = await import_confirm(
         preview_id=preview_id,
         bridge_response=bridge_response,
     )
     assert required.error is not None
     assert required.error.details is not None
 
-    retried = await import_confirm_coarse(
+    retried = await import_confirm(
         preview_id=preview_id,
         bridge_response=bridge_response,
         confirmation_token=str(required.error.details["confirmation_token"]),
@@ -3005,7 +3340,10 @@ async def test_import_confirm_bridge_token_without_reconstructed_proposal_is_mis
 
     assert retried.error is not None
     assert retried.error.code == error_codes.MUTATION_CONFIRMATION_MISMATCH
-    assert [call.kwargs["confirm"] for call in apply.call_args_list] == [False, False]
+    assert [sent_options(call)["confirm"] for call in apply.call_args_list] == [
+        False,
+        False,
+    ]
 
 
 async def test_import_confirm_bridge_token_is_bound_to_exact_response(
@@ -3043,14 +3381,14 @@ async def test_import_confirm_bridge_token_is_bound_to_exact_response(
         MagicMock(return_value=False),
     )
     original_response = {"recipe": {"version": 1}, "rows": [{}]}
-    required = await import_confirm_coarse(
+    required = await import_confirm(
         preview_id=preview_id,
         bridge_response=original_response,
     )
     assert required.error is not None
     assert required.error.details is not None
 
-    changed = await import_confirm_coarse(
+    changed = await import_confirm(
         preview_id=preview_id,
         bridge_response={"recipe": {"version": 2}, "rows": [{}]},
         confirmation_token=str(required.error.details["confirmation_token"]),
@@ -3059,7 +3397,7 @@ async def test_import_confirm_bridge_token_is_bound_to_exact_response(
 
     assert changed.error is not None
     assert changed.error.code == error_codes.MUTATION_CONFIRMATION_MISMATCH
-    assert all(call.kwargs["confirm"] is False for call in apply.call_args_list)
+    assert all(sent_options(call)["confirm"] is False for call in apply.call_args_list)
     from moneybin.database import get_database
 
     with get_database(read_only=True) as db:
@@ -3077,11 +3415,12 @@ async def test_import_confirm_coarse_preserves_sign_warning(
     csv = tmp_path / "statement.csv"
     csv.write_text("Date,Description,Amount\n2026-07-01,Coffee,-4.50\n")
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    preview = await import_preview_coarse(file_path=str(csv))
+    preview = await import_preview(file_path=str(csv))
     monkeypatch.setattr(
         "moneybin.services.import_service.ImportService.import_file",
         MagicMock(
             return_value=ImportResult(
+                outcome="imported",
                 file_path=str(csv),
                 file_type="tabular",
                 transactions=1,
@@ -3091,7 +3430,7 @@ async def test_import_confirm_coarse_preserves_sign_warning(
         ),
     )
 
-    response = await import_confirm_coarse(
+    response = await import_confirm(
         preview_id=preview.data.preview_id,
         new_account="Checking",
     )
@@ -3099,27 +3438,6 @@ async def test_import_confirm_coarse_preserves_sign_warning(
     assert any(
         "Sign convention may be inverted" in action for action in response.actions
     )
-
-
-def test_import_workflow_registrar_uses_public_privacy_actor_names() -> None:
-    registered: list[tuple[str, str | None]] = []
-
-    def capture(
-        _mcp: object,
-        _callback: object,
-        name: str,
-        _description: str,
-        *,
-        privacy_actor: str | None = None,
-        **_kwargs: object,
-    ) -> None:
-        registered.append((name, privacy_actor))
-
-    with patch.object(import_tools_module, "register", capture):
-        import_tools_module.register_import_workflow_tools(MagicMock())
-
-    assert registered
-    assert registered == [(name, name) for name, _ in registered]
 
 
 async def test_import_confirm_coarse_applies_pdf_bridge_by_preview_id(
@@ -3156,7 +3474,7 @@ async def test_import_confirm_coarse_applies_pdf_bridge_by_preview_id(
         apply,
     )
 
-    response = await import_confirm_coarse(
+    response = await import_confirm(
         preview_id=preview_id,
         bridge_response={"recipe": {"version": 1}, "rows": [{}, {}]},
     )
@@ -3198,18 +3516,20 @@ async def test_import_confirm_coarse_keeps_pdf_preview_live_when_bridge_is_inval
         actual_row_count=0,
         rows_diverged=True,
         reject_reason="reconciliation_failed",
+        diagnosis=diagnose("reconciliation_failed"),
     )
     monkeypatch.setattr(
         "moneybin.services.import_service.ImportService.apply_pdf_bridge_response",
         MagicMock(return_value=invalid),
     )
 
-    response = await import_confirm_coarse(
+    response = await import_confirm(
         preview_id=preview_id,
         bridge_response={"recipe": {"version": 1}, "rows": [{}]},
     )
 
     assert response.data.status == "invalid"
+    assert (response.data.outcome, response.data.row_count) == ("needs_help", 0)
     from moneybin.database import get_database
     from moneybin.repositories.import_previews_repo import ImportPreviewsRepo
 
@@ -3241,6 +3561,7 @@ async def test_import_confirm_invalid_bridge_flushes_observation_once_after_roll
         _service: object,
         _path: Path,
         _response: dict[str, object],
+        _request: ImportRequest,
         **kwargs: object,
     ) -> object:
         observations = kwargs["observations"]
@@ -3259,6 +3580,7 @@ async def test_import_confirm_invalid_bridge_flushes_observation_once_after_roll
             actual_row_count=0,
             rows_diverged=True,
             reject_reason="reconciliation_failed",
+            diagnosis=diagnose("reconciliation_failed"),
         )
 
     monkeypatch.setattr(
@@ -3266,12 +3588,13 @@ async def test_import_confirm_invalid_bridge_flushes_observation_once_after_roll
         invalid_with_observation,
     )
 
-    response = await import_confirm_coarse(
+    response = await import_confirm(
         preview_id=preview_id,
         bridge_response={"recipe": {"version": 1}, "rows": [{}]},
     )
 
     assert response.data.status == "invalid"
+    assert (response.data.outcome, response.data.row_count) == ("needs_help", 0)
     metric.labels.assert_called_once_with(outcome="invalid")
     metric.labels.return_value.inc.assert_called_once_with()
 
@@ -3284,7 +3607,7 @@ async def test_import_confirm_late_failure_discards_success_observations(
     csv = tmp_path / "statement.csv"
     csv.write_text("Date,Description,Amount\n2026-07-01,Reviewed Coffee,-4.50\n")
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    preview = await import_preview_coarse(file_path=str(csv))
+    preview = await import_preview(file_path=str(csv))
     metric = MagicMock()
 
     from moneybin.services.import_service import ImportResult
@@ -3292,12 +3615,14 @@ async def test_import_confirm_late_failure_discards_success_observations(
     def observed_import(
         _service: object,
         path: Path,
+        _request: ImportRequest,
         **kwargs: object,
     ) -> ImportResult:
         observations = kwargs["observations"]
         assert isinstance(observations, MetricObservations)
         observations.counter(metric, labels={"outcome": "accepted"})
         return ImportResult(
+            outcome="imported",
             file_path=str(path),
             file_type="tabular",
             transactions=1,
@@ -3320,7 +3645,7 @@ async def test_import_confirm_late_failure_discards_success_observations(
 
     from moneybin import error_codes
 
-    result = await import_confirm_coarse(
+    result = await import_confirm(
         preview_id=preview.data.preview_id,
         new_account="Checking",
     )
@@ -3338,7 +3663,7 @@ async def test_import_confirm_success_flushes_observations_exactly_once(
     csv = tmp_path / "statement.csv"
     csv.write_text("Date,Description,Amount\n2026-07-01,Reviewed Coffee,-4.50\n")
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    preview = await import_preview_coarse(file_path=str(csv))
+    preview = await import_preview(file_path=str(csv))
     counter = MagicMock()
     histogram = MagicMock()
 
@@ -3347,6 +3672,7 @@ async def test_import_confirm_success_flushes_observations_exactly_once(
     def observed_import(
         _service: object,
         path: Path,
+        _request: ImportRequest,
         **kwargs: object,
     ) -> ImportResult:
         observations = kwargs["observations"]
@@ -3354,6 +3680,7 @@ async def test_import_confirm_success_flushes_observations_exactly_once(
         observations.counter(counter, labels={"outcome": "accepted"})
         observations.observe(histogram, 0.25, labels={"source_type": "tabular"})
         return ImportResult(
+            outcome="imported",
             file_path=str(path),
             file_type="tabular",
             transactions=1,
@@ -3370,7 +3697,7 @@ async def test_import_confirm_success_flushes_observations_exactly_once(
         observed_import,
     )
 
-    response = await import_confirm_coarse(
+    response = await import_confirm(
         preview_id=preview.data.preview_id,
         new_account="Checking",
     )
@@ -3382,7 +3709,7 @@ async def test_import_confirm_success_flushes_observations_exactly_once(
     histogram.labels.return_value.observe.assert_called_once_with(0.25)
 
 
-async def test_import_confirm_malformed_bridge_observes_failure_after_rollback(
+async def test_import_confirm_malformed_bridge_rolls_back(
     mcp_db: object,
     tmp_path: Path,
     monkeypatch: MonkeyPatch,
@@ -3401,25 +3728,16 @@ async def test_import_confirm_malformed_bridge_observes_failure_after_rollback(
         },
     )
     events: list[str] = []
-    failure = _event_counter(events, "failure")
-    success = MagicMock()
-
-    from moneybin.metrics import registry
-
     _track_completed_rollbacks(monkeypatch, events)
-    monkeypatch.setattr(registry, "PDF_BRIDGE_EGRESS_TOTAL", failure)
-    monkeypatch.setattr(registry, "IMPORT_RECORDS_TOTAL", success)
 
-    response = await import_confirm_coarse(
+    response = await import_confirm(
         preview_id=preview_id,
         bridge_response={"rows": []},
     )
 
     assert response.error is not None
     assert response.error.code == "infra_invalid_input"
-    assert events == ["rollback", "failure"]
-    failure.labels.assert_called_once_with(outcome="invalid")
-    success.labels.assert_not_called()
+    assert events == ["rollback"]
 
 
 async def test_import_confirm_bridge_extraction_failure_observed_after_rollback(
@@ -3463,10 +3781,10 @@ async def test_import_confirm_bridge_extraction_failure_observed_after_rollback(
         "moneybin.extractors.pdf.extractor.PDFExtractor",
         FailingExtractor,
     )
-    monkeypatch.setattr(registry, "PDF_IMPORT_TOTAL", failure)
+    monkeypatch.setattr("moneybin.services.import_service.IMPORT_ERRORS_TOTAL", failure)
     monkeypatch.setattr(registry, "IMPORT_RECORDS_TOTAL", success)
 
-    response = await import_confirm_coarse(
+    response = await import_confirm(
         preview_id=preview_id,
         bridge_response=_valid_bridge_response(),
     )
@@ -3474,7 +3792,7 @@ async def test_import_confirm_bridge_extraction_failure_observed_after_rollback(
     assert response.error is not None
     assert response.error.code == "infra_invalid_input"
     assert events == ["rollback", "failure"]
-    failure.labels.assert_called_once_with(outcome="failed", rung="bridge")
+    failure.labels.assert_called_once_with(source_type="pdf", error_type="read")
     success.labels.assert_not_called()
 
 
@@ -3486,9 +3804,8 @@ async def test_import_confirm_tabular_transform_failures_observed_after_rollback
     csv = tmp_path / "statement.csv"
     csv.write_text("Date,Description,Amount\n2026-07-01,Coffee,-4.50\n")
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    preview = await import_preview_coarse(file_path=str(csv))
+    preview = await import_preview(file_path=str(csv))
     events: list[str] = []
-    batch_failure = _event_counter(events, "batch_failure")
     transform_failure = _event_counter(events, "transform_failure")
     success = MagicMock()
 
@@ -3503,16 +3820,12 @@ async def test_import_confirm_tabular_transform_failures_observed_after_rollback
         fail_transform,
     )
     monkeypatch.setattr(
-        "moneybin.services.import_service.TABULAR_IMPORT_BATCHES",
-        batch_failure,
-    )
-    monkeypatch.setattr(
         "moneybin.services.import_service.IMPORT_ERRORS_TOTAL",
         transform_failure,
     )
     monkeypatch.setattr(registry, "IMPORT_RECORDS_TOTAL", success)
 
-    response = await import_confirm_coarse(
+    response = await import_confirm(
         preview_id=preview.data.preview_id,
         new_account="Checking",
         account_bindings={"checking": "new"},
@@ -3520,8 +3833,7 @@ async def test_import_confirm_tabular_transform_failures_observed_after_rollback
 
     assert response.error is not None
     assert response.error.code == "infra_invalid_input"
-    assert events == ["rollback", "batch_failure", "transform_failure"]
-    batch_failure.labels.assert_called_once_with(status="failed")
+    assert events == ["rollback", "transform_failure"]
     transform_failure.labels.assert_called_once_with(
         source_type="csv",
         error_type="transform",
@@ -3547,7 +3859,7 @@ async def test_import_confirm_coarse_rejects_pdf_without_confirmation_gate(
         },
     )
 
-    response = await import_confirm_coarse(preview_id=preview_id)
+    response = await import_confirm(preview_id=preview_id)
 
     assert response.error is not None
     assert response.error.code == "import_preview_direct_import_required"
@@ -3647,9 +3959,9 @@ async def test_import_confirm_coarse_answers_the_pdf_account_gate(
 
     # 1. Learn the account key. The sign gate fires first, so this call answers
     #    nothing; it reports which account is unratified.
-    sign = await import_confirm_coarse(preview_id=preview_id)
+    sign = await import_confirm(preview_id=preview_id)
     assert sign.error is not None and sign.error.details is not None
-    gated = await import_confirm_coarse(
+    gated = await import_confirm(
         preview_id=preview_id,
         confirmation_token=str(sign.error.details["confirmation_token"]),
         approved_sign_convention="negative_is_income",
@@ -3672,11 +3984,11 @@ async def test_import_confirm_coarse_answers_the_pdf_account_gate(
     #    supplied, and that token covers it.
     bindings = {"@0": "new"}
     metadata = {"@0": {"account_name": "Road Trips"}}
-    resign = await import_confirm_coarse(
+    resign = await import_confirm(
         preview_id=preview_id, account_bindings=bindings, account_metadata=metadata
     )
     assert resign.error is not None and resign.error.details is not None
-    answered = await import_confirm_coarse(
+    answered = await import_confirm(
         preview_id=preview_id,
         confirmation_token=str(resign.error.details["confirmation_token"]),
         approved_sign_convention="negative_is_income",
@@ -3730,7 +4042,7 @@ async def test_import_confirm_coarse_forwards_bindings_to_the_bridge_apply(
         apply,
     )
 
-    confirmed = await import_confirm_coarse(
+    confirmed = await import_confirm(
         preview_id=preview_id,
         bridge_response={"recipe": {"version": 1}, "rows": [{}]},
         account_bindings={"chase_1234": "new"},
@@ -3738,8 +4050,8 @@ async def test_import_confirm_coarse_forwards_bindings_to_the_bridge_apply(
     )
 
     assert confirmed.error is None, confirmed.error
-    assert apply.call_args.kwargs["account_bindings"] == {"chase_1234": "new"}
-    assert apply.call_args.kwargs["account_metadata"] == {
+    assert sent_options(apply.call_args)["account_bindings"] == {"chase_1234": "new"}
+    assert sent_options(apply.call_args)["account_metadata"] == {
         "@0": {"account_name": "Road Trips"}
     }
 
@@ -3763,9 +4075,7 @@ async def test_import_confirm_coarse_rejects_new_account_for_pdf(
         },
     )
 
-    response = await import_confirm_coarse(
-        preview_id=preview_id, new_account="Checking"
-    )
+    response = await import_confirm(preview_id=preview_id, new_account="Checking")
 
     assert response.error is not None
     assert response.error.code == "import_account_signal_unsupported"
@@ -3779,7 +4089,7 @@ async def test_import_preview_coarse_keeps_ofx_on_direct_import_surface(
     ofx.write_text("OFXHEADER:100\n<OFX>")
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
 
-    response = await import_preview_coarse(file_path=str(ofx))
+    response = await import_preview(file_path=str(ofx))
 
     assert response.error is not None
     assert response.error.code == "import_preview_direct_import_required"
@@ -3805,7 +4115,7 @@ async def test_import_preview_coarse_mapping_override_corrects_swapped_columns(
     )
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
 
-    preview = await import_preview_coarse(
+    preview = await import_preview(
         file_path=str(csv),
         mapping={"amount": "Description", "description": "Amount"},
     )
@@ -3813,7 +4123,7 @@ async def test_import_preview_coarse_mapping_override_corrects_swapped_columns(
     assert preview.data.mapping["amount"] == "Description"
     assert preview.data.mapping["description"] == "Amount"
 
-    confirmed = await import_confirm_coarse(
+    confirmed = await import_confirm(
         preview_id=preview.data.preview_id,
         new_account="Checking",
         account_bindings={"checking": "new"},
@@ -3843,10 +4153,10 @@ async def test_mapping_override_to_single_amount_retires_the_split_sign_rule(
     )
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
 
-    baseline = await import_preview_coarse(file_path=str(csv))
+    baseline = await import_preview(file_path=str(csv))
     assert baseline.data.sign_convention == "split_debit_credit"
 
-    preview = await import_preview_coarse(file_path=str(csv), mapping={"amount": "Net"})
+    preview = await import_preview(file_path=str(csv), mapping={"amount": "Net"})
 
     assert preview.data.mapping["amount"] == "Net"
     assert "debit_amount" not in preview.data.mapping
@@ -3855,7 +4165,7 @@ async def test_mapping_override_to_single_amount_retires_the_split_sign_rule(
     assert "debit_amount" not in preview.data.sample_values
     assert "credit_amount" not in preview.data.sample_values
 
-    confirmed = await import_confirm_coarse(
+    confirmed = await import_confirm(
         preview_id=preview.data.preview_id,
         new_account="Checking",
         account_bindings={"checking": "new"},
@@ -3890,10 +4200,9 @@ async def test_headerless_excel_previews_and_confirms_cleanly(
     wb.save(xlsx)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
 
-    preview = await import_preview_coarse(file_path=str(xlsx))
-    assert preview.data.header_row_looks_like_data is False
+    preview = await import_preview(file_path=str(xlsx))
 
-    confirmed = await import_confirm_coarse(
+    confirmed = await import_confirm(
         preview_id=preview.data.preview_id,
         new_account="Checking",
         account_bindings={"checking": "new"},
@@ -3912,7 +4221,7 @@ async def test_import_preview_coarse_rejects_invalid_mapping_override(
     csv.write_text("Date,Amount,Description\n2026-07-01,-4.50,Coffee\n")
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
 
-    response = await import_preview_coarse(
+    response = await import_preview(
         file_path=str(csv),
         mapping={"description": "NoSuchColumn"},
     )
@@ -3936,7 +4245,7 @@ async def test_import_preview_coarse_rejects_an_unknown_destination_field(
     csv.write_text("Date,Amount,Description\n2026-07-01,-4.50,Coffee\n")
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
 
-    response = await import_preview_coarse(
+    response = await import_preview(
         file_path=str(csv),
         mapping={"descrption": "Description"},
     )
@@ -3957,17 +4266,17 @@ async def test_import_preview_confirm_status_coarse_workflow(
     )
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
 
-    preview = await import_preview_coarse(file_path=str(csv))
+    preview = await import_preview(file_path=str(csv))
     assert any(
         f"preview_id='{preview.data.preview_id}'" in action
         for action in preview.actions
     )
-    confirmed = await import_confirm_coarse(
+    confirmed = await import_confirm(
         preview_id=preview.data.preview_id,
         new_account="Checking",
         account_bindings={"checking": "new"},
     )
-    status = await import_status_coarse(
+    status = await import_status(
         sections=["imports"],
         import_id=confirmed.data.import_id,
     )
@@ -3983,7 +4292,7 @@ async def test_import_confirm_coarse_surfaces_account_confirmation_instead_of_cr
 ) -> None:
     """A bare single-account CSV surfaces account_confirmation, not a crash.
 
-    Regression test for the crash reported live: import_preview_coarse tells
+    Regression test for the crash reported live: import_preview tells
     the caller to call import_confirm(preview_id=...), but a bare
     single-account file (no account_name/account_id, no account-identifying
     column) used to raise an unhandled ImportConfirmationRequiredError
@@ -3997,8 +4306,8 @@ async def test_import_confirm_coarse_surfaces_account_confirmation_instead_of_cr
     )
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
 
-    preview = await import_preview_coarse(file_path=str(csv))
-    confirmed = await import_confirm_coarse(preview_id=preview.data.preview_id)
+    preview = await import_preview(file_path=str(csv))
+    confirmed = await import_confirm(preview_id=preview.data.preview_id)
 
     assert confirmed.error is None
     data = confirmed.data
@@ -4023,8 +4332,8 @@ async def test_import_confirm_coarse_gates_low_confidence_reviewed_plan(
     """A low-confidence preview must not silently succeed with 0 rows at confirm.
 
     Regression test: the reviewed_plan confirm path never checked confidence
-    tier at all. import_preview_coarse persists a plan with confidence='low',
-    but import_confirm_coarse loaded it unconditionally — the transform step
+    tier at all. import_preview persists a plan with confidence='low',
+    but import_confirm loaded it unconditionally — the transform step
     then dropped every row it couldn't parse, "succeeding" with rows_loaded=0
     and no error (spec Requirement 4: low is never auto-acceptable).
     """
@@ -4038,10 +4347,10 @@ async def test_import_confirm_coarse_gates_low_confidence_reviewed_plan(
     )
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
 
-    preview = await import_preview_coarse(file_path=str(csv))
+    preview = await import_preview(file_path=str(csv))
     assert preview.data.confidence == "low"
 
-    confirmed = await import_confirm_coarse(
+    confirmed = await import_confirm(
         preview_id=preview.data.preview_id,
         new_account="Checking",
     )
@@ -4081,10 +4390,10 @@ async def test_refusing_an_unreadable_date_reports_the_tier_the_preview_showed(
     )
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
 
-    preview = await import_preview_coarse(file_path=str(csv))
+    preview = await import_preview(file_path=str(csv))
     assert preview.data.confidence == "medium", preview.data.confidence
 
-    confirmed = await import_confirm_coarse(
+    confirmed = await import_confirm(
         preview_id=preview.data.preview_id,
         new_account="Checking",
     )
@@ -4107,9 +4416,7 @@ async def test_confirm_refusal_names_both_recoveries_for_an_unreadable_date(
     Only `account_confirmation` was special-cased, so an unreadable date fell
     into the generic "build a corrected preview via mapping=" hint. That is a
     dead end for the half of this reason where the column is already right:
-    the corrected preview restages the same unconfirmable plan, and MCP takes
-    no date-format parameter. The preview-side builder already said both
-    things; this one didn't.
+    the corrected preview restages the same unconfirmable plan.
     """
     csv = tmp_path / "unreadable_dates.csv"
     csv.write_text(
@@ -4119,17 +4426,170 @@ async def test_confirm_refusal_names_both_recoveries_for_an_unreadable_date(
     )
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
 
-    preview = await import_preview_coarse(file_path=str(csv))
-    confirmed = await import_confirm_coarse(
+    preview = await import_preview(file_path=str(csv))
+    confirmed = await import_confirm(
         preview_id=preview.data.preview_id,
         new_account="Checking",
     )
 
     hint = " ".join(confirmed.actions)
     assert "mapping={'transaction_date'" in hint, hint
-    assert "--date-format" in hint, hint
+    assert "date_format='<strptime>'" in hint, hint
     # The generic hint's dead-end phrasing must not be what the agent reads.
     assert "'<dest_field>'" not in hint, hint
+
+
+def _two_sheet_workbook(tmp_path: Path) -> Path:
+    import openpyxl
+
+    wb = openpyxl.Workbook()
+    big = wb.active
+    assert big is not None
+    big.title = "Everyday"
+    big.append(["Date", "Description", "Amount"])
+    for day in range(1, 6):
+        big.append([f"2026-01-0{day}", f"Everyday {day}", "-1.00"])
+    small = wb.create_sheet("Savings")
+    small.append(["Date", "Description", "Amount"])
+    small.append(["2026-02-01", "Savings one", "-20.00"])
+    small.append(["2026-02-02", "Savings two", "-30.00"])
+    path = tmp_path / "two_sheets.xlsx"
+    wb.save(path)
+    return path
+
+
+def _stored_rows() -> list[tuple[Any, ...]]:
+    from moneybin.database import get_database
+
+    with get_database(read_only=True) as db:
+        return db.execute(
+            "SELECT transaction_date, description, amount "
+            "FROM raw.tabular_transactions ORDER BY transaction_date"
+        ).fetchall()
+
+
+async def test_the_chosen_sheet_is_the_one_imported(
+    mcp_db: object, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    path = str(_two_sheet_workbook(tmp_path))
+
+    default = await import_preview(file_path=path)
+    assert (default.data.sheet, default.data.other_sheets) == ("Everyday", ["Savings"])
+    assert any("sheet=<name>" in action for action in default.actions)
+
+    chosen = await import_preview(file_path=path, sheet="Savings")
+    assert (chosen.data.sheet, chosen.data.other_sheets) == ("Savings", ["Everyday"])
+    assert chosen.data.rows_read == 2
+    confirmed = await import_confirm(
+        preview_id=chosen.data.preview_id,
+        account_bindings={"@0": "new"},
+        refresh=False,
+    )
+
+    assert confirmed.data.kind == "tabular_complete", confirmed.data
+    assert [row[1] for row in _stored_rows()] == ["Savings one", "Savings two"]
+
+
+async def test_the_chosen_date_and_number_formats_are_the_ones_imported(
+    mcp_db: object, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    """Every value reads either way, so only the caller's choice settles it."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    path = tmp_path / "ambiguous.csv"
+    path.write_text(
+        "Date,Description,Amount\n03/04/2026,Coffee,-1.234\n05/04/2026,Tea,-2.345\n"
+    )
+
+    preview = await import_preview(
+        file_path=str(path), date_format="%d/%m/%Y", number_format="european"
+    )
+    assert preview.data.date_format == "%d/%m/%Y"
+    assert preview.data.number_format == "european"
+    assert (preview.data.sheet, preview.data.other_sheets) == (None, [])
+    confirmed = await import_confirm(
+        preview_id=preview.data.preview_id,
+        account_bindings={"@0": "new"},
+        refresh=False,
+    )
+
+    assert confirmed.data.kind == "tabular_complete", confirmed.data
+    assert _stored_rows() == [
+        (date(2026, 4, 3), "Coffee", Decimal("-1234.00")),
+        (date(2026, 4, 5), "Tea", Decimal("-2345.00")),
+    ]
+
+
+async def test_a_date_format_that_reads_nothing_asks_for_another(
+    mcp_db: object, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    path = str(_two_sheet_workbook(tmp_path))
+
+    preview = await import_preview(
+        file_path=path, sheet="Savings", date_format="%d/%m/%Y"
+    )
+
+    hint = " ".join(preview.actions)
+    assert "import_confirm(" not in hint, hint
+    assert "sheet='Savings', date_format='<strptime>'" in hint, hint
+
+
+async def test_an_unknown_sheet_is_refused(
+    mcp_db: object, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    response = await import_preview(
+        file_path=str(_two_sheet_workbook(tmp_path)), sheet="Missing"
+    )
+    assert response.error is not None
+    assert "No sheet named 'Missing'" in response.error.message
+
+
+@pytest.mark.parametrize(
+    "option", [{"sheet": "A"}, {"date_format": "%d"}, {"number_format": "us"}]
+)
+async def test_a_pdf_preview_refuses_spreadsheet_options(
+    mcp_db: object, tmp_path: Path, monkeypatch: MonkeyPatch, option: dict[str, Any]
+) -> None:
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    path = tmp_path / "statement.pdf"
+    path.write_bytes(b"%PDF-1.4")
+    response = await import_preview(file_path=str(path), **option)
+    assert response.error is not None
+    assert response.error.code == "import_preview_channel_conflict"
+
+
+async def test_recovery_calls_repeat_the_options_already_given(
+    mcp_db: object, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    """Dropping the sheet would silently send the retry to another one."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    import openpyxl
+
+    wb = openpyxl.load_workbook(_two_sheet_workbook(tmp_path))
+    for cell in ("A2", "A3"):
+        wb["Savings"][cell] = "not-a-date"
+    path = tmp_path / "unreadable.xlsx"
+    wb.save(path)
+
+    preview = await import_preview(
+        file_path=str(path),
+        sheet="Savings",
+        number_format="us",
+        mapping={"description": "Description"},
+    )
+    confirmed = await import_confirm(
+        preview_id=preview.data.preview_id, new_account="Checking"
+    )
+
+    for actions in (preview.actions, confirmed.actions):
+        calls = [action for action in actions if "import_preview(file_path" in action]
+        assert len(calls) == 2, actions
+        for call in calls:
+            assert "'description': 'Description'" in call
+            assert "sheet='Savings'" in call
+            assert "number_format='us'" in call
 
 
 @pytest.mark.parametrize("unreadable_date", [False, True])
@@ -4148,7 +4608,7 @@ async def test_confirm_recovery_retains_optional_omissions(
         if unreadable_date
         else "Notes,Reference,Unmapped,State\nCoffee,-4.50,2026-01-01,WA\n"
     )
-    preview = await import_preview_coarse(
+    preview = await import_preview(
         file_path=str(csv), omit_fields=["status"] if omit_status else None
     )
     from moneybin.database import get_database
@@ -4160,13 +4620,11 @@ async def test_confirm_recovery_retains_optional_omissions(
         assert stored["snapshot_json"].get("omit_fields") == (
             ["status"] if omit_status else None
         )
-    confirmed = await import_confirm_coarse(
+    confirmed = await import_confirm(
         preview_id=preview.data.preview_id, new_account="Checking"
     )
     hint = " ".join(confirmed.actions)
     assert ("omit_fields=['status']" in hint) is omit_status, hint
-    if unreadable_date:
-        assert ("--omit-field status" in hint) is omit_status, hint
     import ast
     import re
 
@@ -4187,7 +4645,7 @@ async def test_confirm_recovery_retains_optional_omissions(
             "description": "Notes",
         }
     )
-    retried = await import_preview_coarse(**arguments)
+    retried = await import_preview(**arguments)
     assert retried.error is None
     assert ("status" not in retried.data.mapping) is omit_status
 
@@ -4206,11 +4664,9 @@ async def test_preview_recovery_retains_optional_omissions(
         if unreadable_date
         else "Notes,Reference,Unmapped,State\nCoffee,-4.50,2026-01-01,WA\n"
     )
-    preview = await import_preview_coarse(file_path=str(csv), omit_fields=["status"])
+    preview = await import_preview(file_path=str(csv), omit_fields=["status"])
     hint = " ".join(preview.actions)
     assert "omit_fields=['status']" in hint, hint
-    if unreadable_date:
-        assert "--omit-field status" in hint, hint
 
     # Follow the executable MCP restaging call with an actual source column.
     import ast
@@ -4233,7 +4689,7 @@ async def test_preview_recovery_retains_optional_omissions(
             "description": "Notes",
         }
     )
-    retried = await import_preview_coarse(**arguments)
+    retried = await import_preview(**arguments)
     assert retried.error is None
     assert "status" not in retried.data.mapping
 
@@ -4259,7 +4715,7 @@ async def test_preview_keeps_the_correction_hint_for_an_unconfirmable_plan(
     )
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
 
-    preview = await import_preview_coarse(file_path=str(csv))
+    preview = await import_preview(file_path=str(csv))
 
     assert preview.data.confidence == "low"
     hint = " ".join(preview.actions)
@@ -4289,10 +4745,10 @@ async def test_override_keeps_the_detector_tier_when_the_date_is_unreadable(
     )
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
 
-    baseline = await import_preview_coarse(file_path=str(csv))
+    baseline = await import_preview(file_path=str(csv))
     assert baseline.data.date_format is None
 
-    preview = await import_preview_coarse(
+    preview = await import_preview(
         file_path=str(csv),
         mapping={"description": "Memo"},
     )
@@ -4302,7 +4758,7 @@ async def test_override_keeps_the_detector_tier_when_the_date_is_unreadable(
     assert preview.data.confidence != "high"
     assert preview.data.confidence == baseline.data.confidence
     hint = " ".join(preview.actions)
-    assert "not confirmable as staged" in hint, hint
+    assert "No date could be read" in hint, hint
 
 
 async def test_unreadable_date_hint_names_a_recovery_that_can_change_the_format(
@@ -4314,10 +4770,7 @@ async def test_unreadable_date_hint_names_a_recovery_that_can_change_the_format(
 
     When the date column is already mapped correctly but carries a real format
     the detector has no candidate for (%Y%m%d), every mapping= retry restages
-    the same unconfirmable preview. MCP exposes no date-format parameter, so
-    the recovery that actually works is the CLI's --date-format — which lives
-    on `import files`, not `import confirm`. Naming the wrong command would
-    strand the agent exactly as thoroughly as naming no command.
+    the same unconfirmable preview. Naming the format is what works.
     """
     csv = tmp_path / "compact-dates.csv"
     csv.write_text(
@@ -4325,17 +4778,17 @@ async def test_unreadable_date_hint_names_a_recovery_that_can_change_the_format(
     )
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
 
-    preview = await import_preview_coarse(file_path=str(csv))
+    preview = await import_preview(file_path=str(csv))
 
     assert preview.data.date_format is None
-    assert preview.data.header_row_looks_like_data is False
     hint = " ".join(preview.actions)
-    assert "moneybin import files" in hint, hint
-    assert "--date-format" in hint, hint
-    # `import confirm` takes --accept but no --date-format; naming it would
-    # send the agent to a flag that does not exist on that command.
-    assert "import confirm" not in hint, hint
+    assert "date_format='<strptime>'" in hint, hint
+    # Confirming the staged preview cannot change its date format.
     assert "import_confirm(" not in hint, hint
+
+    named = await import_preview(file_path=str(csv), date_format="%Y%m%d")
+    assert named.data.date_format == "%Y%m%d"
+    assert "import_confirm(" in " ".join(named.actions)
 
 
 async def test_headerless_excel_hint_carries_no_structural_warning(
@@ -4363,9 +4816,8 @@ async def test_headerless_excel_hint_carries_no_structural_warning(
     wb.save(xlsx)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
 
-    preview = await import_preview_coarse(file_path=str(xlsx))
+    preview = await import_preview(file_path=str(xlsx))
 
-    assert preview.data.header_row_looks_like_data is False
     hint = " ".join(preview.actions)
     assert "header row" not in hint, hint
 
@@ -4390,8 +4842,8 @@ async def test_account_confirmation_hint_never_names_the_raw_source_key(
     )
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
 
-    preview = await import_preview_coarse(file_path=str(csv))
-    confirmed = await import_confirm_coarse(preview_id=preview.data.preview_id)
+    preview = await import_preview(file_path=str(csv))
+    confirmed = await import_confirm(preview_id=preview.data.preview_id)
 
     data = confirmed.data
     assert isinstance(data, ImportConfirmRequiredPayload)
@@ -4412,7 +4864,7 @@ async def test_account_confirmation_hint_never_names_the_raw_source_key(
 async def test_import_status_coarse_defaults_to_all_sections(
     mcp_db: object,
 ) -> None:
-    response = await import_status_coarse()
+    response = await import_status()
 
     assert [section.kind for section in response.data.sections] == [
         "imports",
@@ -4424,7 +4876,7 @@ async def test_import_status_coarse_defaults_to_all_sections(
 async def test_import_status_coarse_normalizes_selected_section_order(
     mcp_db: object,
 ) -> None:
-    response = await import_status_coarse(
+    response = await import_status(
         sections=["inbox", "imports", "formats"],
     )
 
@@ -4477,7 +4929,7 @@ async def test_import_status_coarse_rejects_incompatible_arguments(
     cursor: str | None,
     code: str,
 ) -> None:
-    response = await import_status_coarse(  # type: ignore[arg-type]
+    response = await import_status(  # type: ignore[arg-type]
         sections=sections,
         import_id=import_id,
         limit=limit,
@@ -4509,7 +4961,7 @@ async def test_import_status_coarse_paginates_exactly_with_total_order(
                 ],
             )
 
-    first = await import_status_coarse(sections=["imports"], limit=2)
+    first = await import_status(sections=["imports"], limit=2)
     first_section = first.data.sections[0]
     assert [row["import_id"] for row in first_section.records] == [
         "imp_c",
@@ -4519,12 +4971,7 @@ async def test_import_status_coarse_paginates_exactly_with_total_order(
     assert first.summary.returned_count == 2
     assert first.summary.has_more is True
     assert first.next_cursor is not None
-    assert any(
-        "sections=['imports']" in action
-        and "limit=2" in action
-        and first.next_cursor in action
-        for action in first.actions
-    )
+    assert first.actions[-1] == NEXT_PAGE_ACTION
 
     with get_database(read_only=False) as db:
         db.execute(
@@ -4539,7 +4986,7 @@ async def test_import_status_coarse_paginates_exactly_with_total_order(
             """
         )
 
-    second = await import_status_coarse(
+    second = await import_status(
         sections=["imports"],
         limit=2,
         cursor=first.next_cursor,
@@ -4549,7 +4996,7 @@ async def test_import_status_coarse_paginates_exactly_with_total_order(
     assert second.summary.returned_count == 1
     assert second.summary.has_more is False
 
-    wrong_filter = await import_status_coarse(
+    wrong_filter = await import_status(
         sections=["imports", "formats"],
         limit=2,
         cursor=first.next_cursor,
@@ -4579,7 +5026,7 @@ async def test_import_status_mixed_cursor_carries_full_initial_total(
                 [import_id, f"/home/test/imports/{import_id}.csv"],
             )
 
-    first = await import_status_coarse(
+    first = await import_status(
         sections=["imports", "formats"],
         limit=1,
     )
@@ -4621,7 +5068,7 @@ async def test_import_status_coarse_allows_multiple_canonical_prepends(
                 [import_id, f"/home/test/imports/{import_id}.csv", started_at],
             )
 
-    first = await import_status_coarse(sections=["imports"], limit=1)
+    first = await import_status(sections=["imports"], limit=1)
     assert [row["import_id"] for row in first.data.sections[0].records] == ["imp_c"]
     assert first.next_cursor is not None
 
@@ -4640,7 +5087,7 @@ async def test_import_status_coarse_allows_multiple_canonical_prepends(
                 [import_id, f"/home/test/imports/{import_id}.csv", started_at],
             )
 
-    second = await import_status_coarse(
+    second = await import_status(
         sections=["imports"],
         limit=1,
         cursor=first.next_cursor,
@@ -4648,7 +5095,7 @@ async def test_import_status_coarse_allows_multiple_canonical_prepends(
     assert [row["import_id"] for row in second.data.sections[0].records] == ["imp_b"]
     assert second.next_cursor is not None
 
-    third = await import_status_coarse(
+    third = await import_status(
         sections=["imports"],
         limit=1,
         cursor=second.next_cursor,
@@ -4678,7 +5125,7 @@ async def test_import_status_coarse_allows_prepends_tied_with_snapshot_head(
                 ],
             )
 
-    first = await import_status_coarse(sections=["imports"], limit=1)
+    first = await import_status(sections=["imports"], limit=1)
     assert [row["import_id"] for row in first.data.sections[0].records] == ["imp_c"]
     assert first.next_cursor is not None
 
@@ -4698,7 +5145,7 @@ async def test_import_status_coarse_allows_prepends_tied_with_snapshot_head(
                 ],
             )
 
-    second = await import_status_coarse(
+    second = await import_status(
         sections=["imports"],
         limit=2,
         cursor=first.next_cursor,
@@ -4731,7 +5178,7 @@ async def test_import_status_coarse_survives_removal_and_prepend_without_skippin
                 [import_id, f"/home/test/imports/{import_id}.csv", started_at],
             )
 
-    first = await import_status_coarse(sections=["imports"], limit=1)
+    first = await import_status(sections=["imports"], limit=1)
     assert first.next_cursor is not None
 
     with get_database(read_only=False) as db:
@@ -4748,7 +5195,7 @@ async def test_import_status_coarse_survives_removal_and_prepend_without_skippin
             """
         )
 
-    response = await import_status_coarse(
+    response = await import_status(
         sections=["imports"],
         limit=1,
         cursor=first.next_cursor,
@@ -4779,13 +5226,13 @@ async def test_import_status_coarse_survives_unserved_row_removal_without_duplic
                 ],
             )
 
-    first = await import_status_coarse(sections=["imports"], limit=1)
+    first = await import_status(sections=["imports"], limit=1)
     assert first.next_cursor is not None
 
     with get_database(read_only=False) as db:
         db.execute("DELETE FROM app.import_log WHERE import_id = 'imp_b'")
 
-    response = await import_status_coarse(
+    response = await import_status(
         sections=["imports"],
         limit=2,
         cursor=first.next_cursor,
@@ -4820,9 +5267,7 @@ async def test_import_status_coarse_rejects_invalid_key_types_before_data_access
         fail_if_accessed,
     )
 
-    response = await import_status_coarse(
-        sections=["imports"], limit=1, cursor=invalid_cursor
-    )
+    response = await import_status(sections=["imports"], limit=1, cursor=invalid_cursor)
     assert response.error is not None
     assert response.error.code == "import_cursor_invalid"
     assert accessed is False
@@ -4843,7 +5288,7 @@ async def test_import_status_coarse_import_id_returns_one_exact_record(
             """
         )
 
-    response = await import_status_coarse(
+    response = await import_status(
         sections=["imports"],
         import_id="imp_exact",
     )
@@ -4997,7 +5442,7 @@ class TestImportFilesConfirmationRequired:
             "moneybin.services.import_service.ImportService",
             return_value=mock_service,
         ):
-            result = import_files(paths=[str(csv_file)])
+            result = await import_files(paths=[str(csv_file)])
 
         # Uniform shape: single-file confirmation_required is one entry in
         # data.files[] (mirrors the multi-file path) — callers branch on
@@ -5014,10 +5459,8 @@ class TestImportFilesConfirmationRequired:
         assert payload.get("channel") == "tabular"
         assert payload.get("tier") == "medium"
         assert "score" in payload
-        # Envelope summary.sensitivity must reflect that the response carries
-        # sample rows + proposed mapping (per moneybin-mcp.md). Pure-success
-        # batches stay at "low"; any pending file bumps the batch to "medium".
-        assert result.summary.sensitivity == "medium"
+        # The tier comes from the payload type, which can carry account proposals.
+        assert result.summary.sensitivity == "critical"
 
     async def test_ofx_account_gate_names_the_tool_that_can_answer_it(
         self, tmp_path: Path, monkeypatch: MonkeyPatch
@@ -5064,7 +5507,7 @@ class TestImportFilesConfirmationRequired:
             "moneybin.services.import_service.ImportService",
             return_value=mock_service,
         ):
-            result = await import_files_coarse(paths=[str(ofx_file)])
+            result = await import_files(paths=[str(ofx_file)])
 
         actions = " ".join(result.actions)
         assert "import_preview" not in actions
@@ -5102,12 +5545,12 @@ class TestImportFilesConfirmationRequired:
             "moneybin.services.import_service.ImportService",
             return_value=mock_service,
         ):
-            import_files(
+            await import_files(
                 paths=[str(ofx_file)],
                 refresh=False,
                 account_bindings={"1111": "new"},
             )
-        assert mock_service.import_file.call_args.kwargs["account_bindings"] == {
+        assert sent_options(mock_service.import_file.call_args)["account_bindings"] == {
             "1111": "new"
         }
 
@@ -5116,8 +5559,8 @@ class TestImportFilesConfirmationRequired:
     ) -> None:
         """A source key is unambiguous only within one file — refuse, don't drop.
 
-        The batch path can't route bindings per-file. Silently ignoring them
-        would hand the agent the same account_confirmation back on every retry.
+        Flat answers have no path. Silently ignoring them would hand the
+        agent the same account_confirmation back on every retry.
         """
         first = tmp_path / "statements" / "a.ofx"
         first.parent.mkdir(parents=True)
@@ -5126,12 +5569,12 @@ class TestImportFilesConfirmationRequired:
         second.touch()
         monkeypatch.setattr(Path, "home", lambda: tmp_path)
 
-        with pytest.raises(UserError) as exc:
-            import_files(
-                paths=[str(first), str(second)],
-                account_bindings={"1111": "new"},
-            )
-        assert "single path" in str(exc.value)
+        result = await import_files(
+            paths=[str(first), str(second)],
+            account_bindings={"1111": "new"},
+        )
+        assert result.error is not None
+        assert "single path" in result.error.message
 
     async def test_confirmation_actions_route_through_the_staged_preview(
         self, tmp_path: Path, monkeypatch: MonkeyPatch
@@ -5160,7 +5603,7 @@ class TestImportFilesConfirmationRequired:
             "moneybin.services.import_service.ImportService",
             return_value=mock_service,
         ):
-            result = await import_files_coarse(paths=[str(csv_file)])
+            result = await import_files(paths=[str(csv_file)])
 
         joined = " ".join(result.actions or [])
         assert f"import_preview(file_path='{csv_file}')" in joined
@@ -5172,7 +5615,7 @@ class TestImportFilesConfirmationRequired:
     ) -> None:
         """The registered tool must accept the account answer, not just the builder.
 
-        ``import_files_coarse`` is what the MCP surface registers as
+        ``import_files`` is what the MCP surface registers as
         ``import_files``; the inner ``import_files`` is an unregistered builder.
         A parameter added only to the builder is invisible to every caller and
         absent from the published schema, so an agent that hits an account gate
@@ -5197,16 +5640,16 @@ class TestImportFilesConfirmationRequired:
             "moneybin.services.import_service.ImportService",
             return_value=mock_service,
         ):
-            await import_files_coarse(
+            await import_files(
                 paths=[str(csv_file)],
                 account_bindings={"checking": "new"},
                 account_metadata={"checking": {"account_name": "Road Trips"}},
             )
 
-        assert mock_service.import_file.call_args.kwargs["account_bindings"] == {
+        assert sent_options(mock_service.import_file.call_args)["account_bindings"] == {
             "checking": "new"
         }
-        assert mock_service.import_file.call_args.kwargs["account_metadata"] == {
+        assert sent_options(mock_service.import_file.call_args)["account_metadata"] == {
             "checking": {"account_name": "Road Trips"}
         }
 
@@ -5238,7 +5681,11 @@ class TestImportFilesConfirmationRequired:
             file_type="csv",
             transactions=2,
             accounts_created=(
-                CreatedAccount(account_id="acct00000001", account_name="WF Checking"),
+                CreatedAccount(
+                    account_id="acct00000001",
+                    account_name="WF Checking",
+                    currency_code="USD",
+                ),
             ),
         )
 
@@ -5246,10 +5693,14 @@ class TestImportFilesConfirmationRequired:
             "moneybin.services.import_service.ImportService",
             return_value=mock_service,
         ):
-            result = await import_files_coarse(paths=[str(csv_file)])
+            result = await import_files(paths=[str(csv_file)])
 
         assert result.data.files[0].accounts_created == [
-            {"account_id": "acct00000001", "account_name": "WF Checking"}
+            {
+                "account_id": "acct00000001",
+                "account_name": "WF Checking",
+                "currency_code": "USD",
+            }
         ]
         joined = " ".join(result.actions or [])
         assert "accounts_set" in joined
@@ -5326,7 +5777,7 @@ class TestImportFilesConfirmationRequired:
         """The registered tool is the coarse one, so it is the one that must say it.
 
         ``import_inbox_sync`` builds the mint hint, but generic clients never
-        call it — ``import_inbox_sync_coarse`` is what the standard registry
+        call it — ``import_inbox_sync`` is what the standard registry
         exposes, and it rebuilt ``actions`` from scratch. So an agent draining
         the inbox received ``accounts_created`` in the payload with no
         instruction to report or correct the account, while every other import
@@ -5338,7 +5789,7 @@ class TestImportFilesConfirmationRequired:
         out of ``actions`` — the wrapper deliberately drops the narrow tool's
         other hints, and a filter would have to know which sentence to keep.
         """
-        from moneybin.mcp.tools.import_tools import import_inbox_sync_coarse
+        from moneybin.mcp.tools.import_tools import import_inbox_sync
 
         sync_result = SimpleNamespace(
             processed=[
@@ -5351,6 +5802,7 @@ class TestImportFilesConfirmationRequired:
                 }
             ],
             failed=[],
+            explanations={},
             pending=[
                 {
                     "filename": "statement.ofx",
@@ -5359,6 +5811,13 @@ class TestImportFilesConfirmationRequired:
                     "tier": "high",
                 }
             ],
+            stops={
+                "statement.ofx": InboxStop(
+                    Path("pending/statement.ofx"),
+                    import_stop("account_confirmation", channel="ofx"),
+                    ImportRequest(),
+                )
+            },
             skipped=[],
             ignored=[],
             transforms_applied=True,
@@ -5383,7 +5842,7 @@ class TestImportFilesConfirmationRequired:
             "moneybin.mcp.tools.import_inbox._uncategorized_count", lambda: 0
         )
 
-        result = await import_inbox_sync_coarse(refresh=False)
+        result = await import_inbox_sync(refresh=False)
 
         actions = " ".join(result.actions or [])
         assert "created 1 new account" in actions, result.actions
@@ -5426,7 +5885,7 @@ class TestImportFilesConfirmationRequired:
             "moneybin.services.import_service.ImportService",
             return_value=mock_service,
         ):
-            result = await import_files_coarse(paths=[str(csv_file)])
+            result = await import_files(paths=[str(csv_file)])
 
         assert result.data.files[0].accounts_created == []
         assert "created 1 new account" not in " ".join(result.actions or [])
@@ -5436,11 +5895,7 @@ class TestImportFilesConfirmationRequired:
     ) -> None:
         """The unregistered builder must not mint a path-keyed confirm hint.
 
-        This is the level the dead-hint removal is observable at.
-        ``import_files_coarse`` used to filter ``import_confirm(file_path=``
-        out of its output, so a coarse-level assertion passes with the dead
-        hints present *or* absent and pins neither. ``import_files`` is the
-        function that built them, and nothing filters it.
+        ``import_confirm`` takes a preview id, so the file is previewed first.
         """
         from moneybin.mcp.tools.import_tools import import_files
 
@@ -5459,148 +5914,14 @@ class TestImportFilesConfirmationRequired:
             "moneybin.services.import_service.ImportService",
             return_value=mock_service,
         ):
-            result = import_files(paths=[str(csv_file)])
+            result = await import_files(paths=[str(csv_file)])
 
         joined = " ".join(result.actions or [])
-        assert "import_confirm(" not in joined
+        assert "import_confirm(file_path=" not in joined
+        assert "import_preview(" in joined
         assert "accept=True" not in joined
         assert "account_bindings=" not in joined
         assert "mapping={" not in joined
-
-    async def test_account_confirmation_action_accounts_for_every_account(
-        self, tmp_path: Path, monkeypatch: MonkeyPatch
-    ) -> None:
-        """Account for every detected account without naming a raw source key.
-
-        account_confirmation is the one reason resolvable in place — the column
-        mapping is already settled, so the hint must re-call import_confirm on
-        the same preview rather than send the agent back for a fresh one.
-
-        This test previously asserted that every raw source key appeared in the
-        hint, which pinned a leak in place: source_account_key is
-        ACCOUNT_IDENTIFIER (CRITICAL) and actions[] is never redacted. The hint
-        now reports how many accounts were detected and leaves their identifiers
-        to the masked data.account_proposals[].
-        """
-        from moneybin.mcp.tools.import_tools import (
-            _import_confirm_coarse_confirmation_actions,  # pyright: ignore[reportPrivateUsage]
-        )
-
-        outcome = _make_confirmation_error(
-            tier="high",
-            score=1.0,
-            reason="account_confirmation",
-            account_proposals=[
-                {"source_account_key": "bare-abc123", "candidates": []},
-                {"source_account_key": "bare-def456", "candidates": []},
-            ],
-        ).outcome
-
-        actions = _import_confirm_coarse_confirmation_actions(
-            "pv_123", str(tmp_path / "bare.csv"), outcome
-        )
-
-        joined = " ".join(actions)
-        assert "bare-abc123" not in joined, joined
-        assert "bare-def456" not in joined, joined
-        # Both accounts are still accounted for, by count rather than by key.
-        assert "2 source account(s)" in joined, joined
-        assert "import_confirm(preview_id='pv_123'" in joined
-        # The mapping is settled — do not send the agent back for a new preview.
-        assert "import_preview(" not in joined
-
-    async def test_account_confirmation_action_binds_by_ref_not_by_the_cli(
-        self, tmp_path: Path, monkeypatch: MonkeyPatch
-    ) -> None:
-        """The hint names the referent the agent can actually read back.
-
-        This used to send the agent to the CLI for anything past one account,
-        because binding keyed on source_account_key and that key masks. The
-        proposal now carries a positional ref that survives the mask, so the
-        multi-account answer belongs on this surface — a hint that still
-        points at the shell describes a limitation that no longer exists.
-        """
-        from moneybin.mcp.tools.import_tools import (
-            _import_confirm_coarse_confirmation_actions,  # pyright: ignore[reportPrivateUsage]
-        )
-
-        outcome = _make_confirmation_error(
-            tier="high",
-            score=1.0,
-            reason="account_confirmation",
-            account_proposals=[
-                {
-                    "source_account_key": "bare-abc123",
-                    "proposal_ref": "@0",
-                    "candidates": [],
-                },
-                {
-                    "source_account_key": "bare-def456",
-                    "proposal_ref": "@1",
-                    "candidates": [],
-                },
-            ],
-        ).outcome
-
-        actions = _import_confirm_coarse_confirmation_actions(
-            "pv_123", str(tmp_path / "bare.csv"), outcome
-        )
-
-        joined = " ".join(actions)
-        assert "account_bindings" in joined, joined
-        assert "proposal_ref" in joined, joined
-        assert "@0" in joined, joined
-        assert "moneybin import" not in joined, joined
-        # Still never the raw key — it is CRITICAL and actions[] is not redacted.
-        assert "bare-abc123" not in joined, joined
-
-    async def test_pdf_account_action_does_not_advertise_new_account(
-        self, tmp_path: Path
-    ) -> None:
-        """A hint must not name a parameter the same tool refuses.
-
-        ``import_confirm`` runs ``_reject_unsupported_pdf_account_signals``
-        before it looks at anything else, so ``new_account`` on a PDF is a hard
-        UserError. Offering it as an alternative answer sends the agent into a
-        refusal it cannot diagnose from the hint that suggested it. Tabular does
-        honor it, so the sentence is channel-conditional rather than deleted.
-        """
-        from moneybin.mcp.tools.import_tools import (
-            _import_confirm_coarse_confirmation_actions,  # pyright: ignore[reportPrivateUsage]
-        )
-
-        proposals: list[dict[str, object]] = [
-            {"source_account_key": "chase_1234", "proposal_ref": "@0", "candidates": []}
-        ]
-        pdf = _make_confirmation_error(
-            channel="pdf",
-            tier="high",
-            score=1.0,
-            reason="account_confirmation",
-            account_proposals=proposals,
-        ).outcome
-        tabular = _make_confirmation_error(
-            channel="tabular",
-            tier="high",
-            score=1.0,
-            reason="account_confirmation",
-            account_proposals=proposals,
-        ).outcome
-
-        pdf_actions = " ".join(
-            _import_confirm_coarse_confirmation_actions(
-                "pv_123", str(tmp_path / "card.pdf"), pdf
-            )
-        )
-        tabular_actions = " ".join(
-            _import_confirm_coarse_confirmation_actions(
-                "pv_123", str(tmp_path / "bare.csv"), tabular
-            )
-        )
-
-        assert "new_account" not in pdf_actions, pdf_actions
-        assert "account_bindings" in pdf_actions
-        assert "new_account" in tabular_actions
 
     async def test_low_tier_envelope_includes_missing_required(
         self, tmp_path: Path, monkeypatch: MonkeyPatch
@@ -5628,7 +5949,7 @@ class TestImportFilesConfirmationRequired:
             "moneybin.services.import_service.ImportService",
             return_value=mock_service,
         ):
-            result = import_files(paths=[str(csv_file)])
+            result = await import_files(paths=[str(csv_file)])
 
         from moneybin.privacy.payloads.imports import ImportFilesPayload
 
@@ -5667,7 +5988,7 @@ class TestImportFilesConfirmationRequired:
             "moneybin.services.import_service.ImportService",
             return_value=mock_service,
         ):
-            import_files(paths=[str(csv_file)])
+            await import_files(paths=[str(csv_file)])
 
         mock_service.import_file.assert_called_once()
         _args, kwargs = mock_service.import_file.call_args
@@ -5708,7 +6029,7 @@ class TestImportFilesConfirmationRequired:
             "moneybin.services.import_service.ImportService",
             return_value=mock_service,
         ):
-            result = import_files(paths=[str(pdf)])
+            result = await import_files(paths=[str(pdf)])
 
         from moneybin.privacy.payloads.imports import ImportFilesPayload
 
@@ -5821,7 +6142,7 @@ class TestImportFilesPdfBridge:
             "moneybin.services.import_service.ImportService",
             return_value=mock_service,
         ):
-            result = import_files(paths=[str(pdf)])
+            result = await import_files(paths=[str(pdf)])
 
         from moneybin.privacy.payloads.imports import ImportFilesPayload
 
@@ -5870,7 +6191,7 @@ class TestImportFilesPdfBridge:
             "moneybin.services.import_service.ImportService",
             return_value=mock_service,
         ):
-            result = await import_files_coarse(paths=[str(pdf)])
+            result = await import_files(paths=[str(pdf)])
 
         joined = " ".join(result.actions)
         assert f"import_preview(file_path='{pdf}')" in joined
@@ -5907,7 +6228,7 @@ class TestImportFilesPdfSign:
             "moneybin.services.import_service.ImportService",
             return_value=mock_service,
         ):
-            result = import_files(paths=[str(pdf)])
+            result = await import_files(paths=[str(pdf)])
 
         from moneybin.privacy.payloads.imports import ImportFilesPayload
 
@@ -5924,8 +6245,8 @@ class TestImportFilesPdfSign:
         # The in-MCP human gate leads; the terminal CLI stays as the fallback,
         # both branches named.
         assert "import_confirm(preview_id=...)" in actions
-        assert "moneybin import files" in actions
-        assert "--confirm" in actions
+        assert "moneybin import confirm" in actions
+        assert "--accept" in actions
         assert "--sign negative_is_expense" in actions
         # Dead ends must stay gone: import_confirm has no sign= or file_path=
         # parameter, and a sign confirmation is NOT a bridge, so no hint may leak.
@@ -5961,13 +6282,12 @@ async def test_preview_says_whether_a_row_was_consumed_as_the_header(
     csv_file.write_text(content)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
 
-    data = (await import_preview_coarse(file_path=str(csv_file))).data
+    data = (await import_preview(file_path=str(csv_file))).data
 
     assert isinstance(data, ImportTabularPreviewCoarsePayload)
     assert data.has_header is has_header
     assert data.skip_rows == 0
     assert data.rows_in_file == 2
-    assert data.header_row_looks_like_data is False
 
 
 async def test_pdf_text_released_without_consent_fails_closed(
@@ -5981,28 +6301,10 @@ async def test_pdf_text_released_without_consent_fails_closed(
     service.pdf_preview.side_effect = _bridge_error()
 
     with patch("moneybin.services.import_service.ImportService", return_value=service):
-        response = await import_preview_coarse(file_path=str(pdf))
+        response = await import_preview(file_path=str(pdf))
 
     assert response.error is not None
     assert "COFFEE" not in response.to_json()
-
-
-def test_pdf_sign_actions_lead_with_the_mcp_confirm_path() -> None:
-    """The agent's first hint is the in-MCP human gate, not the terminal."""
-    from moneybin.mcp.tools.import_tools import (
-        _sign_confirm_actions,  # pyright: ignore[reportPrivateUsage]
-    )
-
-    actions = _sign_confirm_actions(
-        "/home/a/card.pdf", "looks like a card", channel="pdf"
-    )
-
-    assert "import_preview(file_path=...)" in actions[1]
-    assert "import_confirm(preview_id=...)" in actions[1]
-    # The agent must not answer the sign question itself.
-    assert "sign_sample_rows" in actions[1]
-    # The terminal override for "it is NOT a card" survives as the escape hatch.
-    assert any("--sign negative_is_expense" in a for a in actions)
 
 
 # ---------------------------------------------------------------------------
@@ -6020,7 +6322,7 @@ class TestImportFilesFailureDetail:
         target.chmod(0o000)
         return target
 
-    def test_failure_carries_classified_message_and_code(
+    async def test_failure_carries_classified_message_and_code(
         self, tmp_path: Path, monkeypatch: MonkeyPatch
     ) -> None:
         """A failed file reports WHY, not just the exception class name."""
@@ -6030,7 +6332,7 @@ class TestImportFilesFailureDetail:
             "moneybin.mcp.tools.import_tools.get_database", _fake_database
         )
         try:
-            envelope = import_files(paths=[str(target)])
+            envelope = await import_files(paths=[str(target)])
         finally:
             target.chmod(0o644)
 
@@ -6041,7 +6343,7 @@ class TestImportFilesFailureDetail:
         assert entry.error is not None
         assert "chmod" in entry.error or "permission" in entry.error.lower()
 
-    def test_failure_carries_actionable_hint(
+    async def test_failure_carries_actionable_hint(
         self, tmp_path: Path, monkeypatch: MonkeyPatch
     ) -> None:
         """The classified hint reaches the agent — the fix, not just the code."""
@@ -6051,7 +6353,7 @@ class TestImportFilesFailureDetail:
             "moneybin.mcp.tools.import_tools.get_database", _fake_database
         )
         try:
-            envelope = import_files(paths=[str(target)])
+            envelope = await import_files(paths=[str(target)])
         finally:
             target.chmod(0o644)
 
@@ -6063,7 +6365,7 @@ class TestImportFilesFailureDetail:
         assert envelope.error is not None
         assert envelope.error.hint == entry.hint
 
-    def test_unclassified_failure_carries_no_hint(
+    async def test_unclassified_failure_carries_no_hint(
         self, tmp_path: Path, monkeypatch: MonkeyPatch
     ) -> None:
         """No classification means no advice — never invent one from str(e)."""
@@ -6078,7 +6380,7 @@ class TestImportFilesFailureDetail:
             "moneybin.services.import_service.ImportService.import_file",
             side_effect=RuntimeError("account 1234567890 balance $50"),
         ):
-            envelope = import_files(paths=[str(target)])
+            envelope = await import_files(paths=[str(target)])
 
         entry = envelope.data.files[0]
         assert entry.hint is None
@@ -6088,7 +6390,7 @@ class TestImportFilesFailureDetail:
         assert envelope.error.code == error_codes.IMPORT_PARSE_ERROR
         assert "1234567890" not in str(envelope.to_dict())
 
-    def test_all_failed_names_count_and_keeps_distinct_codes(
+    async def test_all_failed_names_count_and_keeps_distinct_codes(
         self, tmp_path: Path, monkeypatch: MonkeyPatch
     ) -> None:
         """Two files, two causes: the batch counts, the rows keep their own."""
@@ -6099,7 +6401,9 @@ class TestImportFilesFailureDetail:
             "moneybin.mcp.tools.import_tools.get_database", _fake_database
         )
         try:
-            envelope = import_files(paths=[str(locked), str(missing)], refresh=False)
+            envelope = await import_files(
+                paths=[str(locked), str(missing)], refresh=False
+            )
         finally:
             locked.chmod(0o644)
 
@@ -6118,7 +6422,7 @@ class TestImportFilesFailureDetail:
         assert "chmod" in locked_row.hint
         assert missing_row.hint is None
 
-    def test_unclassified_failure_keeps_class_name_only(
+    async def test_unclassified_failure_keeps_class_name_only(
         self, tmp_path: Path, monkeypatch: MonkeyPatch
     ) -> None:
         """Unclassified exceptions stay opaque on purpose — str(e) may embed PII."""
@@ -6133,14 +6437,14 @@ class TestImportFilesFailureDetail:
             "moneybin.services.import_service.ImportService.import_file",
             side_effect=RuntimeError("account 1234567890 balance $50"),
         ):
-            envelope = import_files(paths=[str(target)])
+            envelope = await import_files(paths=[str(target)])
 
         entry = envelope.data.files[0]
         assert entry.error == "RuntimeError"
         assert entry.error_code is None
         assert "1234567890" not in str(envelope.to_dict())
 
-    def test_reports_error_status_when_no_file_succeeds(
+    async def test_reports_error_status_when_no_file_succeeds(
         self, tmp_path: Path, monkeypatch: MonkeyPatch
     ) -> None:
         """Zero successes is a failure, not an 'ok' envelope with sad contents."""
@@ -6150,7 +6454,7 @@ class TestImportFilesFailureDetail:
             "moneybin.mcp.tools.import_tools.get_database", _fake_database
         )
         try:
-            envelope = import_files(paths=[str(target)])
+            envelope = await import_files(paths=[str(target)])
         finally:
             target.chmod(0o644)
 
@@ -6158,7 +6462,7 @@ class TestImportFilesFailureDetail:
         assert envelope.error is not None
         assert envelope.error.code == error_codes.INFRA_PERMISSION_DENIED
 
-    def test_partial_success_stays_ok(
+    async def test_partial_success_stays_ok(
         self, tmp_path: Path, monkeypatch: MonkeyPatch
     ) -> None:
         """One bad file among good ones is partial success, not total failure."""
@@ -6170,20 +6474,24 @@ class TestImportFilesFailureDetail:
             "moneybin.mcp.tools.import_tools.get_database", _fake_database
         )
 
-        def _one(path: Path, **_kw: object) -> ImportResult:
+        def _one(path: Path, _request: ImportRequest, **_kw: object) -> ImportResult:
             # The locked file raises the real OS error the batch loop sees;
             # only the *successful* half is stubbed, so the failure path
             # under test stays genuine.
             if Path(path) == bad:
                 raise PermissionError(13, "Permission denied", str(bad))
-            return ImportResult(file_path=str(path), file_type="tabular")
+            return ImportResult(
+                file_path=str(path), file_type="tabular", outcome="imported"
+            )
 
         try:
             with patch(
                 "moneybin.services.import_service.ImportService._import_one",
                 side_effect=_one,
             ):
-                envelope = import_files(paths=[str(good), str(bad)], refresh=False)
+                envelope = await import_files(
+                    paths=[str(good), str(bad)], refresh=False
+                )
         finally:
             bad.chmod(0o644)
 
@@ -6257,10 +6565,11 @@ class TestEmbeddedRefreshRecoveryActions:
             "moneybin.services.import_service.ImportService",
             return_value=mock_service,
         ):
-            result = import_files(paths=[str(first), str(second)])
+            result = await import_files(paths=[str(first), str(second)])
 
         steps = [
-            action.arguments.get("steps") for action in (result.recovery_actions or [])
+            action.arguments.get("steps")
+            for action in cast(list[RecoveryAction], result.recovery_actions or [])
         ]
         assert ["categorize"] in steps
         assert ["rates"] in steps
@@ -6321,7 +6630,7 @@ class TestEmbeddedRefreshRecoveryActions:
             "moneybin.services.import_service.ImportService",
             return_value=mock_service,
         ):
-            result = import_files(paths=[str(first), str(second)])
+            result = await import_files(paths=[str(first), str(second)])
 
         match_stage = next(
             (row for row in result.data.stages if row.step == "match"), None
@@ -6372,7 +6681,7 @@ class TestEmbeddedRefreshRecoveryActions:
             "moneybin.services.import_service.ImportService",
             return_value=mock_service,
         ):
-            result = import_files(paths=[str(first), str(second)])
+            result = await import_files(paths=[str(first), str(second)])
 
         assert result.data.rate_pairs_unsupported == ["XBT/USD"], (
             "guard: the fixture must reach the batch payload"
@@ -6417,7 +6726,7 @@ class TestEmbeddedRefreshRecoveryActions:
             "moneybin.mcp.tools.import_inbox._uncategorized_count", lambda: 0
         )
 
-        result = import_inbox_sync(refresh=True)
+        result = await import_inbox_sync(refresh=True)
 
         assert not result.recovery_actions
 
@@ -6456,7 +6765,7 @@ class TestEmbeddedRefreshRecoveryActions:
             "moneybin.mcp.tools.import_inbox._uncategorized_count", lambda: 0
         )
 
-        result = import_inbox_sync(refresh=True)
+        result = await import_inbox_sync(refresh=True)
 
         assert any("fx set" in action for action in result.actions)
         assert not result.recovery_actions, "the futile retry stays withheld"
@@ -6501,10 +6810,11 @@ class TestEmbeddedRefreshRecoveryActions:
             "moneybin.mcp.tools.import_inbox._uncategorized_count", lambda: 0
         )
 
-        result = import_inbox_sync(refresh=True)
+        result = await import_inbox_sync(refresh=True)
 
         steps = [
-            action.arguments.get("steps") for action in (result.recovery_actions or [])
+            action.arguments.get("steps")
+            for action in cast(list[RecoveryAction], result.recovery_actions or [])
         ]
         assert ["match"] in steps
 
@@ -6538,7 +6848,7 @@ async def test_import_files_surfaces_the_assumed_sign_with_revert_first(
         "moneybin.services.import_service.ImportService",
         return_value=mock_service,
     ):
-        result = await import_files_coarse(paths=[str(csv_file)])
+        result = await import_files(paths=[str(csv_file)])
 
     assert result.data.files[0].sign_assumed == "negative_is_expense"
     joined = " ".join(result.actions or [])
@@ -6565,7 +6875,7 @@ async def test_import_files_carries_no_assumed_sign_when_it_was_never_guessed(
         "moneybin.services.import_service.ImportService",
         return_value=mock_service,
     ):
-        result = await import_files_coarse(paths=[str(csv_file)])
+        result = await import_files(paths=[str(csv_file)])
 
     assert result.data.files[0].sign_assumed is None
     assert not any("Sign convention assumed" in a for a in result.actions or [])
@@ -6580,7 +6890,7 @@ async def test_import_confirm_coarse_surfaces_the_assumed_sign(
     csv = tmp_path / "statement.csv"
     csv.write_text("Date,Description,Amount\n2026-07-01,Coffee,4.50\n")
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    preview = await import_preview_coarse(file_path=str(csv))
+    preview = await import_preview(file_path=str(csv))
     monkeypatch.setattr(
         "moneybin.services.import_service.ImportService.import_file",
         MagicMock(
@@ -6588,13 +6898,14 @@ async def test_import_confirm_coarse_surfaces_the_assumed_sign(
                 file_path=str(csv),
                 file_type="tabular",
                 transactions=1,
+                outcome="imported",
                 import_id="imp_assumed",
                 sign_assumed="negative_is_expense",
             )
         ),
     )
 
-    response = await import_confirm_coarse(
+    response = await import_confirm(
         preview_id=preview.data.preview_id,
         new_account="Checking",
     )
@@ -6602,3 +6913,503 @@ async def test_import_confirm_coarse_surfaces_the_assumed_sign(
     joined = " ".join(response.actions or [])
     assert "Sign convention assumed: negative_is_expense" in joined
     assert "import_revert(import_id='imp_assumed')" in joined
+
+
+async def test_batch_asks_one_sign_question_for_one_card_layout(
+    mcp_db: Path, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    """One actions[] block per question, stating how many files wait on it."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    paths: list[str] = []
+    for name in ("a", "b", "c"):
+        directory = tmp_path / name
+        directory.mkdir()
+        paths.append(str(write_card_statement_pdf(directory).resolve()))
+
+    response = await import_files(paths=paths, refresh=False)
+
+    waiting = [
+        (row.confirmation_payload or {"files_waiting": 0}).get("files_waiting")
+        for row in response.data.files
+    ]
+    assert waiting == [3, 3, 3]
+    text = "\n".join(response.actions)
+    assert text.count("3 files are waiting on this same question") == 1
+    assert "Then import the others again" in text
+    assert text.count("--sign negative_is_expense") == 1
+    assert text.count("import_preview(") == 1
+
+
+def _use_inbox(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+    settings = make_inbox_settings(tmp_path)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr("moneybin.config.get_settings", lambda: settings)
+    monkeypatch.setattr(import_tools_module, "get_settings", lambda: settings)
+
+
+@pytest.fixture
+def waiting_cards(
+    mcp_db: Path, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> InboxService:
+    """Three inbox statements of one layout, each waiting on its sign question."""
+    from moneybin.database import get_database
+
+    _use_inbox(tmp_path, monkeypatch)
+    with get_database(read_only=False) as db:
+        return drain_cards_into_pending(
+            db,
+            tmp_path,
+            {name: (str(1000 + i), "01") for i, name in enumerate("abc")},
+        )
+
+
+@pytest.fixture
+def same_card_waiting(
+    mcp_db: Path, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> InboxService:
+    """Three waiting statements: ``a`` and ``b`` print one card, ``c`` another."""
+    from moneybin.database import get_database
+
+    name_card_institution(monkeypatch)
+    _use_inbox(tmp_path, monkeypatch)
+    with get_database(read_only=False) as db:
+        return drain_cards_into_pending(
+            db,
+            tmp_path,
+            {"a": ("1234", "01"), "b": ("1234", "03"), "c": ("5678", "01")},
+        )
+
+
+def _grant(monkeypatch: MonkeyPatch) -> tuple[AsyncMock, MagicMock]:
+    """Approve every prompt; the prompt mock and the grant record their bindings."""
+    grant = MagicMock()
+    prompt = AsyncMock(return_value=grant)
+    monkeypatch.setattr(import_tools_module, "grant_confirmation_or_raise", prompt)
+    return prompt, grant
+
+
+@pytest.mark.integration
+async def test_import_confirm_retries_the_files_waiting_on_the_layout(
+    waiting_cards: InboxService, monkeypatch: MonkeyPatch, import_refresh: MagicMock
+) -> None:
+    """The person sees what one yes loads, then every retried file is listed."""
+    prompt, grant = _grant(monkeypatch)
+    path = waiting_cards.pending_dir / "2026-05" / "a.pdf"
+    preview = await import_preview(file_path=str(path))
+
+    response = await import_confirm(preview_id=preview.data.preview_id)
+
+    assert response.error is None
+    asked = prompt.await_args.kwargs  # type: ignore[union-attr]
+    assert "2 other files" in asked["message"]
+    assert "b.pdf, c.pdf" in asked["message"]
+    binding = asked["binding"]
+    assert binding.arguments["files_waiting"] == 2
+    assert binding.arguments["waiting_files"] == [
+        "pending/2026-05/b.pdf",
+        "pending/2026-05/c.pdf",
+    ]
+    assert binding.blast_radius["imports"] == 3
+    grant.verify.assert_called_once_with(binding)
+
+    data = response.data
+    assert data.kind == "pdf_sign_applied"
+    assert [(f["filename"], f["status"]) for f in data.retried_files] == [
+        ("b.pdf", "imported"),
+        ("c.pdf", "imported"),
+    ]
+    assert data.files_still_waiting == 0
+    assert data.transforms_applied
+    import_refresh.assert_called_once()
+    assert not [p for p in waiting_cards.pending_dir.rglob("*") if p.is_file()]
+    created = "\n".join(response.actions)
+    assert "3 new account" in created
+
+
+@pytest.mark.integration
+async def test_a_confirmed_bridge_recipe_retries_the_waiting_files(
+    waiting_cards: InboxService, monkeypatch: MonkeyPatch, import_refresh: MagicMock
+) -> None:
+    """A layout saved from an AI recipe answers the waiting files too."""
+    prompt, _ = _grant(monkeypatch)
+    path = waiting_cards.pending_dir / "2026-05" / "a.pdf"
+    preview_id = _issue_coarse_preview(
+        path,
+        channel="pdf",
+        data={"status": "confirmation_required", "bridge_payload": {}},
+    )
+
+    response = await import_confirm(
+        preview_id=preview_id, bridge_response=credits_first_card_bridge_response()
+    )
+
+    assert response.error is None
+    asked = prompt.await_args.kwargs["message"]  # type: ignore[union-attr]
+    assert "PDF bridge recipe" in asked
+    assert "Files: b.pdf, c.pdf." in asked
+    data = response.data
+    assert data.kind == "pdf_bridge_applied"
+    assert [(f["filename"], f["status"]) for f in data.retried_files] == [
+        ("b.pdf", "imported"),
+        ("c.pdf", "imported"),
+    ]
+    import_refresh.assert_called_once()
+    assert not [p for p in waiting_cards.pending_dir.rglob("*") if p.is_file()]
+
+
+@pytest.mark.integration
+async def test_import_confirm_does_not_charge_the_retries_for_the_persons_wait(
+    waiting_cards: InboxService, monkeypatch: MonkeyPatch
+) -> None:
+    """A slow yes still retries: only machine work uses up the budget."""
+    prompt, grant = _grant(monkeypatch)
+    real_monotonic = time.monotonic
+    waited = 0.0
+    monkeypatch.setattr(
+        import_tools_module,
+        "time",
+        SimpleNamespace(monotonic=lambda: real_monotonic() + waited),
+    )
+
+    async def person_answers_late(**_kwargs: object) -> MagicMock:
+        nonlocal waited
+        waited = 600.0
+        return grant
+
+    prompt.side_effect = person_answers_late
+    path = waiting_cards.pending_dir / "2026-05" / "a.pdf"
+    preview = await import_preview(file_path=str(path))
+
+    response = await import_confirm(preview_id=preview.data.preview_id)
+
+    assert [f["status"] for f in response.data.retried_files] == ["imported"] * 2
+
+
+@pytest.mark.integration
+async def test_import_confirm_without_saving_the_format_covers_one_file(
+    waiting_cards: InboxService, monkeypatch: MonkeyPatch
+) -> None:
+    prompt, _ = _grant(monkeypatch)
+    path = waiting_cards.pending_dir / "2026-05" / "a.pdf"
+    preview = await import_preview(file_path=str(path))
+
+    response = await import_confirm(
+        preview_id=preview.data.preview_id, save_format=False
+    )
+
+    asked = prompt.await_args.kwargs  # type: ignore[union-attr]
+    assert "other files" not in asked["message"]
+    assert asked["binding"].arguments["files_waiting"] == 0
+    assert response.data.retried_files == []
+    left = {p.name for p in waiting_cards.pending_dir.rglob("*.pdf")}
+    assert left == {"b.pdf", "c.pdf"}
+
+
+@pytest.mark.integration
+async def test_import_confirm_binds_the_approval_to_the_files_it_named(
+    waiting_cards: InboxService, monkeypatch: MonkeyPatch
+) -> None:
+    """A file that leaves after the question makes the approval stale."""
+    prompt, grant = _grant(monkeypatch)
+    folder = waiting_cards.pending_dir / "2026-05"
+
+    async def person_answers(**_kwargs: object) -> MagicMock:
+        (folder / "c.pdf").rename(folder.parent.parent / "c.pdf")
+        return grant
+
+    prompt.side_effect = person_answers
+    preview = await import_preview(file_path=str(folder / "a.pdf"))
+
+    await import_confirm(preview_id=preview.data.preview_id)
+
+    assert grant.verify.call_args.args[0] != prompt.await_args.kwargs["binding"]  # type: ignore[union-attr]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("a_file_left", [False, True])
+async def test_a_relayed_approval_names_and_holds_to_the_waiting_files(
+    waiting_cards: InboxService, a_file_left: bool
+) -> None:
+    """Without a form, the text to relay lists the files the token covers."""
+    folder = waiting_cards.pending_dir / "2026-05"
+    preview = await import_preview(file_path=str(folder / "a.pdf"))
+    preview_id = preview.data.preview_id
+
+    asked = await import_confirm(preview_id=preview_id)
+
+    assert asked.error is not None and asked.error.details is not None
+    assert "Files: b.pdf, c.pdf." in asked.error.details["approval_request"]
+    if a_file_left:
+        (folder / "c.pdf").rename(waiting_cards.root / "c.pdf")
+
+    answered = await import_confirm(
+        preview_id=preview_id,
+        confirmation_token=asked.error.details["confirmation_token"],
+        approved_sign_convention="negative_is_income",
+    )
+
+    if a_file_left:
+        assert answered.error is not None
+        assert answered.error.code == error_codes.MUTATION_CONFIRMATION_MISMATCH
+        assert (folder / "a.pdf").exists()
+    else:
+        assert answered.error is None
+        assert [f["status"] for f in answered.data.retried_files] == ["imported"] * 2
+
+
+@pytest.mark.integration
+async def test_import_files_finishes_a_retry_that_stopped(
+    waiting_cards: InboxService, monkeypatch: MonkeyPatch, import_refresh: MagicMock
+) -> None:
+    """A run out of time names the call that finishes it, and that call does."""
+    _grant(monkeypatch)
+    folder = waiting_cards.pending_dir / "2026-05"
+    preview = await import_preview(file_path=str(folder / "a.pdf"))
+    budget = import_tools_module._RETRY_BUDGET_SECONDS  # pyright: ignore[reportPrivateUsage]  # the budget itself
+    assert budget < 90  # the refresh after it can take most of a minute
+    monkeypatch.setattr(import_tools_module, "_RETRY_BUDGET_SECONDS", 0.0)
+
+    stopped = await import_confirm(preview_id=preview.data.preview_id)
+
+    assert stopped.error is None
+    assert [(f["filename"], f["status"]) for f in stopped.data.retried_files] == [
+        ("b.pdf", "waiting"),
+        ("c.pdf", "waiting"),
+    ]
+    assert stopped.data.files_still_waiting == 2
+    resume = f"import_files(paths=[{str(folder / 'b.pdf')!r}])"
+    assert any(resume in action for action in stopped.actions)
+
+    monkeypatch.setattr(import_tools_module, "_RETRY_BUDGET_SECONDS", budget)
+    import_refresh.reset_mock()
+    finished = await import_files(paths=[str(folder / "b.pdf")])
+
+    assert finished.error is None
+    assert finished.data.files[0].status == "imported"
+    assert [(f["filename"], f["status"]) for f in finished.data.retried_files] == [
+        ("c.pdf", "imported")
+    ]
+    assert finished.data.transforms_applied
+    import_refresh.assert_called_once()
+    assert not [p for p in waiting_cards.pending_dir.rglob("*") if p.is_file()]
+
+
+@pytest.mark.integration
+async def test_import_files_charges_the_preflight_to_the_retries(
+    waiting_cards: InboxService, monkeypatch: MonkeyPatch
+) -> None:
+    """The preflight counts toward the tool's limit, so it uses up the budget."""
+    _grant(monkeypatch)
+    folder = waiting_cards.pending_dir / "2026-05"
+    preview = await import_preview(file_path=str(folder / "a.pdf"))
+    with monkeypatch.context() as patched:
+        patched.setattr(import_tools_module, "_RETRY_BUDGET_SECONDS", 0.0)
+        await import_confirm(preview_id=preview.data.preview_id)
+    real_monotonic = time.monotonic
+    spent = 0.0
+
+    def slow_preflight(*_args: object, **_kwargs: object) -> None:
+        nonlocal spent
+        spent = 600.0
+
+    monkeypatch.setattr(
+        import_tools_module,
+        "time",
+        SimpleNamespace(monotonic=lambda: real_monotonic() + spent),
+    )
+    monkeypatch.setattr(import_tools_module, "supports_direct_input", lambda: True)
+    monkeypatch.setattr(import_tools_module, "_import_preview_pdf", slow_preflight)
+
+    response = await import_files(paths=[str(folder / "b.pdf")])
+
+    assert response.data.files[0].status == "imported"
+    assert [(f["filename"], f["status"]) for f in response.data.retried_files] == [
+        ("c.pdf", "waiting")
+    ]
+
+
+@pytest.mark.integration
+async def test_import_files_counts_the_inbox_files_one_answer_covers(
+    waiting_cards: InboxService,
+) -> None:
+    path = waiting_cards.pending_dir / "2026-05" / "a.pdf"
+
+    response = await import_files(paths=[str(path)])
+
+    assert any(
+        "2 other files in the inbox's pending folder" in a for a in response.actions
+    )
+
+
+_SAME_CARD = "1 of them prints the same institution and account ending"
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(("asked_of", "stated"), [("a", True), ("c", False)])
+async def test_import_files_counts_the_files_that_share_the_account(
+    same_card_waiting: InboxService, asked_of: str, stated: bool
+) -> None:
+    path = same_card_waiting.pending_dir / "2026-05" / f"{asked_of}.pdf"
+
+    response = await import_files(paths=[str(path)])
+
+    counted = [a for a in response.actions if "2 other files" in a]
+    assert len(counted) == 1
+    assert (_SAME_CARD in counted[0]) is stated
+    assert ("same institution" in counted[0]) is stated
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("bridge", [False, True])
+async def test_one_approval_loads_the_same_card_into_one_account(
+    same_card_waiting: InboxService,
+    monkeypatch: MonkeyPatch,
+    bridge: bool,
+) -> None:
+    """The prompt counts the shared account, is bound to it, and keeps to it."""
+    from moneybin.database import get_database
+
+    prompt, grant = _grant(monkeypatch)
+    path = same_card_waiting.pending_dir / "2026-05" / "a.pdf"
+    if bridge:
+        preview_id = _issue_coarse_preview(
+            path,
+            channel="pdf",
+            data={"status": "confirmation_required", "bridge_payload": {}},
+        )
+    else:
+        preview_id = (await import_preview(file_path=str(path))).data.preview_id
+
+    response = await import_confirm(
+        preview_id=preview_id,
+        bridge_response=credits_first_card_bridge_response() if bridge else None,
+    )
+
+    assert response.error is None
+    asked = prompt.await_args.kwargs  # type: ignore[union-attr]
+    # The list names every waiting file, so it comes before the narrower count.
+    assert f"Files: b.pdf, c.pdf. {_SAME_CARD}" in asked["message"]
+    binding = asked["binding"]
+    assert binding.arguments["files_same_card"] == 1
+    grant.verify.assert_called_once_with(binding)
+    rows = {f["filename"]: f for f in response.data.retried_files}
+    assert rows["b.pdf"]["status"] == "imported"
+    bound = rows["b.pdf"]["bound_account"]
+    assert bound.items() <= response.data.accounts_created[0].items()
+    assert bound["account_id"]
+    assert "bound_account" not in rows["c.pdf"]
+    with get_database(read_only=True) as db:
+        assert statement_account(db, "b.pdf") == statement_account(db, "a.pdf")
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("save_format", "covered"), [(True, ["b.pdf", "c.pdf"]), (False, ["b.pdf"])]
+)
+async def test_an_approval_covers_the_files_asking_for_its_account(
+    same_card_waiting: InboxService,
+    monkeypatch: MonkeyPatch,
+    save_format: bool,
+    covered: list[str],
+) -> None:
+    """``b`` asks which account the card is, so the answer retries it either way."""
+    prompt, _ = _grant(monkeypatch)
+    folder = same_card_waiting.pending_dir / "2026-05"
+    ask_for_account_instead(folder / "b.pdf")
+    preview = await import_preview(file_path=str(folder / "a.pdf"))
+
+    response = await import_confirm(
+        preview_id=preview.data.preview_id, save_format=save_format
+    )
+
+    assert response.error is None
+    binding = prompt.await_args.kwargs["binding"]  # type: ignore[union-attr]
+    named = [Path(name).name for name in binding.arguments["waiting_files"]]
+    assert named == covered
+    assert binding.arguments["files_waiting"] == len(covered)
+    assert binding.arguments["files_same_card"] == 1
+    assert binding.blast_radius["imports"] == 1 + len(covered)
+    assert sorted(f["filename"] for f in response.data.retried_files) == covered
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("tool", ["import_files", "import_confirm"])
+@pytest.mark.parametrize(("c_last_four", "count"), [("1234", 1), ("5678", 0)])
+async def test_the_account_question_counts_the_files_its_answer_retries(
+    same_card_waiting: InboxService,
+    monkeypatch: MonkeyPatch,
+    tool: str,
+    c_last_four: str,
+    count: int,
+) -> None:
+    from moneybin.database import get_database
+
+    _grant(monkeypatch)
+    folder = same_card_waiting.pending_dir / "2026-05"
+    preview = await import_preview(file_path=str(folder / "a.pdf"))
+    preview_id = preview.data.preview_id
+    with get_database(read_only=False) as db:
+        path = leave_a_asking_its_account(
+            db, folder, c_asks="account", c_last_four=c_last_four
+        )
+
+    if tool == "import_files":
+        response = await import_files(paths=[str(path)])
+        reason = response.data.files[0].confirmation_payload["reason"]
+    else:
+        response = await import_confirm(preview_id=preview_id)
+        reason = response.data.reason
+
+    assert reason == "account_confirmation"
+    counted = [a for a in response.actions if "1 other file in the inbox" in a]
+    assert len(counted) == count
+    assert not any("c.pdf" in a for a in response.actions)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("card_changed", [False, True])
+async def test_a_relayed_approval_holds_to_the_same_card_count(
+    same_card_waiting: InboxService, card_changed: bool
+) -> None:
+    """The same files with another count is a statement the person never saw."""
+    folder = same_card_waiting.pending_dir / "2026-05"
+    preview_id = (await import_preview(file_path=str(folder / "a.pdf"))).data.preview_id
+    asked = await import_confirm(preview_id=preview_id)
+    assert asked.error is not None and asked.error.details is not None
+    assert _SAME_CARD in asked.error.details["approval_request"]
+    if card_changed:
+        sidecar = folder / "c.pdf.pending.yml"
+        sidecar.write_text(sidecar.read_text().replace("5678", "1234"))
+
+    answered = await import_confirm(
+        preview_id=preview_id,
+        confirmation_token=asked.error.details["confirmation_token"],
+        approved_sign_convention="negative_is_income",
+    )
+
+    if card_changed:
+        assert answered.error is not None
+        assert answered.error.code == error_codes.MUTATION_CONFIRMATION_MISMATCH
+        assert (folder / "a.pdf").exists()
+    else:
+        assert answered.error is None
+
+
+@pytest.mark.integration
+async def test_import_files_refreshes_an_ofx_file_named_pdf(
+    mcp_db: Path, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    """The channel comes from the content, so the refresh must follow it too."""
+    path = tmp_path / "statement.pdf"
+    path.write_bytes(Path("tests/fixtures/ofx/sample_minimal.ofx").read_bytes())
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    cascade = MagicMock(return_value=RefreshResult(applied=True, duration_seconds=2.5))
+    monkeypatch.setattr("moneybin.orchestration.refresh.refresh", cascade)
+
+    response = await import_files(paths=[str(path)])
+
+    assert response.error is None
+    assert response.data.files[0].source_type == "ofx"
+    assert response.data.files[0].status == "imported"
+    cascade.assert_called_once()
+    assert response.data.transforms_applied

@@ -1,1 +1,1 @@
-The SECURITY_LINK_REVIEW_PENDING metric counted review groups instead of pending decision rows, so a security reference with two tied merge candidates reported 1 where it previously reported 2. The gauge and the security-links review envelope now read separate counts, each in its own documented unit.
+The `moneybin_security_link_review_pending` metric now counts tied merge candidates for one security reference as one item, matching the review queue and the account and merchant metrics.

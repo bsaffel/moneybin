@@ -57,7 +57,7 @@ When a function delegates to an external system (SQLMesh, DuckDB CLI, keyring, s
 
 - **Test the real call shape**: argument order, config types, exception types. `assert flag in args` misses ordering bugs — assert position or use exact-match.
 - **Mocks must raise real library exceptions**: if keyring raises `PasswordDeleteError`, the mock must too — not the project wrapper the code is supposed to produce.
-- **Integration tests for subsystem boundaries** (`@pytest.mark.integration`, `make test-all`): one test per boundary that exercises the real interaction (encrypted DB + SQLMesh, passphrase lock/unlock cycle, key rotation round-trip).
+- **Integration tests for subsystem boundaries** (`@pytest.mark.integration`, `make test-all`): one test per boundary that exercises the real interaction (encrypted DB + SQLMesh, restoring a backup made under an older key, key rotation round-trip).
 
 ## Database Fixtures
 
@@ -68,10 +68,15 @@ When a function delegates to an external system (SQLMesh, DuckDB CLI, keyring, s
 
 ```python
 # CORRECT — fast test database
-Database(tmp_path / "test.duckdb", secret_store=mock_store, no_auto_upgrade=True)
+Database(
+    tmp_path / "test.duckdb",
+    read_only=False,
+    secret_store=mock_store,
+    no_auto_upgrade=True,
+)
 
 # WRONG — spawns sqlmesh subprocess, runs migrations on every test
-Database(tmp_path / "test.duckdb", secret_store=mock_store)
+Database(tmp_path / "test.duckdb", read_only=False, secret_store=mock_store)
 ```
 
 ## Performance Patterns
@@ -167,7 +172,7 @@ When adding a new CLI command:
 1. Add a `--help` entry to `_HELP_COMMANDS` in `test_e2e_help.py` (if it's a new command group)
 2. Add a test to the appropriate tier file based on whether the command reads or writes
 3. If the command is a stub, add it to the `TestStubCommands` parametrize list
-4. Mutating tests must use `tmp_path` + `make_workflow_env()` for isolation — never share DB state
+4. Mutating tests must use `tmp_path` + `make_workflow_env_fast()` for isolation, or `make_workflow_env()` in the cases listed under "Performance Patterns" — never share DB state
 
 ## Best Practices
 

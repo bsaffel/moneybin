@@ -110,8 +110,8 @@ def test_transform_restate_refuses_when_prompt_output_is_redirected(
     ):
         transform_restate(
             model="core.fct_transactions",
-            start="2026-01-01",
-            end=None,
+            date_from="2026-01-01",
+            date_to=None,
             yes=False,
         )
 

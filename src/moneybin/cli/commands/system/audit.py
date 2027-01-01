@@ -13,6 +13,12 @@ from collections.abc import Sequence
 import typer
 
 from moneybin import error_codes
+from moneybin.cli.filters import (
+    from_time_option,
+    limit_option,
+    parse_time_range,
+    to_time_option,
+)
 from moneybin.cli.output import (
     OutputFormat,
     emit_human_result,
@@ -25,7 +31,6 @@ from moneybin.cli.render import build_rows, build_summary, compose_human_result
 from moneybin.cli.utils import (
     get_terminal_policy,
     handle_cli_errors,
-    parse_cli_timestamp,
 )
 from moneybin.database import get_database
 from moneybin.errors import UserError
@@ -103,13 +108,9 @@ def system_audit_list(
     target_id: str | None = typer.Option(
         None, "--target-id", help="Filter by target_id"
     ),
-    from_ts: str | None = typer.Option(
-        None, "--from", help="Only events at or after this ISO date or timestamp"
-    ),
-    to_ts: str | None = typer.Option(
-        None, "--to", help="Only events at or before this ISO date or timestamp"
-    ),
-    limit: int = typer.Option(100, "--limit", help="Max events to return"),
+    from_ts: str | None = from_time_option,
+    to_ts: str | None = to_time_option,
+    limit: int = limit_option(100),
     output: OutputFormat = output_option,
     quiet: bool = quiet_option,
     no_pager: bool = no_pager_option,
@@ -117,13 +118,11 @@ def system_audit_list(
     """List audit events with filters."""
     from moneybin.services.audit_service import AuditService
 
-    if from_ts is not None:
-        from_ts = parse_cli_timestamp(from_ts, "--from").isoformat()
-    if to_ts is not None:
-        to_ts = parse_cli_timestamp(to_ts, "--to").isoformat()
+    from_ts, to_ts = parse_time_range(from_ts, to_ts)
     with handle_cli_errors():
         with get_database(read_only=True) as db:
-            events = AuditService(db).list_events(
+            service = AuditService(db)
+            events = service.list_events(
                 actor=actor,
                 action_pattern=action,
                 target_table=target_table,
@@ -131,6 +130,14 @@ def system_audit_list(
                 from_ts=from_ts,
                 to_ts=to_ts,
                 limit=limit,
+            )
+            total = service.count_events(
+                actor=actor,
+                action_pattern=action,
+                target_table=target_table,
+                target_id=target_id,
+                from_ts=from_ts,
+                to_ts=to_ts,
             )
 
     envelope = build_envelope(
@@ -140,6 +147,8 @@ def system_audit_list(
         # correctly classified.
         data=[e.to_dict() for e in events],
         sensitivity="high",
+        total_count=total,
+        returned_count=len(events),
     )
     render_or_json(envelope, output, cli_actor="system_audit_list")
     if output == OutputFormat.JSON:
@@ -154,7 +163,7 @@ def system_audit_list(
     )
     parts: list[object] = [
         build_summary(
-            [("Scope", scope), ("Returned", f"{len(events):,} of up to {limit:,}")],
+            [("Scope", scope), ("Returned", f"{len(events):,} of {total:,}")],
             title="Audit events",
         )
     ]
@@ -331,11 +340,10 @@ def system_audit_history(
     domain: str | None = typer.Option(
         None, "--domain", help="Filter to an action family (e.g. 'tag')"
     ),
-    since: str | None = typer.Option(
-        None, "--since", help="Only events at or after this ISO date or timestamp"
-    ),
+    from_ts: str | None = from_time_option,
+    to_ts: str | None = to_time_option,
     actor: str | None = typer.Option(None, "--actor", help="Filter by actor"),
-    limit: int = typer.Option(50, "--limit", help="Max operations to return"),
+    limit: int = limit_option(50),
     include_undone: bool = typer.Option(
         False, "--include-undone", help="Include the undo operations themselves"
     ),
@@ -349,28 +357,39 @@ def system_audit_history(
     """
     from moneybin.services.undo_service import UndoService
 
-    if since is not None:
-        since = parse_cli_timestamp(since, "--since").isoformat()
+    from_ts, to_ts = parse_time_range(from_ts, to_ts)
     with handle_cli_errors():
         with get_database(read_only=True) as db:
-            operations = UndoService(db).history(
+            service = UndoService(db)
+            operations = service.history(
                 domain=domain,
-                since=since,
+                from_ts=from_ts,
+                to_ts=to_ts,
                 actor=actor,
                 limit=limit,
                 include_undone=include_undone,
             )
+            total = service.history_count(
+                domain=domain,
+                from_ts=from_ts,
+                to_ts=to_ts,
+                actor=actor,
+                include_undone=include_undone,
+            )
 
     envelope = build_envelope(
-        data=[dataclasses.asdict(o) for o in operations], sensitivity="low"
+        data=[dataclasses.asdict(o) for o in operations],
+        sensitivity="low",
+        total_count=total,
+        returned_count=len(operations),
     )
     render_or_json(envelope, output, cli_actor="system_audit_history")
     if output == OutputFormat.JSON:
         return
-    scope = _filter_scope(domain=domain, since=since, actor=actor)
+    scope = _filter_scope(domain=domain, from_ts=from_ts, to_ts=to_ts, actor=actor)
     parts = [
         build_summary(
-            [("Scope", scope), ("Returned", f"{len(operations):,} of up to {limit:,}")],
+            [("Scope", scope), ("Returned", f"{len(operations):,} of {total:,}")],
             title="Audit operations",
         )
     ]

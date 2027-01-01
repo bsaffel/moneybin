@@ -6,7 +6,7 @@ this table flows through a ``*Repo`` (REC-PR3 repo-ification). PK ``split_id``.
 Full-row audit (Req 4). ``clear`` emits one ``split.remove`` per deleted row
 (DN3) rather than a single ``split.clear`` summary, so the undo consumer can
 reinsert each split individually. ``category_id`` FK resolution stays in the
-service (``resolve_category_id``); the repo receives the resolved value.
+service; the repo receives the resolved value.
 """
 
 from __future__ import annotations
@@ -21,39 +21,30 @@ from moneybin.tables import TRANSACTION_SPLITS
 
 logger = logging.getLogger(__name__)
 
-_SPLITS_COLUMNS = (
-    "split_id",
-    "transaction_id",
-    "amount",
-    "category",
-    "subcategory",
-    "category_id",
-    "note",
-    "ord",
-    "created_at",
-    "created_by",
-)
-
 
 class TransactionSplitsRepo(BaseRepo):
     """Audited insert/delete/clear over ``app.transaction_splits``."""
 
-    repository = "transaction_splits"
-
     table_ref = TRANSACTION_SPLITS
     pk_columns = ("split_id",)
-    # #517's blank-text rule; restore-path enforcement lives in
-    # BaseRepo._require_admissible (#547).
-    _CATEGORY_TEXT_COLUMNS = ("category", "subcategory")
-
-    def _fetch_row(self, split_id: str) -> dict[str, Any] | None:
-        return self._fetch_one(
-            TRANSACTION_SPLITS, _SPLITS_COLUMNS, "split_id", split_id
-        )
+    columns = (
+        "split_id",
+        "transaction_id",
+        "amount",
+        "category_id",
+        "note",
+        "ord",
+        "created_at",
+        "created_by",
+    )
+    # Edits do not move this, so the doctor sees only an unaudited insert.
+    watermark_columns = ("created_at",)
+    dropped_columns = frozenset({"category", "subcategory"})
+    references_category = True
 
     def get(self, split_id: str) -> dict[str, Any] | None:
         """Return one split row by id, or None if not found."""
-        return self._fetch_row(split_id)
+        return self._read_row(split_id)
 
     def insert(
         self,
@@ -61,8 +52,6 @@ class TransactionSplitsRepo(BaseRepo):
         split_id: str,
         transaction_id: str,
         amount: Decimal,
-        category: str | None,
-        subcategory: str | None,
         category_id: str | None,
         note: str | None,
         ord: int,
@@ -76,31 +65,25 @@ class TransactionSplitsRepo(BaseRepo):
         (the service generates the id, the next ord, and resolves the FK).
         """
         with self._transaction(in_outer_txn=in_outer_txn):
-            self._db.execute(
+            return self._audited_write(
                 f"""
                 INSERT INTO {TRANSACTION_SPLITS.full_name}
-                    (split_id, transaction_id, amount, category, subcategory,
-                     category_id, note, ord, created_by)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (split_id, transaction_id, amount, category_id, note, ord,
+                     created_by)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,  # noqa: S608  # TableRef + parameterized values
                 [
                     split_id,
                     transaction_id,
                     amount,
-                    category,
-                    subcategory,
                     category_id,
                     note,
                     ord,
                     actor,
                 ],
-            )
-            after = self._fetch_row(split_id)
-            return self._emit_audit(
-                action="split.add",
-                target=(*self._audit_target, split_id),
+                key=split_id,
                 before=None,
-                after=self._serialize_for_audit(after),
+                action="split.add",
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )
@@ -118,18 +101,12 @@ class TransactionSplitsRepo(BaseRepo):
         Raises ``LookupError`` if ``split_id`` is unknown.
         """
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._fetch_row(split_id)
+            before = self._read_row(split_id)
             if before is None:
                 raise LookupError(f"split_id={split_id} not found")
-            self._db.execute(
-                f"DELETE FROM {TRANSACTION_SPLITS.full_name} WHERE split_id = ?",  # noqa: S608  # TableRef + parameterized value
-                [split_id],
-            )
-            return self._emit_audit(
+            return self._audited_delete(
+                before,
                 action="split.remove",
-                target=(*self._audit_target, split_id),
-                before=self._serialize_for_audit(before),
-                after=None,
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )
@@ -246,18 +223,14 @@ class TransactionSplitsRepo(BaseRepo):
                 return ()
             events: list[AuditEvent] = []
             for split_id in split_ids:
-                before = self._require(self._fetch_row(split_id), "split_id", split_id)
-                self._db.execute(
-                    f"UPDATE {TRANSACTION_SPLITS.full_name} "  # noqa: S608  # TableRef + parameterized values
-                    f"SET transaction_id = ? WHERE split_id = ?",
-                    [new_transaction_id, split_id],
-                )
                 events.append(
-                    self._emit_audit(
+                    self._audited_write(
+                        f"UPDATE {TRANSACTION_SPLITS.full_name} "  # noqa: S608  # TableRef + parameterized values
+                        f"SET transaction_id = ? WHERE split_id = ?",
+                        [new_transaction_id, split_id],
+                        key=split_id,
+                        before=self._require_row(split_id),
                         action="split.repoint_transaction",
-                        target=(*self._audit_target, split_id),
-                        before=self._serialize_for_audit(before),
-                        after=self._serialize_for_audit(self._fetch_row(split_id)),
                         actor=actor,
                         parent_audit_id=parent_audit_id,
                     )

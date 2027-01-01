@@ -338,6 +338,7 @@ async def profile_session(
                     spec.config,
                     spec.database_path,
                     transaction=transaction,
+                    launch_fields=spec.launch_fields,
                 )
             )
             guardian = build(launch)

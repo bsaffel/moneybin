@@ -3,10 +3,12 @@
 import json
 import logging
 import sys
+from dataclasses import asdict
 from pathlib import Path
 
 import typer
 
+from moneybin.cli.filters import accounts_option, limit_option
 from moneybin.cli.output import emit_human_result
 from moneybin.cli.render import build_summary, compose_human_result
 from moneybin.cli.utils import get_terminal_policy, handle_cli_errors
@@ -22,14 +24,9 @@ def categorize_export_uncategorized(
         "-o",
         help="Write JSON to this file path instead of stdout.",
     ),
-    accounts: list[str] = typer.Option(
-        [], "--account", help="Account name, handle or id (repeatable)."
-    ),
-    limit: int | None = typer.Option(
-        None,
-        "--limit",
-        min=1,
-        help="Maximum transactions to export (defaults to configured assist_default_batch_size).",
+    accounts: list[str] = accounts_option,
+    limit: int | None = limit_option(
+        None, detail=" (default: the configured assist_default_batch_size)"
     ),
 ) -> None:
     """Export uncategorized transactions as PII-scrubbed JSON for LLM review.
@@ -48,7 +45,6 @@ def categorize_export_uncategorized(
     are stripped at the commit boundary).
     """
     from moneybin.config import get_settings
-    from moneybin.metrics.registry import CATEGORIZE_ASSIST_CALLS_TOTAL
     from moneybin.privacy.sensitivity import audit_log
     from moneybin.services.account_service import AccountService
     from moneybin.services.categorization import CategorizationService
@@ -63,12 +59,11 @@ def categorize_export_uncategorized(
             )
             resolver = AccountService(db)
             account_ids = [resolver.resolve_account(a) for a in accounts] or None
-            rows = svc.categorize_assist(
+            rows = svc.assist.categorize_assist(
                 limit=effective_limit,
                 account_filter=account_ids,
             )
-
-    CATEGORIZE_ASSIST_CALLS_TOTAL.labels(surface="cli").inc()
+            total = svc.assist.count_assistable(account_filter=account_ids)
 
     audit_log(
         tool="categorize_export_uncategorized_cli",
@@ -87,7 +82,7 @@ def categorize_export_uncategorized(
     # every row is a `RedactedTransaction` (PII scrubbed at the service
     # boundary, no amounts, dates, or account identifiers) and the `audit_log`
     # call above records the read.
-    payload = [row.to_dict() for row in rows]
+    payload = [asdict(row) for row in rows]
     json_text = json.dumps(payload, indent=2)
 
     if output is not None:
@@ -95,7 +90,10 @@ def categorize_export_uncategorized(
         emit_human_result(
             compose_human_result([
                 build_summary(
-                    [("Transactions", len(payload)), ("File", str(output))],
+                    [
+                        ("Transactions", f"{len(payload):,} of {total:,}"),
+                        ("File", str(output)),
+                    ],
                     title="Uncategorized transactions exported",
                     terminal=get_terminal_policy(),
                 )

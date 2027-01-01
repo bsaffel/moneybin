@@ -5,23 +5,28 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, cast, get_args, get_type_hints
 
 from starlette.types import Message, Send
 
+from moneybin import error_codes
 from moneybin.config import RemoteMCPConfig
 from moneybin.mcp.remote.authority import RemoteAuthority, RemoteRequest
 from moneybin.mcp.remote.context import current_remote_context
 from moneybin.mcp.sharing_consent import SharingGate
 from moneybin.privacy.authorization import authorize_disclosure
-from moneybin.privacy.classified_envelope import classify
+from moneybin.privacy.classification import classify
 from moneybin.privacy.disclosure import AIHost
 from moneybin.privacy.metadata import ClassifiedValue
 from moneybin.privacy.taxonomy import DataClass
 from moneybin.protocol.envelope import ErrorDetail, ResponseEnvelope, SummaryMeta
+from moneybin.protocol.pagination import NEXT_PAGE_ACTION, peek_keyset_position
+from moneybin.services.remote_access.control import (
+    _unique_object,  # pyright: ignore[reportPrivateUsage]  # same strict local JSON rules
+)
 from moneybin.services.request_lifetime import publication_authority_scope
 
 
@@ -36,7 +41,7 @@ def refusal_envelope() -> ResponseEnvelope[Any]:
         data=[],
         error=ErrorDetail(
             message="Remote output is unavailable. The operation may have completed; inspect it locally.",
-            code="remote_output_denied",
+            code=error_codes.REMOTE_OUTPUT_DENIED,
         ),
     )
 
@@ -60,6 +65,15 @@ def authorize_known_floor(fn: Callable[..., Any]) -> frozenset[DataClass] | None
     classes = classify(args[0]).classes
     context.authorize_disclosure(classes)
     return classes
+
+
+def _require_reviewed_classes(classes: frozenset[object]) -> None:
+    if any(
+        not isinstance(item, DataClass)
+        or item in {DataClass.UNRESOLVED, DataClass.INTERNAL}
+        for item in classes
+    ):
+        raise RemoteEgressDeniedError("Remote output is not fully classified.")
 
 
 def authorize_envelope(
@@ -97,8 +111,7 @@ def authorize_envelope(
         envelope.to_dict(), envelope.metadata_disclosures
     )
     classes = classes | metadata_classes
-    if classes & {DataClass.UNRESOLVED, DataClass.INTERNAL}:
-        raise RemoteEgressDeniedError("Remote output is not fully classified.")
+    _require_reviewed_classes(classes)
     context.authorize_disclosure(classes)
     holder = _http_holder()
     if holder is not None:
@@ -112,12 +125,12 @@ _METADATA_PATHS = frozenset({
     "actions",
     "error",
     "recovery_actions",
-    "next_cursor",
     "summary.period",
     "summary.degraded_reason",
     "summary.applied_rates",
     "summary.home_currency",
     "summary.sync_completeness",
+    "summary.withheld_total",
 })
 _WIRE_FIELDS = frozenset({
     "status",
@@ -140,7 +153,38 @@ _SUMMARY_FIELDS = frozenset({
     "applied_rates",
     "home_currency",
     "sync_completeness",
+    "withheld_total",
 })
+
+
+def _scalars(value: object) -> Iterator[object]:
+    """Yield every leaf of a decoded JSON value."""
+    if isinstance(value, dict):
+        for item in cast(dict[str, object], value).values():
+            yield from _scalars(item)
+    elif isinstance(value, list):
+        for item in cast(list[object], value):
+            yield from _scalars(item)
+    else:
+        yield value
+
+
+def _authorize_page_marker(cursor: object, data: object) -> None:
+    """Approve a page marker that says nothing the caller cannot already see.
+
+    A marker holds a tool name, a fingerprint of the filters this caller sent, a
+    count, and two row keys of the same columns: ``after`` names this page's
+    last row, so its values must stand unmasked in the answer. That shows no
+    masked column feeds the other key, ``snapshot``, which can name a row not on
+    this page; on a later page it is the caller's own marker coming back.
+    """
+    try:
+        position = peek_keyset_position(cast(str, cursor))
+    except (AttributeError, ValueError):
+        raise RemoteEgressDeniedError("Remote page marker is not valid.") from None
+    shown = set(_scalars(data))
+    if not all(key in shown for key in position.after):
+        raise RemoteEgressDeniedError("Remote page marker names an unseen value.")
 
 
 def _authorize_metadata(
@@ -164,12 +208,18 @@ def _authorize_metadata(
             raise RemoteEgressDeniedError(
                 "Remote nested cursor has no matching witness."
             )
+    if document.get("next_cursor") is not None:
+        _authorize_page_marker(document["next_cursor"], document.get("data"))
+        actions: list[str] = document["actions"]
+        if actions[-1:] == [NEXT_PAGE_ACTION]:
+            # Fixed text; the tool's own hints before it still need evidence.
+            document = {**document, "actions": actions[:-1]}
     if disclosures is not None and not isinstance(cast(object, disclosures), Mapping):
         raise RemoteEgressDeniedError("Remote metadata facts are not valid.")
     raw_facts = dict(disclosures or {})
-    if set(raw_facts) - _METADATA_PATHS:
+    if set(raw_facts) - _METADATA_PATHS - {"data"}:
         raise RemoteEgressDeniedError("Remote metadata fact path is unknown.")
-    values = {
+    values: dict[str, object] = {
         **{key: value for key, value in document.items() if key in _METADATA_PATHS},
         **{
             f"summary.{key}": value
@@ -177,6 +227,10 @@ def _authorize_metadata(
             if f"summary.{key}" in _METADATA_PATHS
         },
     }
+    # A gate-authored substitute can additionally pin its entire payload.
+    # This never replaces the tool's static or dynamic authorization.
+    if "data" in raw_facts and "data" in document:
+        values["data"] = document["data"]
     facts: dict[str, ClassifiedValue] = {}
     for path, raw in raw_facts.items():
         if (
@@ -369,7 +423,7 @@ class GuardedSend:
         if not body:
             return request is None
         try:
-            value = json.loads(body)
+            value = json.loads(body, object_pairs_hook=_unique_object)
         except (ValueError, UnicodeError):
             return False
         if not isinstance(value, dict):
@@ -408,8 +462,12 @@ class GuardedSend:
         try:
             return (
                 self._holder.authorized_json is not None
-                and json.loads(self._holder.authorized_json) == structured
-                and json.loads(item.get("text", "")) == structured
+                and json.loads(
+                    self._holder.authorized_json, object_pairs_hook=_unique_object
+                )
+                == structured
+                and json.loads(item.get("text", ""), object_pairs_hook=_unique_object)
+                == structured
             )
         except (ValueError, TypeError):
             return False
@@ -448,8 +506,7 @@ def mark_authorized_output(
             cast(dict[str, Any], document), holder.metadata_facts
         )
         classes = classes | metadata_classes
-        if classes & {DataClass.UNRESOLVED, DataClass.INTERNAL}:
-            raise RemoteEgressDeniedError("Remote output is not fully classified.")
+        _require_reviewed_classes(classes)
         context = current_remote_context()
         if context is None or holder.request is not context.request:
             raise RemoteEgressDeniedError("Remote output belongs to another request.")

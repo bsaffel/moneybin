@@ -18,14 +18,10 @@ import pytest
 from moneybin.database import Database
 from moneybin.repositories.budgets_repo import BudgetsRepo
 from tests.moneybin.test_repositories.conftest import audit_rows_for as _audit_rows_for
-from tests.moneybin.test_repositories.conftest import metric_for
-
-_metric = metric_for("budgets")
 
 
 def _insert(repo: BudgetsRepo, **overrides: Any) -> Any:
     kwargs: dict[str, Any] = {
-        "category": "Dining",
         "category_id": "cat_dining",
         "monthly_amount": Decimal("200.00"),
         "start_month": "2026-05",
@@ -37,7 +33,6 @@ def _insert(repo: BudgetsRepo, **overrides: Any) -> Any:
 
 def test_insert_writes_budget_and_audit(db: Database) -> None:
     repo = BudgetsRepo(db)
-    before_metric = _metric("budget.set")
 
     event = _insert(repo)
     bid = event.target_id
@@ -45,11 +40,11 @@ def test_insert_writes_budget_and_audit(db: Database) -> None:
     assert len(bid) == 12
 
     row = db.conn.execute(
-        "SELECT category, category_id, monthly_amount, start_month "
+        "SELECT category_id, monthly_amount, start_month "
         "FROM app.budgets WHERE budget_id = ?",
         [bid],
     ).fetchone()
-    assert row == ("Dining", "cat_dining", Decimal("200.00"), "2026-05")
+    assert row == ("cat_dining", Decimal("200.00"), "2026-05")
 
     audit = _audit_rows_for(db, bid)
     assert len(audit) == 1
@@ -60,16 +55,12 @@ def test_insert_writes_budget_and_audit(db: Database) -> None:
     assert json.loads(after)["monthly_amount"] == "200.00"  # Decimal serialized as str
     assert actor == "mcp"
 
-    assert _metric("budget.set") - before_metric == 1.0
-
 
 def test_update_captures_full_prior_row(db: Database) -> None:
     repo = BudgetsRepo(db)
     bid = _insert(repo, monthly_amount=Decimal("200.00")).target_id
 
-    event = repo.update(
-        bid, monthly_amount=Decimal("350.00"), category_id="cat_dining", actor="mcp"
-    )
+    event = repo.update(bid, monthly_amount=Decimal("350.00"), actor="mcp")
     assert event.target_id == bid
 
     row = db.conn.execute(
@@ -87,9 +78,7 @@ def test_update_captures_full_prior_row(db: Database) -> None:
 def test_update_raises_for_missing_budget(db: Database) -> None:
     repo = BudgetsRepo(db)
     with pytest.raises(ValueError, match="budget_id"):
-        repo.update(
-            "missing", monthly_amount=Decimal("1.00"), category_id=None, actor="mcp"
-        )
+        repo.update("missing", monthly_amount=Decimal("1.00"), actor="mcp")
 
 
 def test_insert_records_parent_audit_id(db: Database) -> None:
@@ -127,9 +116,9 @@ def test_insert_rolls_back_when_audit_raises(db: Database) -> None:
     repo = BudgetsRepo(db, audit=audit)
 
     with pytest.raises(RuntimeError):
-        _insert(repo, category="GhostCat")
+        _insert(repo, category_id="ghost")
 
     rows = db.conn.execute(
-        "SELECT 1 FROM app.budgets WHERE category = ?", ["GhostCat"]
+        "SELECT 1 FROM app.budgets WHERE category_id = ?", ["ghost"]
     ).fetchall()
     assert rows == []

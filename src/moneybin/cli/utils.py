@@ -51,6 +51,22 @@ def terminal_safe_text(value: object) -> str:
     return _TERMINAL_CONTROL.sub("", _TERMINAL_ESCAPE.sub("", str(value)))
 
 
+def terminal_safe_line(value: object) -> str:
+    """``terminal_safe_text`` for one line: nothing in it can start a new one."""
+    return "".join(c for c in terminal_safe_text(value) if c.isprintable())
+
+
+def terminal_safe_step(line: str) -> str:
+    """One next-step line to echo, or a note in place of what cannot be shown.
+
+    A step holds a command to paste, so it is withheld, never edited.
+    """
+    if line.isprintable():
+        return line
+    label = terminal_safe_line(line.partition(": `")[0])
+    return f"{label}: (not shown, because it holds terminal control characters)"
+
+
 def format_cli_failure(message: object, *, policy: TerminalPolicy | None = None) -> str:
     """Prefix a terminal-safe error with the active policy's failure marker."""
     terminal = policy or get_terminal_policy()
@@ -72,6 +88,16 @@ def generated_cli_command(*parts: object) -> str:
         argv.extend(("--profile", _flags.profile))
     argv.extend(str(part) for part in parts)
     return shlex.join(argv)
+
+
+def shell_cli_command(*parts: object) -> str:
+    """Build a command that runs in the shell that launched this process.
+
+    In a source checkout `moneybin` is on PATH only inside `uv run`, which marks
+    the processes it starts with `UV_RUN_RECURSION_DEPTH`.
+    """
+    launcher = "uv run " if "UV_RUN_RECURSION_DEPTH" in os.environ else ""
+    return f"{launcher}{generated_cli_command(*parts)}"
 
 
 _LEGACY_STATE_MARKER_PREFIX = re.compile(r"^(✅|❌|⚠️?|⏭️?|👀|❓|💡)(?=\s)")
@@ -110,7 +136,7 @@ def _error_audit_classification(payload_type: type | None) -> tuple[str, list[st
     """
     if payload_type is None:
         return "high", []
-    from moneybin.privacy.classified_envelope import classify
+    from moneybin.privacy.classification import classify
     from moneybin.privacy.introspection import PrivacyContractError
 
     classification = classify(payload_type)
@@ -399,7 +425,7 @@ def warn_match_decisions_committed(partial: MatchResult) -> None:
         format_cli_attention(
             f"Committed {partial.summary().lower()} before matching failed - "
             "those decisions are durable; review them with "
-            "'moneybin transactions matches pending'"
+            "'moneybin review list --type matches'"
         )
     )
 
@@ -420,7 +446,7 @@ def parse_cli_date(value: str, flag: str, *, cli_actor: str | None = None) -> da
     """Parse an ISO date, exiting 2 on a usage error rather than raising.
 
     ``flag`` names the argument in the message, so one helper can speak for a
-    positional (``PRICE_DATE``) and an option (``--since``) alike. ``cli_actor`` is
+    positional (``PRICE_DATE``) and an option (``--from``) alike. ``cli_actor`` is
     for a command whose audit actor predates ``derive_cli_actor``.
     """
     try:
@@ -475,21 +501,6 @@ def parse_cli_decimal(
             cli_actor=cli_actor,
         )
     return parsed
-
-
-def confidence_cell(confidence: float | None) -> str:
-    """One candidate's match score, or a dash when the signal carries none.
-
-    One helper because the three review queues — merchant links, security
-    links, transaction matches — all render this column, and a score that reads
-    one way in one queue and another way in the next is the drift the coherence
-    rule exists to stop.
-
-    A dash rather than ``0.00``: an exact-id match records no score, and a
-    printed zero reads as the engine having compared the pair and found nothing
-    in common — evidence against the link, where in fact none was gathered.
-    """
-    return f"{confidence:.2f}" if confidence is not None else "-"
 
 
 @contextmanager
@@ -622,6 +633,34 @@ def set_quiet_flag(value: bool) -> bool:
     return value
 
 
+def prompt_home_currency() -> str | None:
+    """Ask for a new profile's home currency; ``None`` when headless or skipped."""
+    if not get_terminal_policy().interactive:
+        return None
+
+    from moneybin.services.currency_service import require_currency
+    from moneybin.services.profile_settings_service import suggest_home_currency
+
+    def parse(answer: str) -> str:
+        if not answer.strip():
+            return ""
+        try:
+            return require_currency(answer)
+        except UserError as e:
+            raise typer.BadParameter(str(e)) from e
+
+    suggested = suggest_home_currency()
+    answer = typer.prompt(
+        "Home currency (such as USD or EUR)"
+        if suggested
+        else "Home currency (such as USD or EUR; Enter to skip)",
+        default=suggested or "",
+        show_default=bool(suggested),
+        value_proc=parse,
+    )
+    return answer or None
+
+
 def get_terminal_policy(
     *, no_pager: bool = False, settings: CLISettings | None = None
 ) -> TerminalPolicy:
@@ -661,6 +700,19 @@ def get_terminal_policy(
     )
 
 
+def require_confirmation(*, yes: bool, output: OutputFormat, prompt: str) -> bool:
+    """Return a deliberate terminal choice, refusing unaskable mutations."""
+    if yes:
+        return True
+    if output == OutputFormat.JSON or not get_terminal_policy().interactive:
+        raise UserError(
+            "Explicit confirmation is required.",
+            code=error_codes.MUTATION_CONFIRMATION_REQUIRED,
+            hint="Re-run with --yes after reviewing the requested change.",
+        )
+    return typer.confirm(prompt, default=False, err=True)
+
+
 def rebuild_outdated_models_hook() -> None:
     """Load the rebuild check only once a command opens a database."""
     from moneybin.orchestration.model_rebuild import rebuild_outdated_models
@@ -669,7 +721,7 @@ def rebuild_outdated_models_hook() -> None:
     rebuild_outdated_models(announce=lambda message: typer.echo(message, err=True))
 
 
-def resolve_profile(*, read_only: bool = False) -> None:
+def resolve_profile(*, read_only: bool = False, profile_logging: bool = True) -> None:
     """Resolve the active profile and finish CLI setup.
 
     Invoked lazily via the resolver registered with ``config.py`` the first
@@ -703,7 +755,7 @@ def resolve_profile(*, read_only: bool = False) -> None:
                 clear_current_profile()
                 raise UserError(
                     "No profile selected. Pass --profile or configure an existing "
-                    "default profile before verifying its key.",
+                    "default profile first.",
                     code=error_codes.INFRA_SETUP_REQUIRED,
                 )
             profile_name = configured
@@ -739,6 +791,10 @@ def resolve_profile(*, read_only: bool = False) -> None:
         typer.echo(f"Run 'moneybin profile create {normalized}' to create it", err=True)
         raise typer.Exit(1)
 
+    # Registration checks must leave even an incomplete profile untouched.
+    # Profile-specific logging creates a logs directory and reads its settings.
+    if not profile_logging:
+        return
     setup_observability(stream="cli", verbose=_flags.verbose, profile=profile_name)
     logger.info(f"Using profile: {profile_name}")
     if source:

@@ -45,7 +45,7 @@ class TailscaleIngress:
             or not _NODE_DNS.fullmatch(resource.hostname or "")
             or resource.hostname != issuer.hostname
             or resource.path != "/mcp"
-            or issuer.path
+            or issuer.path not in ("", "/")
             or self.resource_port not in _FUNNEL_PORTS
             or self.identity_port not in _FUNNEL_PORTS
             or self.resource_port == self.identity_port

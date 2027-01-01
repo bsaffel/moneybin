@@ -11,7 +11,14 @@ from __future__ import annotations
 
 import re
 
-from moneybin.limits import CATEGORY_NAME_MAX_LEN, NOTE_MAX_LEN, SLUG_MAX_LEN
+from moneybin.errors import AuthoredValueError
+from moneybin.limits import (
+    CATEGORY_NAME_MAX_LEN,
+    MERCHANT_NAME_MAX_LEN,
+    MERCHANT_PATTERN_MAX_LEN,
+    NOTE_MAX_LEN,
+    SLUG_MAX_LEN,
+)
 
 _SLUG_RE = re.compile(r"^[a-z0-9_-]+(:[a-z0-9_-]+)?$")
 _CURRENCY_RE = re.compile(r"^[A-Z]{3}$")
@@ -33,6 +40,20 @@ def validate_note_text(text: str) -> None:
         raise ValueError("note text must be non-empty")
     if len(text) > NOTE_MAX_LEN:
         raise ValueError(f"note text exceeds {NOTE_MAX_LEN} chars")
+
+
+def validate_merchant_mapping_text(raw_pattern: str | None, name: str) -> None:
+    """Hold a merchant mapping to the bounds the MCP write contract declares."""
+    for field, value, limit in (
+        ("pattern", raw_pattern, MERCHANT_PATTERN_MAX_LEN),
+        ("canonical name", name, MERCHANT_NAME_MAX_LEN),
+    ):
+        if value is None:
+            continue
+        if not value.strip():
+            raise ValueError(f"{field} must be non-empty")
+        if len(value) > limit:
+            raise ValueError(f"{field} exceeds {limit} chars")
 
 
 def validate_category_text(value: str, field: str) -> None:
@@ -84,4 +105,4 @@ def validate_category_hierarchy(
 def validate_currency_code(value: str) -> None:
     """Enforce ISO 4217 shape: exactly 3 uppercase letters."""
     if not _CURRENCY_RE.fullmatch(value):
-        raise ValueError("currency_code must be exactly 3 uppercase letters")
+        raise AuthoredValueError("currency_code must be exactly 3 uppercase letters")

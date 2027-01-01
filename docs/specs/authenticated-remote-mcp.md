@@ -108,7 +108,7 @@ cover imported aliases, filename-derived view names, headers, and catalog
 comments. Its existing aggregate label does not establish that runtime metadata
 is public. Tool discovery remains unchanged; local schema behavior is preserved.
 
-The optional `remote` dependency extra selects FastMCP 4.1.6. Remote startup
+The optional `remote` dependency extra selects FastMCP 4.2.11. Remote startup
 refuses untested FastMCP versions; local stdio retains its existing dependency
 contract. The OAuth adapter inherits the maintained provider's protocol methods
 and configures a bounded HTTP client with environment proxies and redirects
@@ -170,7 +170,7 @@ permits. The effective request context contains:
 | Resource and profile | Exact protected resource and the one profile bound to its process. |
 | Operation permission | Read access, or explicitly approved mutation operations; no implicit elevation. |
 | Disclosure permission | Approved recipient, categories/classes, purpose/scope, and consent-policy version. |
-| Lifetime | Grant expiry, revocation revision, and current unlock-lease identity. |
+| Lifetime | Remembered approval or grant expiry, revocation revision, and current unlock-lease identity. |
 
 These are semantic requirements, not a new public table or token format.
 Transport middleware builds the context from validated evidence. Tool arguments,
@@ -205,8 +205,9 @@ categories, intended scope/purpose, duration, and the fact that the cloud servic
 can retain results. Critical fields remain masked. Authentication and a generic
 "connect" approval do not substitute for this disclosure decision.
 
-The owner can approve an expiring read grant through a trusted local or
-authenticated browser interaction. Calls within that grant do not need a fresh
+The local browser remembers Allow for the verified assistant's exact report
+connection until revoked. New sign-ins need their own connection approval.
+Existing timed grants keep their original expiry. Calls within a grant do not need a fresh
 prompt each time. An agent cannot create a remembered grant by reporting that
 the owner agreed. Scope expansion or an incompatible consent-policy change
 requires renewed owner approval. Revocation is available locally at all times.
@@ -231,7 +232,11 @@ contract. Shared policy changes must state and test their local effect.
 ## 5. Unlock, revocation, and confirmation lifecycle
 
 Identity login does not decrypt the database. The local operator unlocks the
-profile and explicitly enables a bounded remote unlock lease. A cached key or
+profile and chooses Resume for the monitored Mac session. An optional
+time limit can end access earlier. Lock, sleep, logout, user switch, loss
+of the session monitor or worker exit ends access. Returning to the Mac
+requires a fresh local Resume. The assistant approval survives this pause.
+A cached key or
 an available OS secret store does not itself authorize a remote request.
 
 | State/event | Required behavior |
@@ -410,7 +415,7 @@ flowchart TD
         N["Claude starts OAuth authorization<br/>Browser opens this profile's Pocket ID"]
         O["Sign in with passkey / Touch ID<br/>Existing valid login may be reused"]
         P["Complete OAuth consent and MoneyBin approval<br/>Review profile, data scope, and access duration"]
-        Q["Local owner unlocks the profile<br/>and enables a bounded remote unlock lease"]
+        Q["Local owner resumes access<br/>for this Mac session or a shorter time"]
         M --> N --> O --> P --> Q
     end
 
@@ -618,6 +623,11 @@ than allowing another deployment to reuse its sockets. Owner-pipe expiry denies
 authority and stops the session; neither a heartbeat nor process restart
 creates a new unlock lease.
 
+After a crash, a leftover control socket can block startup. Stop the owning
+session and check that its helpers have exited. If startup still fails, keep
+remote access off and request recovery help. Deleting a socket by name can
+disconnect a different running session.
+
 Local privacy revocation withdraws every remote grant for the selected profile
 when `mcp-data-sharing` is revoked, regardless of the named legacy AI backend.
 The ledger update remains backend-specific. Revoke-all confirms withdrawal
@@ -661,6 +671,18 @@ reenablement requires an explicit settings change. Disable preserves grants,
 identity, local stdio, and financial data. Report unverified shutdown separately
 from a stopped deployment whose durable disable could not be verified. A failed
 durability check must not report success or restore enablement.
+
+Each profile stores grants and OAuth records in one owner-only
+`authority/authority.fernet` file. MoneyBin bounds the encrypted file before
+reading it and authenticates it with Fernet before parsing JSON. Updates sync
+the temporary file, atomically replace the document, sync the directory and
+verify the result against the revision in the secure store. Interrupted writes
+leave remote access blocked until recovery. OAuth expiry survives restart.
+
+**Earlier test connections require fresh remote setup.** MoneyBin refuses
+legacy cache directories without opening, migrating or deleting their contents.
+Use a fresh remote deployment and reconnect clients. No financial database
+reset is needed.
 
 Protect proxy signing keys, OIDC client secrets, stored tokens, and browser/session
 state with maintained encrypted storage. Keep authentication recovery separate
@@ -735,7 +757,8 @@ the actual ingress recipe with two profiles; distinct local ports alone do not
 establish collision-free remote access.
 These are spec refinements; implementation tasks and file-by-file plans are not
 part of this document. Numeric abuse/lifetime defaults must be recorded with
-their rationale before release; no unbounded default is permitted.
+their rationale before release. Remembered report approval never extends
+OAuth credentials or substitutes for an active local session.
 
 This spec replaces the older hosted-only/provider-proxy recommendation and
 blanket live-local tunnel prohibition in [AI client compatibility](ai-client-compatibility.md).

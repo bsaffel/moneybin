@@ -10,13 +10,15 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
+from decimal import Decimal
 
 import pytest
-from prometheus_client import REGISTRY
 
 from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import UserError
+from moneybin.repositories.categorization_rules_repo import CategorizationRulesRepo
+from moneybin.services.audit_service import AuditService
 from moneybin.services.categorization import (
     CategorizationRuleInput,
     CategorizationService,
@@ -33,12 +35,26 @@ from moneybin.services.categorization.conflicts import (
     detect_conflict,
     load_active_rules,
 )
-from tests.moneybin.db_helpers import create_core_tables
+from tests.moneybin.db_helpers import (
+    add_user_categories,
+    create_core_tables,
+    ensure_category,
+)
 
 
 @pytest.fixture(autouse=True)
 def _core_tables(db: Database) -> None:  # pyright: ignore[reportUnusedFunction]
     create_core_tables(db)
+    add_user_categories(
+        db,
+        "Food & Drink",
+        ("Food & Drink", "Coffee Shops"),
+        ("Food & Drink", "Restaurants"),
+        "Coffee Shops",
+        "Restaurants",
+        "Shopping",
+        "Travel",
+    )
 
 
 def _rule(
@@ -77,10 +93,10 @@ class TestConflictDetection:
     def test_same_matcher_same_output_stays_idempotent(self, db: Database) -> None:
         service = CategorizationService(db)
         first = service.create_rules([_rule("Starbucks")], created_by="user")
-        second = service.create_rules([_rule("Starbucks renamed")], created_by="user")
+        second = service.create_rules([_rule("Starbucks")], created_by="user")
 
         assert second.created == 0
-        assert second.conflicts == 0
+        assert len(second.conflicts) == 0
         assert second.existing == 1
         assert second.rule_ids == first.rule_ids
 
@@ -95,10 +111,10 @@ class TestConflictDetection:
         )
 
         assert result.created == 0
-        assert result.conflicts == 1
-        assert result.skipped == 0, "a conflict is awaiting a decision, not failed"
+        assert len(result.conflicts) == 1
+        assert result.problems == [], "a conflict is awaiting a decision, not failed"
         assert _active_rule_count(db) == 1
-        assert result.conflict_ids[0].startswith("conf_")
+        assert result.conflicts[0].conflict_id.startswith("conf_")
 
     @pytest.mark.unit
     def test_same_matcher_different_subcategory_is_a_conflict(
@@ -112,7 +128,7 @@ class TestConflictDetection:
             [_rule("Coffee", subcategory="Restaurants")], created_by="user"
         )
 
-        assert result.conflicts == 1
+        assert len(result.conflicts) == 1
         assert _active_rule_count(db) == 1
 
     @pytest.mark.unit
@@ -125,7 +141,7 @@ class TestConflictDetection:
             created_by="user",
         )
 
-        assert result.conflicts == 1
+        assert len(result.conflicts) == 1
         assert _active_rule_count(db) == 1
 
     @pytest.mark.unit
@@ -137,12 +153,12 @@ class TestConflictDetection:
         )
 
         assert result.created == 1
-        assert result.conflicts == 0
+        assert len(result.conflicts) == 0
         assert _active_rule_count(db) == 2
 
     @pytest.mark.unit
-    def test_batch_conflicts_against_its_own_earlier_row(self, db: Database) -> None:
-        """Two outputs for one matcher in one batch: the second is refused."""
+    def test_a_batch_that_contradicts_itself_saves_nothing(self, db: Database) -> None:
+        """Two outputs for one matcher in one batch leave no active rule to review."""
         result = CategorizationService(db).create_rules(
             [
                 _rule("Coffee", category="Food & Drink"),
@@ -151,9 +167,9 @@ class TestConflictDetection:
             created_by="user",
         )
 
-        assert result.created == 1
-        assert result.conflicts == 1
-        assert _active_rule_count(db) == 1
+        assert [problem["name"] for problem in result.problems] == ["Coffee travel"]
+        assert result.conflicts == []
+        assert _active_rule_count(db) == 0
 
     @pytest.mark.unit
     def test_conflict_row_binds_to_the_existing_rules_updated_at(
@@ -190,7 +206,7 @@ class TestConflictDetection:
             [_rule("Coffee travel", category="Travel")], created_by="user"
         )
 
-        assert first.conflict_ids == second.conflict_ids
+        assert first.conflicts[0].conflict_id == second.conflicts[0].conflict_id
         row = db.execute("SELECT COUNT(*) FROM app.rule_conflicts").fetchone()
         assert row is not None
         assert row[0] == 1
@@ -205,7 +221,7 @@ class TestConflictDetection:
 
         rows = db.execute(
             "SELECT action FROM app.audit_log WHERE target_id = ?",
-            [result.conflict_ids[0]],
+            [result.conflicts[0].conflict_id],
         ).fetchall()
         assert [row[0] for row in rows] == ["rule_conflict.set"]
 
@@ -223,11 +239,11 @@ class TestConflictQueue:
             [_rule("Coffee travel", category="Travel")], created_by="user"
         )
 
-        pending = service.list_rule_conflicts()
+        pending = service.conflicts.list_pending()
         assert len(pending) == 1
         assert pending[0]["existing_category"] == "Food & Drink"
         assert pending[0]["proposed_category"] == "Travel"
-        assert service.count_rule_conflicts() == 1
+        assert service.conflicts.count_pending() == 1
 
     @pytest.mark.unit
     def test_editing_the_existing_rule_drops_the_conflict(self, db: Database) -> None:
@@ -237,7 +253,7 @@ class TestConflictQueue:
         service.create_rules(
             [_rule("Coffee travel", category="Travel")], created_by="user"
         )
-        assert service.count_rule_conflicts() == 1
+        assert service.conflicts.count_pending() == 1
 
         db.execute(
             "UPDATE app.categorization_rules "
@@ -246,7 +262,7 @@ class TestConflictQueue:
             [created.rule_ids[0]],
         )
 
-        assert service.list_rule_conflicts() == []
+        assert service.conflicts.list_pending() == []
 
     @pytest.mark.unit
     def test_deactivating_the_existing_rule_drops_the_conflict(
@@ -263,7 +279,7 @@ class TestConflictQueue:
             [created.rule_ids[0]],
         )
 
-        assert service.list_rule_conflicts() == []
+        assert service.conflicts.list_pending() == []
 
 
 class TestConflictResolution:
@@ -277,14 +293,14 @@ class TestConflictResolution:
         result = service.create_rules(
             [_rule("Coffee travel", category="Travel", priority=100)], created_by="user"
         )
-        return created.rule_ids[0], result.conflict_ids[0]
+        return created.rule_ids[0], result.conflicts[0].conflict_id
 
     @pytest.mark.unit
     def test_replace_supersedes_the_existing_rule(self, db: Database) -> None:
         existing_id, conflict_id = self._one_conflict(db)
         service = CategorizationService(db)
 
-        [result] = service.resolve_rule_conflicts(
+        [result] = service.conflicts.decide(
             [ConflictDecision(conflict_id=conflict_id, resolution="replace")],
             actor="cli",
         )
@@ -298,7 +314,7 @@ class TestConflictResolution:
         assert row is not None
         assert row[0] is False
         new_row = db.execute(
-            "SELECT category, is_active FROM app.categorization_rules "
+            "SELECT category, categorization_rules.is_active FROM app.categorization_rules JOIN core.dim_categories USING (category_id) "
             "WHERE rule_id = ?",
             [result.rule_id],
         ).fetchone()
@@ -311,7 +327,7 @@ class TestConflictResolution:
         existing_id, conflict_id = self._one_conflict(db)
         service = CategorizationService(db)
 
-        [result] = service.resolve_rule_conflicts(
+        [result] = service.conflicts.decide(
             [
                 ConflictDecision(
                     conflict_id=conflict_id, resolution="reprioritize", priority=10
@@ -339,7 +355,7 @@ class TestConflictResolution:
         _existing_id, conflict_id = self._one_conflict(db)
         service = CategorizationService(db)
 
-        [result] = service.resolve_rule_conflicts(
+        [result] = service.conflicts.decide(
             [ConflictDecision(conflict_id=conflict_id, resolution="cancel")],
             actor="cli",
         )
@@ -353,20 +369,20 @@ class TestConflictResolution:
     ) -> None:
         _existing_id, conflict_id = self._one_conflict(db)
         service = CategorizationService(db)
-        service.resolve_rule_conflicts(
+        service.conflicts.decide(
             [ConflictDecision(conflict_id=conflict_id, resolution="cancel")],
             actor="cli",
         )
 
-        assert service.list_rule_conflicts() == []
-        history = service.list_rule_conflict_history()
+        assert service.conflicts.list_pending() == []
+        history = service.conflicts.list_history()
         assert [row["resolution"] for row in history] == ["cancel"]
-        assert service.count_rule_conflict_history() == 1
+        assert service.conflicts.count_history() == 1
 
     @pytest.mark.unit
     def test_resolution_emits_a_paired_audit_row(self, db: Database) -> None:
         _existing_id, conflict_id = self._one_conflict(db)
-        CategorizationService(db).resolve_rule_conflicts(
+        CategorizationService(db).conflicts.decide(
             [ConflictDecision(conflict_id=conflict_id, resolution="cancel")],
             actor="cli",
         )
@@ -398,7 +414,7 @@ class TestConflictResolution:
         )
 
         with pytest.raises(UserError) as exc:
-            CategorizationService(db).resolve_rule_conflicts(
+            CategorizationService(db).conflicts.decide(
                 [ConflictDecision(conflict_id=conflict_id, resolution="replace")],
                 actor="cli",
             )
@@ -408,13 +424,13 @@ class TestConflictResolution:
     def test_deciding_the_same_conflict_twice_is_refused(self, db: Database) -> None:
         _existing_id, conflict_id = self._one_conflict(db)
         service = CategorizationService(db)
-        service.resolve_rule_conflicts(
+        service.conflicts.decide(
             [ConflictDecision(conflict_id=conflict_id, resolution="cancel")],
             actor="cli",
         )
 
         with pytest.raises(UserError) as exc:
-            service.resolve_rule_conflicts(
+            service.conflicts.decide(
                 [ConflictDecision(conflict_id=conflict_id, resolution="cancel")],
                 actor="cli",
             )
@@ -439,10 +455,10 @@ class TestConflictResolution:
         before = _active_rule_count(db)
 
         with pytest.raises(UserError):
-            service.resolve_rule_conflicts(
+            service.conflicts.decide(
                 [
                     ConflictDecision(
-                        conflict_id=good.conflict_ids[0], resolution="replace"
+                        conflict_id=good.conflicts[0].conflict_id, resolution="replace"
                     ),
                     ConflictDecision(
                         conflict_id="conf_does_not_exist", resolution="cancel"
@@ -452,13 +468,13 @@ class TestConflictResolution:
             )
 
         assert _active_rule_count(db) == before
-        assert service.count_rule_conflicts() == 2
+        assert service.conflicts.count_pending() == 2
 
     @pytest.mark.unit
     def test_reprioritize_requires_a_priority(self, db: Database) -> None:
         _existing_id, conflict_id = self._one_conflict(db)
         with pytest.raises(UserError) as exc:
-            CategorizationService(db).resolve_rule_conflicts(
+            CategorizationService(db).conflicts.decide(
                 [ConflictDecision(conflict_id=conflict_id, resolution="reprioritize")],
                 actor="cli",
             )
@@ -468,7 +484,7 @@ class TestConflictResolution:
     def test_priority_is_only_valid_for_reprioritize(self, db: Database) -> None:
         _existing_id, conflict_id = self._one_conflict(db)
         with pytest.raises(UserError) as exc:
-            CategorizationService(db).resolve_rule_conflicts(
+            CategorizationService(db).conflicts.decide(
                 [
                     ConflictDecision(
                         conflict_id=conflict_id, resolution="replace", priority=10
@@ -477,6 +493,111 @@ class TestConflictResolution:
                 actor="cli",
             )
         assert exc.value.code == error_codes.MUTATION_INVALID_INPUT
+
+
+class TestRuleTargetLetterCase:
+    """A target finds the rule that matches the same transactions."""
+
+    @staticmethod
+    def _target(
+        pattern: str,
+        *,
+        category: str = "Food & Drink",
+        priority: int = 100,
+        min_amount: Decimal | None = None,
+    ) -> RuleStateTarget:
+        return RuleStateTarget(
+            rule_id=None,
+            state="present",
+            merchant_pattern=pattern,
+            match_type="contains",
+            category=category,
+            priority=priority,
+            min_amount=min_amount,
+        )
+
+    @pytest.mark.unit
+    def test_case_variant_resolves_to_the_active_rule(self, db: Database) -> None:
+        service = CategorizationService(db)
+        rule_id = service.create_rules([_rule("Coffee")], created_by="user").rule_ids[0]
+
+        [item] = service.applier.plan_rule_targets(
+            [self._target("starbucks")], created_by="mcp"
+        ).items
+
+        assert (item.rule_id, item.action) == (rule_id, "noop")
+
+    @pytest.mark.unit
+    def test_case_variant_updates_priority_and_keeps_the_spelling(
+        self, db: Database
+    ) -> None:
+        service = CategorizationService(db)
+        service.create_rules([_rule("Coffee")], created_by="user")
+
+        plan = service.applier.plan_rule_targets(
+            [self._target("starbucks", priority=5)], created_by="mcp"
+        )
+        service.applier.apply_rule_targets(plan, actor="mcp")
+
+        assert db.execute(
+            "SELECT merchant_pattern, priority FROM app.categorization_rules"
+        ).fetchall() == [("STARBUCKS", 5)]
+
+    @pytest.mark.unit
+    def test_case_variants_in_one_batch_are_refused(self, db: Database) -> None:
+        plan = CategorizationService(db).applier.plan_rule_targets(
+            [
+                self._target("STARBUCKS"),
+                self._target("starbucks"),
+            ],
+            created_by="mcp",
+        )
+
+        assert plan.refusal_error().code == error_codes.MUTATION_INVALID_INPUT
+
+    @pytest.mark.unit
+    def test_a_different_amount_is_a_different_rule(self, db: Database) -> None:
+        service = CategorizationService(db)
+        service.create_rules([_rule("Coffee")], created_by="user")
+
+        [item] = service.applier.plan_rule_targets(
+            [self._target("starbucks", min_amount=Decimal("5.00"))], created_by="mcp"
+        ).items
+
+        assert item.action == "create"
+
+    @pytest.mark.unit
+    def test_twins_stored_earlier_stay_addressable(self, db: Database) -> None:
+        """Spelling picks among active twins; an inactive one is not revived."""
+        repo = CategorizationRulesRepo(db, audit=AuditService(db))
+        ids: dict[str, str] = {}
+        for pattern in ("STARBUCKS", "starbucks"):
+            event = repo.insert(
+                name=pattern,
+                merchant_pattern=pattern,
+                match_type="contains",
+                min_amount=None,
+                max_amount=None,
+                account_id=None,
+                category_id=ensure_category(db, "Food & Drink"),
+                priority=100,
+                created_by="user",
+                actor="test",
+            )
+            assert event.target_id is not None
+            ids[pattern] = event.target_id
+        applier = CategorizationService(db).applier
+
+        [exact] = applier.plan_rule_targets(
+            [self._target("starbucks")], created_by="mcp"
+        ).items
+        assert exact.rule_id == ids["starbucks"]
+
+        repo.deactivate(ids["starbucks"], actor="test")
+        [active] = applier.plan_rule_targets(
+            [self._target("starbucks")], created_by="mcp"
+        ).items
+        assert (active.rule_id, active.action) == (ids["STARBUCKS"], "noop")
 
 
 class TestRuleTargetConflicts:
@@ -491,16 +612,19 @@ class TestRuleTargetConflicts:
             [_rule("Coffee", category="Food & Drink")], created_by="user"
         )
 
-        plan = service.plan_rule_targets([
-            RuleStateTarget(
-                rule_id=None,
-                state="present",
-                merchant_pattern="starbucks",
-                match_type="contains",
-                category="Travel",
-                priority=100,
-            )
-        ])
+        plan = service.applier.plan_rule_targets(
+            [
+                RuleStateTarget(
+                    rule_id=None,
+                    state="present",
+                    merchant_pattern="starbucks",
+                    match_type="contains",
+                    category="Travel",
+                    priority=100,
+                )
+            ],
+            created_by="mcp",
+        )
 
         assert len(plan.conflicts) == 1
         assert plan.conflicts[0].proposed_category == "Travel"
@@ -511,19 +635,22 @@ class TestRuleTargetConflicts:
         service.create_rules(
             [_rule("Coffee", category="Food & Drink")], created_by="user"
         )
-        plan = service.plan_rule_targets([
-            RuleStateTarget(
-                rule_id=None,
-                state="present",
-                merchant_pattern="STARBUCKS",
-                match_type="contains",
-                category="Travel",
-                priority=100,
-            )
-        ])
+        plan = service.applier.plan_rule_targets(
+            [
+                RuleStateTarget(
+                    rule_id=None,
+                    state="present",
+                    merchant_pattern="STARBUCKS",
+                    match_type="contains",
+                    category="Travel",
+                    priority=100,
+                )
+            ],
+            created_by="mcp",
+        )
 
         with pytest.raises(UserError) as exc:
-            service.apply_rule_targets(plan, actor="mcp")
+            service.applier.apply_rule_targets(plan, actor="mcp")
         assert exc.value.code == error_codes.TAXONOMY_RULE_CONFLICT
         assert _active_rule_count(db) == 1
 
@@ -534,16 +661,19 @@ class TestRuleTargetConflicts:
             [_rule("Coffee", category="Food & Drink")], created_by="user"
         )
 
-        plan = service.plan_rule_targets([
-            RuleStateTarget(
-                rule_id=created.rule_ids[0],
-                state="present",
-                merchant_pattern="STARBUCKS",
-                match_type="contains",
-                category="Travel",
-                priority=100,
-            )
-        ])
+        plan = service.applier.plan_rule_targets(
+            [
+                RuleStateTarget(
+                    rule_id=created.rule_ids[0],
+                    state="present",
+                    merchant_pattern="STARBUCKS",
+                    match_type="contains",
+                    category="Travel",
+                    priority=100,
+                )
+            ],
+            created_by="mcp",
+        )
 
         assert plan.conflicts == ()
 
@@ -565,9 +695,9 @@ class TestSpecificityFloorPrecedesConflicts:
             [_rule("Short travel", pattern="TO", category="Travel")], created_by="user"
         )
 
-        assert result.skipped == 1
-        assert result.conflicts == 0
-        assert service.count_rule_conflicts() == 0
+        assert [problem["name"] for problem in result.problems] == ["Short travel"]
+        assert len(result.conflicts) == 0
+        assert service.conflicts.count_pending() == 0
         assert _active_rule_count(db) == 1
 
     @pytest.mark.unit
@@ -586,56 +716,8 @@ class TestSpecificityFloorPrecedesConflicts:
             created_by="user",
         )
 
-        assert result.skipped == 0
-        assert result.conflicts == 1
-
-
-class TestRefusalMetric:
-    """Both creation paths count their refusals, and neither double-counts."""
-
-    @staticmethod
-    def _blocked(surface: str) -> float:
-        return (
-            REGISTRY.get_sample_value(
-                "moneybin_rule_create_conflict_blocked_total",
-                {"surface": surface},
-            )
-            or 0.0
-        )
-
-    @pytest.mark.unit
-    def test_create_rules_counts_one_refusal(self, db: Database) -> None:
-        service = CategorizationService(db)
-        service.create_rules([_rule("Coffee")], created_by="user")
-        before = self._blocked("create_rules")
-
-        service.create_rules(
-            [_rule("Coffee travel", category="Travel")], created_by="user"
-        )
-
-        assert self._blocked("create_rules") == before + 1
-
-    @pytest.mark.unit
-    def test_rule_targets_count_once_despite_planning_twice(self, db: Database) -> None:
-        """`plan_rule_targets` runs on preview and again inside the write."""
-        service = CategorizationService(db)
-        service.create_rules([_rule("Coffee")], created_by="user")
-        before = self._blocked("rule_targets")
-
-        plan = service.plan_rule_targets([
-            RuleStateTarget(
-                rule_id=None,
-                state="present",
-                merchant_pattern="STARBUCKS",
-                match_type="contains",
-                category="Travel",
-                priority=100,
-            )
-        ])
-        service.plan_rule_targets([item.target for item in plan.items])
-        service.record_rule_conflicts(plan.conflicts, actor="mcp")
-
-        assert self._blocked("rule_targets") == before + 1
+        assert result.problems == []
+        assert len(result.conflicts) == 1
 
 
 class TestTieBreakMatchesTheRuntimeMatcher:
@@ -713,8 +795,8 @@ class TestBatchFinalState:
         """
         service = CategorizationService(db)
 
-        with pytest.raises(UserError) as exc:
-            service.plan_rule_targets([
+        plan = service.applier.plan_rule_targets(
+            [
                 RuleStateTarget(
                     rule_id=None,
                     state="present",
@@ -731,9 +813,11 @@ class TestBatchFinalState:
                     category="Travel",
                     priority=200,
                 ),
-            ])
+            ],
+            created_by="mcp",
+        )
 
-        assert exc.value.code == error_codes.MUTATION_INVALID_INPUT
+        assert plan.refusal_error().code == error_codes.MUTATION_INVALID_INPUT
         assert _active_rule_count(db) == 0
 
     @pytest.mark.unit
@@ -741,8 +825,8 @@ class TestBatchFinalState:
         """The duplicate-natural-key check compares raw text; this one canonicalizes."""
         service = CategorizationService(db)
 
-        with pytest.raises(UserError) as exc:
-            service.plan_rule_targets([
+        plan = service.applier.plan_rule_targets(
+            [
                 RuleStateTarget(
                     rule_id=None,
                     state="present",
@@ -759,9 +843,11 @@ class TestBatchFinalState:
                     category="Travel",
                     priority=200,
                 ),
-            ])
+            ],
+            created_by="mcp",
+        )
 
-        assert exc.value.code == error_codes.MUTATION_INVALID_INPUT
+        assert plan.refusal_error().code == error_codes.MUTATION_INVALID_INPUT
 
     @pytest.mark.unit
     def test_a_target_does_not_conflict_with_a_rule_the_batch_deactivates(
@@ -773,17 +859,20 @@ class TestBatchFinalState:
             [_rule("Coffee", category="Food & Drink")], created_by="user"
         )
 
-        plan = service.plan_rule_targets([
-            RuleStateTarget(rule_id=created.rule_ids[0], state="inactive"),
-            RuleStateTarget(
-                rule_id=None,
-                state="present",
-                merchant_pattern="STARBUCKS",
-                match_type="contains",
-                category="Travel",
-                priority=100,
-            ),
-        ])
+        plan = service.applier.plan_rule_targets(
+            [
+                RuleStateTarget(rule_id=created.rule_ids[0], state="inactive"),
+                RuleStateTarget(
+                    rule_id=None,
+                    state="present",
+                    merchant_pattern="STARBUCKS",
+                    match_type="contains",
+                    category="Travel",
+                    priority=100,
+                ),
+            ],
+            created_by="mcp",
+        )
 
         assert plan.conflicts == ()
 
@@ -801,10 +890,10 @@ class TestReplaceClearsEveryLiveTwin:
         queued = service.create_rules(
             [_rule("Coffee travel", category="Travel", priority=100)], created_by="user"
         )
-        [second] = service.resolve_rule_conflicts(
+        [second] = service.conflicts.decide(
             [
                 ConflictDecision(
-                    conflict_id=queued.conflict_ids[0],
+                    conflict_id=queued.conflicts[0].conflict_id,
                     resolution="reprioritize",
                     priority=50,
                 )
@@ -826,12 +915,12 @@ class TestReplaceClearsEveryLiveTwin:
             [_rule("Coffee shopping", category="Shopping", priority=200)],
             created_by="user",
         )
-        assert queued.conflicts == 1
+        assert len(queued.conflicts) == 1
 
-        [result] = service.resolve_rule_conflicts(
+        [result] = service.conflicts.decide(
             [
                 ConflictDecision(
-                    conflict_id=queued.conflict_ids[0], resolution="replace"
+                    conflict_id=queued.conflicts[0].conflict_id, resolution="replace"
                 )
             ],
             actor="cli",
@@ -860,11 +949,15 @@ class TestStalePruningKeepsHistory:
         first = service.create_rules(
             [_rule("Coffee travel", category="Travel")], created_by="user"
         )
-        service.resolve_rule_conflicts(
-            [ConflictDecision(conflict_id=first.conflict_ids[0], resolution="cancel")],
+        service.conflicts.decide(
+            [
+                ConflictDecision(
+                    conflict_id=first.conflicts[0].conflict_id, resolution="cancel"
+                )
+            ],
             actor="cli",
         )
-        assert service.count_rule_conflict_history() == 1
+        assert service.conflicts.count_history() == 1
 
         # Edit the existing rule, then queue a fresh conflict against it. The
         # stale prune fires for the new row and must not take the settled one.
@@ -878,9 +971,9 @@ class TestStalePruningKeepsHistory:
             [_rule("Coffee travel", category="Travel")], created_by="user"
         )
 
-        assert second.conflicts == 1
-        assert service.count_rule_conflict_history() == 1
-        assert [row["resolution"] for row in service.list_rule_conflict_history()] == [
+        assert len(second.conflicts) == 1
+        assert service.conflicts.count_history() == 1
+        assert [row["resolution"] for row in service.conflicts.list_history()] == [
             "cancel"
         ]
 
@@ -945,7 +1038,7 @@ class TestAmountBoundGrain:
             created_by="user",
         )
 
-        assert result.conflicts == 1
+        assert len(result.conflicts) == 1
         assert result.created == 0
         assert _active_rule_count(db) == 1
 
@@ -964,7 +1057,7 @@ class TestAmountBoundGrain:
             created_by="user",
         )
 
-        assert result.conflicts == 1
+        assert len(result.conflicts) == 1
         assert _active_rule_count(db) == 1
 
     @pytest.mark.unit
@@ -1009,12 +1102,12 @@ class TestQueueShowsTheLiveWinner:
         second = service.create_rules(
             [_rule("Coffee shops", category="Shopping")], created_by="user"
         )
-        assert service.count_rule_conflicts() == 2
+        assert service.conflicts.count_pending() == 2
 
-        service.resolve_rule_conflicts(
+        service.conflicts.decide(
             [
                 ConflictDecision(
-                    conflict_id=first.conflict_ids[0],
+                    conflict_id=first.conflicts[0].conflict_id,
                     resolution="reprioritize",
                     priority=10,
                 )
@@ -1022,8 +1115,8 @@ class TestQueueShowsTheLiveWinner:
             actor="cli",
         )
 
-        [remaining] = service.list_rule_conflicts()
-        assert remaining["conflict_id"] == second.conflict_ids[0]
+        [remaining] = service.conflicts.list_pending()
+        assert remaining["conflict_id"] == second.conflicts[0].conflict_id
         assert remaining["existing_category"] == "Travel", (
             "the reprioritized rule now decides the category, not the anchor"
         )
@@ -1043,9 +1136,14 @@ def test_refused_rule_keeps_its_author_when_later_activated(
         [_rule("Coffee travel", category="Travel")], created_by=author
     )
 
-    [result] = service.resolve_rule_conflicts([
-        ConflictDecision(conflict_id=refused.conflict_ids[0], resolution="replace")
-    ])
+    [result] = service.conflicts.decide(
+        [
+            ConflictDecision(
+                conflict_id=refused.conflicts[0].conflict_id, resolution="replace"
+            )
+        ],
+        actor="system",
+    )
 
     assert db.execute(
         "SELECT created_by FROM app.categorization_rules WHERE rule_id = ?",

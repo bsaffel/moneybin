@@ -26,9 +26,9 @@ from moneybin.cli.commands.import_cmd import app
 from moneybin.config import get_settings
 from moneybin.database import Database, get_database
 from moneybin.mcp.tools.import_tools import (
-    import_confirm_coarse,
-    import_files_coarse,
-    import_preview_coarse,
+    import_confirm,
+    import_files,
+    import_preview,
 )
 from moneybin.repositories.import_log_repo import ImportLogRepo
 from moneybin.services.import_service import ImportService
@@ -187,7 +187,7 @@ def surface(request: pytest.FixtureRequest, profile: Path) -> Surface:
         CliRunner().invoke(app, ["files", *map(str, paths), "--no-refresh"])
 
     async def _mcp(*paths: Path) -> None:
-        await import_files_coarse(paths=[str(p) for p in paths], refresh=False)
+        await import_files(paths=[str(p) for p in paths], refresh=False)
 
     async def _cli_batch(path: Path) -> None:
         await _cli(path, companion)
@@ -286,7 +286,7 @@ async def test_a_missing_or_locked_file_leaves_no_row(
             if command == "cli":
                 CliRunner().invoke(app, ["files", str(path), "--no-refresh"])
             else:
-                await import_files_coarse(paths=[str(path)], refresh=False)
+                await import_files(paths=[str(path)], refresh=False)
     finally:
         locked.chmod(0o600)
 
@@ -326,10 +326,10 @@ async def test_a_confirm_failing_partway_leaves_one_failed_row(
     profile: Path, monkeypatch: MonkeyPatch
 ) -> None:
     source = _text("statement.csv", _GOOD_CSV)(profile)
-    preview = await import_preview_coarse(file_path=str(source))
+    preview = await import_preview(file_path=str(source))
     _fail_loading(monkeypatch, "raw.tabular_accounts")
 
-    response = await import_confirm_coarse(preview_id=preview.data.preview_id)
+    response = await import_confirm(preview_id=preview.data.preview_id)
 
     assert response.to_dict()["status"] == "error"
     assert _import_log() == [_NEEDS_HELP]
@@ -373,7 +373,7 @@ async def test_a_pdf_confirm_failing_partway_leaves_one_failed_row(
 ) -> None:
     if channel == "pdf-sign":
         source = write_card_statement_pdf(profile)
-        preview = await import_preview_coarse(file_path=str(source))
+        preview = await import_preview(file_path=str(source))
         preview_id = preview.data.preview_id
         answer: dict[str, Any] = {}
         monkeypatch.setattr(
@@ -384,9 +384,7 @@ async def test_a_pdf_confirm_failing_partway_leaves_one_failed_row(
         source = write_canary_statement_pdf(profile)
 
         async def _files(**kwargs: Any) -> dict[str, Any]:
-            env = await import_files_coarse(
-                paths=[str(source)], refresh=False, **kwargs
-            )
+            env = await import_files(paths=[str(source)], refresh=False, **kwargs)
             return json.loads(env.to_json())["data"]
 
         asked = await _files()
@@ -402,7 +400,7 @@ async def test_a_pdf_confirm_failing_partway_leaves_one_failed_row(
     before = _import_log()
     _fail_loading(monkeypatch, "raw.tabular_accounts")
 
-    response = await import_confirm_coarse(preview_id=preview_id, **answer)
+    response = await import_confirm(preview_id=preview_id, **answer)
 
     assert response.to_dict()["status"] == "error"
     assert _import_log() == [*before, _NEEDS_HELP]
@@ -458,13 +456,13 @@ async def test_a_confirm_over_a_limit_leaves_no_row(
     profile: Path, monkeypatch: MonkeyPatch, command: str, limit: str, value: int
 ) -> None:
     source = _text("statement.csv", _GOOD_CSV)(profile)
-    preview = await import_preview_coarse(file_path=str(source))
+    preview = await import_preview(file_path=str(source))
     _lower_limit(monkeypatch, limit, value)
 
     if command == "cli":
         CliRunner().invoke(app, ["confirm", str(source), "--accept"])
     else:
-        await import_confirm_coarse(preview_id=preview.data.preview_id)
+        await import_confirm(preview_id=preview.data.preview_id)
 
     assert _import_log() == []
 
@@ -567,3 +565,59 @@ def test_a_failed_log_write_keeps_the_original_error(
     )
 
     assert _error() == expected
+
+
+def _good_ofx(folder: Path) -> Path:
+    return Path(shutil.copy(_SAMPLE_OFX, folder))
+
+
+@pytest.mark.parametrize(
+    ("source", "failing_step", "expected"),
+    [
+        pytest.param(
+            _text("good.csv", _GOOD_CSV),
+            "moneybin.extractors.tabular.transforms.transform_dataframe",
+            "Transform failed: ValueError",
+            id="csv-transform",
+        ),
+        pytest.param(
+            _text("good.csv", _GOOD_CSV),
+            "moneybin.services.import_service.ImportService._write_tabular_rows",
+            "import broke",
+            id="csv-load",
+        ),
+        pytest.param(
+            _good_ofx,
+            "moneybin.extractors.ofx.OFXExtractor.load",
+            "import broke",
+            id="ofx-load",
+        ),
+        pytest.param(
+            _good_ofx,
+            "moneybin.services.import_service.AccountResolver.resolve",
+            "import broke",
+            id="ofx-account-matching",
+        ),
+    ],
+)
+def test_failing_to_mark_an_import_failed_keeps_the_original_error(
+    profile: Path,
+    monkeypatch: MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    source: Callable[[Path], Path],
+    failing_step: str,
+    expected: str,
+) -> None:
+    path = source(profile)
+    mark_failed = MagicMock(side_effect=RuntimeError("log write broke on -1357.90"))
+    monkeypatch.setattr(ImportLogRepo, "finalize_import", mark_failed)
+    monkeypatch.setattr(failing_step, MagicMock(side_effect=ValueError("import broke")))
+
+    with get_database(read_only=False) as db:
+        with pytest.raises(ValueError) as raised:
+            ImportService(db).import_file(path, refresh=False)
+
+    assert str(raised.value) == expected
+    mark_failed.assert_called_once()
+    assert "finalize_import(failed) raised for import_id=" in caplog.text
+    assert "-1357.90" not in caplog.text

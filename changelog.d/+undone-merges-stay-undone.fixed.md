@@ -1,0 +1,1 @@
+Undoing a merge of duplicate transactions now holds. The next matching run asks about the pair in review instead of merging it again, and `moneybin system audit undo` returns notes, tags, splits and the category to the transaction you wrote them on.

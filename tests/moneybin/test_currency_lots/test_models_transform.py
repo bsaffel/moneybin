@@ -9,7 +9,6 @@ from decimal import Decimal
 import pytest
 
 from moneybin.database import Database
-from moneybin.metrics import registry as metrics_registry
 from moneybin.repositories.match_decisions_repo import MatchDecisionsRepo
 from moneybin.services.currency_service import CurrencyService
 from moneybin.services.transform_service import TransformService
@@ -19,17 +18,6 @@ from tests.moneybin.test_investments.comparison_helpers import seed_account_meta
 
 pytestmark = pytest.mark.integration
 
-_REASONS = (
-    "complete",
-    "incomplete_shape",
-    "missing_leg",
-    "unknown_currency",
-    "missing_home_currency",
-    "missing_valuation_rate",
-    "negative_inventory",
-    "incomplete_history",
-    "unsupported_method",
-)
 
 _SCHEMAS = {
     "bridge_currency_conversions": [
@@ -109,12 +97,6 @@ _SCHEMAS = {
 }
 
 
-def _metric(grain: str, reason: str) -> float:
-    return metrics_registry.FX_ACCOUNTING_ROWS.labels(
-        grain=grain, coverage_reason=reason
-    )._value.get()  # type: ignore[reportPrivateUsage,reportUnknownMemberType]  # testing prometheus internals
-
-
 def _catalog_schema(db: Database, table: str) -> list[tuple[str, str]]:
     return db.execute(
         """
@@ -175,7 +157,7 @@ def _seed_real_transform_inputs(db: Database) -> None:
     db.execute(
         """
         INSERT INTO raw.ofx_accounts (
-            account_id, account_type, source_file, extracted_at, loaded_at,
+            source_account_key, account_type, source_file, extracted_at, loaded_at,
             source_type, source_origin
         ) VALUES (
             'acct-gbp-average', 'CHECKING', 'currency-fixture.ofx',
@@ -352,9 +334,6 @@ def test_empty_transform_materializes_exact_currency_accounting_schemas(
     for table, expected in _SCHEMAS.items():
         assert _catalog_schema(db, table) == expected
         assert db.execute(f"SELECT COUNT(*) FROM core.{table}").fetchone() == (0,)  # noqa: S608  # table names are fixed test constants
-
-    for grain in ("conversion", "currency_lot", "realized_fx_gain"):
-        assert [_metric(grain, reason) for reason in _REASONS] == [0.0] * 9
 
 
 @pytest.mark.slow
@@ -687,7 +666,7 @@ def test_cross_currency_reversal_advances_both_position_watermarks(
 
 
 @pytest.mark.slow
-def test_transform_materializes_currency_lots_gains_and_bounded_metrics(
+def test_transform_materializes_currency_lots_and_gains(
     db: Database,
 ) -> None:
     """Real conversion and sale inputs materialize exact M1K.3 accounting rows."""
@@ -1011,12 +990,6 @@ def test_transform_materializes_currency_lots_gains_and_bounded_metrics(
     )
     assert "currency:" not in repr(public_rows)
 
-    assert _metric("conversion", "complete") == 6
-    assert _metric("conversion", "incomplete_shape") == 1
-    assert _metric("currency_lot", "complete") == 5
-    assert _metric("realized_fx_gain", "complete") == 3
-    assert _metric("realized_fx_gain", "incomplete_shape") == 1
-
     first_ids = {
         "conversion": tuple(
             row[0]
@@ -1068,11 +1041,6 @@ def test_transform_materializes_currency_lots_gains_and_bounded_metrics(
         ),
     }
     assert second_ids == first_ids
-    assert _metric("conversion", "incomplete_shape") == 0
-    assert _metric("conversion", "complete") == 6
-    assert _metric("currency_lot", "complete") == 5
-    assert _metric("realized_fx_gain", "complete") == 3
-    assert _metric("realized_fx_gain", "incomplete_shape") == 0
 
     override_event = CurrencyService(db, actor="test").set_override(
         "EUR",

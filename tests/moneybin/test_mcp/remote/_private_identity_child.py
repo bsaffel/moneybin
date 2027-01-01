@@ -56,6 +56,11 @@ class PersistentBackend(SetupBackend):
             return 204, None
         if Path("fail-provider").exists():
             return 500, {}
+        if (
+            path.endswith("/webauthn-credentials")
+            and (DIAGNOSTICS / "no-passkey").exists()
+        ):
+            return 200, []
         result = super().respond(method, path, body)
         Path("identity-data/provider.json").write_text(
             json.dumps({
@@ -109,8 +114,12 @@ async def main() -> None:
             os._exit(0)
 
         asyncio.create_task(die_later())
-    server = await asyncio.start_unix_server(backend.handle, "pocket.sock")
-    Path("pocket.sock").chmod(0o600)
+    # The parent checks permissions as soon as the socket name is visible.
+    previous = os.umask(0o177)
+    try:
+        server = await asyncio.start_unix_server(backend.handle, "pocket.sock")
+    finally:
+        os.umask(previous)
     if Path("exit-after-bind").exists():
         os._exit(0)
     if Path("health-eventually-ready").exists():

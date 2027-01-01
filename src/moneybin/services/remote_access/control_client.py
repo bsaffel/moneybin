@@ -23,6 +23,7 @@ from moneybin.services.remote_access.control import (
     ControlRequest,
     LocalControlError,
     LockRequest,
+    ResumeRequest,
     ReviewReceiptRequest,
     RevokeRequest,
     StatusRequest,
@@ -269,9 +270,43 @@ class RemoteOperatorClient:
         """Deny the lease and drain admitted publication."""
         return await self.request(LockRequest())
 
-    async def unlock(self, duration_seconds: float) -> dict[str, JsonValue]:
+    async def resume(
+        self, *, expected_generation: str | None = None
+    ) -> dict[str, JsonValue]:
+        """Require an explicit acknowledgement from the monitored worker."""
+        result = await self.request(
+            ResumeRequest(expected_generation=expected_generation)
+        )
+        if (
+            result.get("session_bound") is not True
+            or result.get("locked") is not False
+            or result.get("available") is not True
+            or "expires_at" not in result
+            or result["expires_at"] is not None
+            or (
+                expected_generation is not None
+                and result.get("generation") != expected_generation
+            )
+        ):
+            raise LocalControlError("Local resume acknowledgement is unavailable.")
+        return result
+
+    async def unlock(
+        self, duration_seconds: float, *, expected_generation: str | None = None
+    ) -> dict[str, JsonValue]:
         """Ask the worker to verify a key and issue a finite lease."""
-        return await self.request(UnlockRequest(duration_seconds=duration_seconds))
+        result = await self.request(
+            UnlockRequest(
+                duration_seconds=duration_seconds,
+                expected_generation=expected_generation,
+            )
+        )
+        if (
+            expected_generation is not None
+            and result.get("generation") != expected_generation
+        ):
+            raise LocalControlError("Local unlock acknowledgement is unavailable.")
+        return result
 
     async def revoke(self, grant_id: str | None = None) -> dict[str, JsonValue]:
         """Withdraw one grant or all grants."""

@@ -10,12 +10,6 @@ from typing import TYPE_CHECKING, Literal, cast, get_args
 
 from starlette.types import Message, Send
 
-from moneybin.metrics.registry import (
-    REMOTE_DENIALS_TOTAL,
-    REMOTE_IN_FLIGHT,
-    REMOTE_REQUEST_DURATION_SECONDS,
-    REMOTE_REVOCATIONS_TOTAL,
-)
 from moneybin.privacy.log import (
     RemoteAuditOperation,
     RemoteAuditReason,
@@ -29,8 +23,6 @@ if TYPE_CHECKING:
 
 _OPERATIONS = frozenset(get_args(RemoteAuditOperation.__value__))
 _REASONS = frozenset(get_args(RemoteAuditReason.__value__))
-type RemoteOutcome = Literal["success", "denied", "cancelled", "error"]
-_OUTCOMES = frozenset(get_args(RemoteOutcome.__value__))
 _DENIAL_AUDIT_INTERVAL_SECONDS = 60
 _DENIAL_AUDIT_LAST: dict[tuple[RemoteAuditReason, RemoteAuditOperation], float] = {}
 _DENIAL_AUDIT_LOCK = threading.Lock()
@@ -45,9 +37,8 @@ def _reason(value: str) -> RemoteAuditReason:
 
 
 def record_denial(reason: str, operation: str = "unknown") -> None:
-    """Count and audit a closed-vocabulary refusal without caller-controlled labels."""
+    """Audit a closed-vocabulary refusal without caller-controlled labels."""
     safe_reason, safe_operation = _reason(reason), _operation(operation)
-    REMOTE_DENIALS_TOTAL.labels(reason=safe_reason, operation=safe_operation).inc()
     # Each process owns one profile. Closed vocabulary bounds this cache;
     # public request floods must not turn rate refusals into unbounded log IO.
     now = time.monotonic()
@@ -69,7 +60,6 @@ def record_denial(reason: str, operation: str = "unknown") -> None:
 
 def record_revocation() -> None:
     """Record successful durable owner withdrawal after its publication drain."""
-    REMOTE_REVOCATIONS_TOTAL.labels(reason="owner").inc()
     write_privacy_event(
         build_remote_access_event(action="remote.revoked", reason="owner")
     )
@@ -106,24 +96,19 @@ def record_approval(deployment: ProfileDeployment, grant: RemoteGrant) -> None:
         "operation_count": len(operations),
         "classes": classes,
         "class_count": len(classes),
-        "expires_at": approval.expires_at.isoformat(),
+        "expires_at": approval.expires_at.isoformat() if approval.expires_at else None,
+        "remembered": approval.remembered,
     })
     write_privacy_event(event)
 
 
 class RemoteObservation:
-    """Measure one HTTP request through its actual final send."""
+    """The refusal state of one HTTP request."""
 
     def __init__(self) -> None:
         """Begin one bounded request observation without retaining request content."""
-        self._started = time.monotonic()
         self._operation: RemoteAuditOperation = "unknown"
-        self._status: int | None = None
-        self._completed = False
-        self._send_failed = False
         self._denied = False
-        self._finished = False
-        REMOTE_IN_FLIGHT.inc()
 
     def set_operation(self, operation: str) -> None:
         """Use only the closed shared operation vocabulary."""
@@ -136,39 +121,9 @@ class RemoteObservation:
             self._denied = True
 
     async def send(self, send: Send, message: Message) -> None:
-        """Mark completion only after the real final send successfully returns."""
-        try:
-            await send(message)
-        except BaseException:
-            self._send_failed = True
-            raise
+        """Forward one response message, recording a 4xx status as a refusal."""
+        await send(message)
         if message["type"] == "http.response.start":
             status = message["status"]
-            self._status = status
             if 400 <= status < 500:
                 self.deny("authority" if status == 401 else "unknown")
-        elif message["type"] == "http.response.body" and not message.get(
-            "more_body", False
-        ):
-            self._completed = True
-
-    def finish(self, outcome: RemoteOutcome | None = None) -> None:
-        """Balance in-flight accounting once, even after cancellation or send failure."""
-        if self._finished:
-            return
-        self._finished = True
-        if outcome is not None and outcome not in _OUTCOMES:
-            outcome = "error"
-        if outcome is None:
-            if self._send_failed or not self._completed or self._status is None:
-                outcome = "error"
-            elif self._status >= 500:
-                outcome = "error"
-            elif self._denied:
-                outcome = "denied"
-            else:
-                outcome = "success"
-        REMOTE_REQUEST_DURATION_SECONDS.labels(
-            operation=self._operation, outcome=outcome
-        ).observe(max(0.0, time.monotonic() - self._started))
-        REMOTE_IN_FLIGHT.dec()

@@ -38,7 +38,7 @@ from moneybin.cli.render import (
     build_next_step,
     build_rows,
     compose_human_result,
-    count_wide_request,
+    format_money,
 )
 from moneybin.cli.utils import (
     generated_cli_command,
@@ -55,6 +55,7 @@ from moneybin.reports._framework.contract import (
 
 if TYPE_CHECKING:
     from moneybin.cli.terminal import TerminalSymbols
+    from moneybin.privacy.payloads.withheld_total import WithheldTotal
 
     # Type-only: importing `execute` here would pull sql_lineage → sqlglot into
     # the CLI cold-start path, which this module exists to keep clear. `catalog`
@@ -147,6 +148,8 @@ def report_note_lines(
         lines.append(conversion_note)
     if result.degraded and result.degraded_reason:
         lines.append(f"{symbols.attention} {result.degraded_reason}")
+    if result.withheld_total is not None:
+        lines.extend(_withheld_total_lines(result.withheld_total))
     if result.truncated:
         lines.append(
             f"{symbols.attention} Showing the first {len(result.records):,} rows; more exist. "
@@ -159,6 +162,39 @@ def report_note_lines(
             if not quiet or isinstance(action, NextStep) and action.required
         )
     return tuple(lines)
+
+
+#: Past this many names the account breakdown reads better than a sentence.
+_MAX_NAMED_ACCOUNTS = 5
+
+
+def _withheld_total_lines(withheld: WithheldTotal) -> list[str]:
+    """Name what the total lacks, then the balances known without it."""
+    lines: list[str] = []
+    for label, accounts in (
+        ("Without a balance", withheld.accounts_without_balance),
+        ("Without a currency", withheld.accounts_without_currency),
+    ):
+        if accounts:
+            names = [account.account_name for account in accounts[:_MAX_NAMED_ACCOUNTS]]
+            if more := len(accounts) - len(names):
+                names.append(f"and {more:,} more")
+            lines.append(f"{label}: {', '.join(names)}")
+    if withheld.known_subtotals:
+        subtotals = "; ".join(
+            f"{format_money(subtotal.known_balance, 'balance')} {subtotal.currency_code}"
+            + (
+                f" ({subtotal.account_count:,} of "
+                f"{subtotal.account_count + subtotal.missing_account_count:,} accounts)"
+                if subtotal.missing_account_count
+                else ""
+            )
+            for subtotal in withheld.known_subtotals
+        )
+        lines.append(
+            f"Known balances on {withheld.balance_date}, not a total: {subtotals}"
+        )
+    return lines
 
 
 def _empty_result_scope(result: CatalogReportResult) -> str:
@@ -219,7 +255,6 @@ def column_view(
     *,
     parameters: Mapping[str, Any],
     wide: bool,
-    output: OutputFormat,
     display_currency: str | None = None,
 ) -> ColumnView:
     """One report's whole text-branch column decision (requirements 6, 7).
@@ -229,28 +264,12 @@ def column_view(
     the fit flag separately in each is two copies of one decision. They were,
     and the tested copy was not the one `run` used.
 
-    ``output`` is here only for the counter below. Both callers resolve the
-    view before :func:`render_report_result` branches on the format, so this
-    function — unlike ``render.py``'s namesake, which its callers reach only
-    after their own JSON branch has returned — runs on the JSON path too.
-
     ``display_currency`` is the result's own, set only when every row shares one
     known currency. The narrow table then drops the currency column — it would
     repeat one value down every row — and names the currency once beneath it.
     Not while a ``currency_basis="home"`` column is shown: that column is in the
     home currency, which the one footer currency would mislabel.
     """
-    if wide and output != OutputFormat.JSON:
-        # Counted here rather than in the generated command body, for the same
-        # reason the narrowing itself is: `reports run` reaches this function
-        # and not that body, so counting there would report a rate for the
-        # built-ins alone and read as a rate for reports.
-        #
-        # Not counted for JSON, which returns the whole projection either way:
-        # `--wide` asks for nothing there, and no omission can be counted
-        # against it, so counting the request alone would inflate one half of
-        # the ratio requirement 7 reads and leave the other at zero.
-        count_wide_request()
     visible = visible_columns(spec, result_columns, parameters=parameters, wide=wide)
     currency = spec.semantics.currency
     implied = None
@@ -631,7 +650,6 @@ def build_cli_command(spec: ReportSpec) -> Callable[..., None]:
                 result.columns,
                 parameters=kwargs,
                 wide=wide,
-                output=output,
                 display_currency=result.display_currency,
             )
             render_report_result(

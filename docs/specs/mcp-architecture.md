@@ -152,7 +152,7 @@ into user-facing domains: 17 prefixes compose 13 domain groups.
 2. **Read and write in the same namespace.** `transactions_categorize_commit` (write) lives alongside the read paths in the same `transactions_*` taxonomy. The verb in the tool name distinguishes intent.
 3. **No CRUD naming.** Tools are named for what the user wants to accomplish, not the database operation. `transactions_categorize_commit` not `create_transaction_categories`; `accounts_set` not `update_account`.
 4. **New domains require admission.** A new prefix is a public-contract change;
-   it must pass the seven-question admission record. Multi-currency remains a
+   it must pass the admission record. Multi-currency remains a
    crosscutting service concern, not a separate namespace.
 
 ### Naming conventions
@@ -175,7 +175,7 @@ into user-facing domains: 17 prefixes compose 13 domain groups.
 Tools land on the FastMCP server through two discovery paths. Both will produce the same registered shape — the agent cannot distinguish them, and the surface-discipline, taxonomy, and sensitivity rules above apply identically to each.
 
 1. **In-tree imports.** Core MoneyBin tools live under `src/moneybin/mcp/` and are wired in by explicit `register_*_tools(mcp)` calls in `mcp/server.py`. This is the path for the current standard snapshot.
-2. **Entry-point discovery and registration (planned).** The package framework will implement `discover_packages()` over the `moneybin.packages` entry-point group and `register_package()` for manifest, capability, prefix, and quality-scale validation before a package hook is imported. Installed package entries will therefore remain subject to explicit registration and the same public-surface admission record; installation alone will not create a tool slot or bypass the exact standard registry. An admitted operational package tool must be included in the evaluated registry snapshot. Report extensions instead register a stable report-catalog entry, `TableRef` wiring, and an ergonomic CLI command from one `@report` runner; MCP executes them through the single admitted `reports` tool, never an additional tool. See `extension-contracts.md` §"Auto-generation of report surfaces". The first framework implementation was removed as unreachable dead code (MB-56); the extension-package work (MB-29/MB-30/MB-34) designs its replacement fresh, or resurrects the removed one from git history.
+2. **Entry-point discovery and registration (planned).** The package framework will implement `discover_packages()` over the `moneybin.packages` entry-point group and `register_package()` for manifest, capability, prefix, and quality-scale validation before a package hook is imported. Installed package entries will therefore remain subject to explicit registration and the same public-surface admission record; installation alone will not create a tool slot or bypass the exact standard registry. An admitted operational package tool must be included in the standard registry snapshot. Report extensions instead register a stable report-catalog entry, `TableRef` wiring, and an ergonomic CLI command from one `@report` runner; MCP executes them through the single admitted `reports` tool, never an additional tool. See `extension-contracts.md` §"Auto-generation of report surfaces". The first framework implementation was removed as unreachable dead code (MB-56); the extension-package work (MB-29/MB-30/MB-34) designs its replacement fresh, or resurrects the removed one from git history.
 
 The naming conventions above are load-bearing for path 2: a package named `assets` may only register tools prefixed `assets_*`, and registration will refuse to start when a package's tool names violate its declared prefix. This is how the taxonomy will stay coherent as the registered set grows beyond what `mcp/server.py` imports directly.
 
@@ -205,9 +205,9 @@ For the consuming agent there is one surface, governed by one set of rules. Path
 Generic clients receive every tool. Capable hosts may optionally defer schemas
 from that same registry without reconnect, packs, or profiles; names,
 annotations, approvals, allowlists, and audit identity do not change. Reports
-are catalog entries behind `reports`, never tool slots. The deterministic
-contract passes, but promotion remains unready while context-budget and
-host-deferral evidence are `not_observed`.
+are catalog entries behind `reports`, never tool slots. Promotion
+remains unready while context-budget and host-deferral evidence are not
+observed.
 
 Server-driven progressive disclosure is not part of the operating contract.
 The full registered surface is visible at connect. Orientation uses the
@@ -370,9 +370,22 @@ Tools return a configurable number of results (default varies by tool, respects 
 - **`summary.has_more: true`** signals more data is available.
 - **Prefer filtering over paging.** Tools expose rich filter parameters (date ranges, amount thresholds, categories, accounts) so the AI narrows the query rather than paging through everything. A well-filtered query should rarely need page 2.
 
-The shared keyset envelope intentionally invalidates the pre-launch offset cursors.
-Callers treat cursors as opaque and restart from page one when a cursor returns
-the tool's canonical invalid-cursor error.
+Every page that has a successor ends `actions` with the same sentence, added by
+the `mcp_tool` decorator: repeat the request with the same filters and pass
+`next_cursor` as `cursor`. A tool returns `next_cursor` and writes no
+continuation text of its own.
+
+The cursor holds a fingerprint of the view and filters, never their text, so a
+search term or merchant name is not carried in it. The fingerprint detects a
+changed request; it is not a secret or a privacy mask. A cursor sent with
+different filters is refused with a message that says so. Callers treat cursors
+as opaque, and restart from page one when a cursor is refused. Changing the
+cursor version invalidates every saved cursor once.
+
+Remote egress approves a cursor in one place, `authorize_envelope`: each
+continuation key must already appear, unmasked, in the rows of that answer. A
+new paged tool needs no privacy code for its paging. Its own hints still need
+proof.
 
 ### Parameter conventions
 
@@ -398,15 +411,19 @@ Every tool is classified through one of two live paths. Static tools derive a
 sensitivity floor from the data classes on their typed response payload.
 Tools whose projection varies by request declare `dynamic_classification=True`,
 classify the returned payload, and advertise a `maximum_sensitivity` ceiling.
-Such a tool classifies from one of two sources. Most read the classes off a
-declared contract type, and every one of those builds its response through
-`build_classified_envelope` (`src/moneybin/privacy/classified_envelope.py`),
-which derives the classes, takes the max tier across them, redacts, and reports
-the classes for the audit row — one home for those four steps, so a change to
-the classification contract is one edit rather than one per tool. The rest
-carry their own `tier` and `classes_returned` into `build_envelope`, because no
-declared type can describe a per-call row set — but they derive those values
-three different ways. `sql_query` classifies from SQL lineage, where the classes
+The `@mcp_tool` decorator masks the payload of every tool, static or dynamic, by
+the classes its fields declare, so a tool that does no privacy work cannot return
+an account number from a typed payload. For a dynamic tool the decorator also
+reads the classes and their max tier off the returned payload's own type, and
+refuses a payload that declares none. Masking a masked value changes nothing, so
+a payload stored masked can pass through again.
+
+Five dynamic tools name their own `sensitivity` and `classes_returned`, and
+`test_one_shared_privacy_step.py` holds that list. `system_status` and
+`import_status` name the classes of the sections a call asked for, because the
+payload's type spans every section. The other three return rows no declared type
+can describe. The decorator has nothing to mask those rows by, so they are masked
+before they reach it. `sql_query` classifies from SQL lineage, where the classes
 come from the columns a particular query actually projected. `sql_schema`
 returns catalog metadata rather than user rows, so each branch declares a fixed
 `low` / `["aggregate"]`. `reports` reads the `@report` contract's own

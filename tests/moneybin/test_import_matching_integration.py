@@ -161,17 +161,17 @@ class TestRefreshCategorizationProposalSummary:
 
         mock_apply.return_value = ApplyResult(applied=True, duration_seconds=0.0)
         cat = mock_cat_cls.return_value
-        cat.categorize_pending.return_value = {
+        cat.orchestrator.categorize_pending.return_value = {
             "total": 5,
             "merchant": 3,
             "rule": 2,
             "plaid": 0,
             "source_category_map": 0,
         }
-        from moneybin.services.auto_rule_service import AutoStatsResult
+        from moneybin.privacy.payloads.categorize import AutoStatsPayload
 
-        mock_auto_cls.return_value.stats.return_value = AutoStatsResult(
-            pending_proposals=4
+        mock_auto_cls.return_value.stats.return_value = AutoStatsPayload(
+            active_auto_rules=0, pending_proposals=4, transactions_categorized=0
         )
 
         with (
@@ -185,7 +185,7 @@ class TestRefreshCategorizationProposalSummary:
 
         text = "\n".join(r.message for r in caplog.records)
         assert "4 new auto-rule proposals" in text
-        assert "auto review" in text
+        assert "review list --type auto-rules" in text
         mock_auto_cls.return_value.stats.assert_called_once()
 
     @patch("moneybin.services.auto_rule_service.AutoRuleService")
@@ -210,17 +210,17 @@ class TestRefreshCategorizationProposalSummary:
 
         mock_apply.return_value = ApplyResult(applied=True, duration_seconds=0.0)
         cat = mock_cat_cls.return_value
-        cat.categorize_pending.return_value = {
+        cat.orchestrator.categorize_pending.return_value = {
             "total": 1,
             "merchant": 1,
             "rule": 0,
             "plaid": 0,
             "source_category_map": 0,
         }
-        from moneybin.services.auto_rule_service import AutoStatsResult
+        from moneybin.privacy.payloads.categorize import AutoStatsPayload
 
-        mock_auto_cls.return_value.stats.return_value = AutoStatsResult(
-            pending_proposals=0
+        mock_auto_cls.return_value.stats.return_value = AutoStatsPayload(
+            active_auto_rules=0, pending_proposals=0, transactions_categorized=0
         )
 
         with (
@@ -234,5 +234,5 @@ class TestRefreshCategorizationProposalSummary:
 
         text = "\n".join(r.message for r in caplog.records)
         assert "auto-rule proposals" not in text
-        assert "auto review" not in text
+        assert "review list" not in text
         mock_auto_cls.return_value.stats.assert_called_once()

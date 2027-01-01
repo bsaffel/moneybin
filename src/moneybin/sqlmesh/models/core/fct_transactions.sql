@@ -37,7 +37,7 @@ WITH notes_agg AS (
   SELECT
     s.transaction_id,
     ARRAY_AGG(
-      {'split_id': s.split_id, 'amount': s.amount, 'category': COALESCE(sdc.category, s.category), 'subcategory': COALESCE(sdc.subcategory, s.subcategory), 'note': s.note} ORDER BY s.ord, s.split_id
+      {'split_id': s.split_id, 'amount': s.amount, 'category': sdc.category, 'subcategory': sdc.subcategory, 'note': s.note} ORDER BY s.ord, s.split_id
     ) AS splits,
     COUNT(*) AS split_count,
     MAX(s.created_at) AS splits_latest
@@ -60,8 +60,8 @@ WITH notes_agg AS (
     COALESCE(m.canonical_name, t.merchant_name) AS merchant_name,
     m.merchant_id,
     t.memo,
-    COALESCE(dc.category, c.category) AS category,
-    COALESCE(dc.subcategory, c.subcategory) AS subcategory,
+    dc.category,
+    dc.subcategory,
     c.categorized_by,
     t.payment_channel,
     t.transaction_type,
@@ -146,8 +146,8 @@ SELECT
   original_description, /* Raw, unmodified bank-statement description from the source (Plaid original_description); NULL when the source has no separate raw form. Distinct from description (cleaned) and memo (supplementary). */
   merchant_name, /* Normalized merchant name from core.dim_merchants; falls back to source value */
   memo, /* Additional notes from highest-priority source */
-  category, /* Spending category resolved via category_id FK to core.dim_categories; falls back to app.transaction_categories.category snapshot for orphaned rows. Only a MoneyBin categorization reaches it: category text a source supplied (a CSV column, a Plaid PFC code) never does, and becomes a category only through a mapping in app.category_source_map. An uncategorized row is NULL, which is what the queue filter (is_categorizable AND category IS NULL) selects on. The source's own text stays in prep.int_transactions__merged (category, plaid_category) */
-  subcategory, /* Spending subcategory resolved via FK; same fallback as category */
+  category, /* Spending category, looked up in core.dim_categories by category_id. Only a MoneyBin categorization reaches it: category text a source supplied (a CSV column, a Plaid PFC code) never does, and becomes a category only through a mapping in app.category_source_map. An uncategorized row is NULL, which is what the queue filter (is_categorizable AND category IS NULL) selects on. The source's own text stays in prep.int_transactions__merged (category, plaid_category) */
+  subcategory, /* Spending subcategory, looked up the same way */
   categorized_by, /* How the category was assigned: rule, ai, user, or NULL if uncategorized */
   payment_channel, /* Payment channel (online, in store, other) */
   transaction_type, /* Source-specific transaction type code */

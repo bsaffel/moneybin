@@ -18,7 +18,7 @@ would let the rendered evidence disagree with the probe that measured it.
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from typing import Literal
 
@@ -360,7 +360,7 @@ def _phrase_list(fields: Sequence[str]) -> str:
 
 
 _OTHER_NAME_COMMANDS = {
-    "cli": "answer no and use `moneybin accounts links set` with --keep-name",
+    "cli": "answer no and use `moneybin review decide` with --keep-name",
     "mcp": "decline and ask for the merge again with that name",
 }
 
@@ -410,8 +410,34 @@ def _indistinguishable(
     )
 
 
+def _one_line(text: str) -> str:
+    """Drop what could start a line or steer a terminal."""
+    return "".join(character for character in text if character.isprintable())
+
+
+def _one_line_side(side: AccountLedgerFacts) -> AccountLedgerFacts:
+    return replace(
+        side,
+        account_name=_one_line(side.account_name),
+        subtype=None if side.subtype is None else _one_line(side.subtype),
+        currency_code=(
+            None if side.currency_code is None else _one_line(side.currency_code)
+        ),
+        last_four=None if side.last_four is None else _one_line(side.last_four),
+    )
+
+
 def _account_merge_block(merge: AccountMergeFacts, surface: str) -> str:
     """The question, the evidence, and what the answer does — in that order."""
+    # Source text sits above a yes/no, on the terminal and in an MCP client.
+    merge = replace(
+        merge,
+        absorbed=_one_line_side(merge.absorbed),
+        survivor=_one_line_side(merge.survivor),
+        survivor_name=(
+            None if merge.survivor_name is None else _one_line(merge.survivor_name)
+        ),
+    )
     absorbed, survivor = merge.absorbed, merge.survivor
     lines = [
         f"Merge {_side_phrase(absorbed, survivor)} "

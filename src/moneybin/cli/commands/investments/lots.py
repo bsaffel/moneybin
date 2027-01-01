@@ -8,6 +8,7 @@ from decimal import Decimal
 import typer
 
 from moneybin import error_codes
+from moneybin.cli.filters import account_option, security_option
 from moneybin.cli.output import (
     OutputFormat,
     currency_label,
@@ -39,16 +40,13 @@ from moneybin.cli.utils import (
 from moneybin.database import get_database
 from moneybin.errors import UserError
 from moneybin.privacy.payloads.investments import (
+    InvestmentLotRow,
     InvestmentLotSelectionEntry,
     InvestmentLotsPayload,
     InvestmentLotsSelectPayload,
 )
 from moneybin.protocol.envelope import build_envelope
-from moneybin.services.investment_service import (
-    InvestmentService,
-    LotRow,
-    security_label,
-)
+from moneybin.services.investment_service import InvestmentService, security_label
 
 from ._reconciliation import with_reconciliation_column
 
@@ -58,7 +56,7 @@ app = typer.Typer(
 )
 
 
-_LOTS_COLUMNS: tuple[tuple[str, Callable[[LotRow], object]], ...] = (
+_LOTS_COLUMNS: tuple[tuple[str, Callable[[InvestmentLotRow], object]], ...] = (
     ("lot", lambda r: r.lot_id),
     (
         "security",
@@ -142,12 +140,8 @@ _LOTS_ALL_OPTIONAL = ("currency", "method", "security id")
 
 @app.command("list")
 def investments_lots_list(
-    account: str | None = typer.Option(
-        None, "--account", help="Account name, handle or id"
-    ),
-    security: str | None = typer.Option(
-        None, "--security", help="Ticker, CUSIP, ISIN, or catalog name"
-    ),
+    account: str | None = account_option,
+    security: str | None = security_option,
     open_only: bool = typer.Option(
         True,
         "--open/--all",

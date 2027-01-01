@@ -11,7 +11,7 @@ import polars as pl
 
 from moneybin.database import Database
 from moneybin.extractors.pdf.ir import PdfDocument
-from moneybin.sql.seed_view import generate_seed_view_sql
+from moneybin.sql.seed_view import generate_seed_view_sql, seed_view_name
 from moneybin.tables import PDF_SEEDS
 
 logger = logging.getLogger(__name__)
@@ -59,7 +59,7 @@ def _document_key(doc: PdfDocument) -> str:
 def write_pdf_seed(
     db: Database, doc: PdfDocument, *, alias: str, import_id: str
 ) -> tuple[int, int]:
-    """Insert the document's rows as a seed and regenerate raw.pdf_<alias>.
+    """Insert the document's rows as a seed and regenerate its raw view.
 
     Identity is SHA-256(alias|<doc_key>|p<page>r<row_idx>|json(row))[:16] with
     a pdf_ prefix. Two components keep distinct rows distinct:
@@ -81,7 +81,7 @@ def write_pdf_seed(
     rows produced by extraction (drives the zero-row gate so re-imports of
     valid content don't raise "no tables extracted") and ``inserted`` is the
     number of new rows actually persisted (≤ extracted; the difference is
-    rows already present from a prior import). Audit log + metrics should
+    rows already present from a prior import). The audit log should
     report ``inserted`` so re-imports don't inflate counts.
     """
     rows: list[dict[str, object]] = []
@@ -149,7 +149,7 @@ def write_pdf_seed(
         )
         view_sql = generate_seed_view_sql(
             source_table=PDF_SEEDS.full_name,
-            view_name=f"pdf_{alias}",
+            view_name=seed_view_name(alias),
             filter_column="alias",
             filter_value=alias,
             typed_columns=typed_columns,

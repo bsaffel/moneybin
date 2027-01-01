@@ -15,43 +15,62 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
+from moneybin import error_codes
+from moneybin.errors import UserError
 from moneybin.repositories.base import BaseRepo
 from moneybin.services.audit_service import AuditEvent
-from moneybin.tables import CATEGORY_OVERRIDES, USER_CATEGORIES
-
-_USER_CATEGORIES_COLUMNS = (
-    "category_id",
-    "category",
-    "subcategory",
-    "description",
-    "class",
-    "is_active",
-    "created_at",
-    "updated_at",
+from moneybin.tables import (
+    BUDGETS,
+    CATEGORIZATION_RULES,
+    CATEGORY_OVERRIDES,
+    CATEGORY_SOURCE_MAP,
+    PROPOSED_RULES,
+    TRANSACTION_CATEGORIES,
+    TRANSACTION_SPLITS,
+    USER_CATEGORIES,
+    USER_MERCHANTS,
 )
 
-_CATEGORY_OVERRIDES_COLUMNS = (
-    "category_id",
-    "is_active",
-    "updated_at",
+#: Every table holding a ``category_id``: its primary key, and the noun a refusal
+#: names it by.
+CATEGORY_REFERENCES = (
+    (TRANSACTION_CATEGORIES, ("transaction_id",), "transactions"),
+    (BUDGETS, ("budget_id",), "budgets"),
+    (USER_MERCHANTS, ("merchant_id",), "merchants"),
+    (TRANSACTION_SPLITS, ("split_id",), "splits"),
+    (CATEGORIZATION_RULES, ("rule_id",), "rules"),
+    (PROPOSED_RULES, ("proposed_rule_id",), "proposed_rules"),
+    (
+        CATEGORY_SOURCE_MAP,
+        (
+            "source_type",
+            "source_origin",
+            "source_category_code",
+            "source_subcategory_code",
+        ),
+        "source_mappings",
+    ),
 )
 
 
 class UserCategoriesRepo(BaseRepo):
     """Audited CRUD over ``app.user_categories`` (user-created categories)."""
 
-    repository = "user_categories"
-
     table_ref = USER_CATEGORIES
     pk_columns = ("category_id",)
+    columns = (
+        "category_id",
+        "category",
+        "subcategory",
+        "description",
+        "class",
+        "is_active",
+        "created_at",
+        "updated_at",
+    )
     # #517's blank-text rule; restore-path enforcement lives in
     # BaseRepo._require_admissible (#547).
     _CATEGORY_TEXT_COLUMNS = ("category", "subcategory")
-
-    def _fetch_row(self, category_id: str) -> dict[str, Any] | None:
-        return self._fetch_one(
-            USER_CATEGORIES, _USER_CATEGORIES_COLUMNS, "category_id", category_id
-        )
 
     def insert(
         self,
@@ -66,7 +85,7 @@ class UserCategoriesRepo(BaseRepo):
         """Insert a new user category (active) + audit. ``target_id`` is the new id."""
         category_id = uuid.uuid4().hex[:12]
         with self._transaction(in_outer_txn=in_outer_txn):
-            self._db.execute(
+            return self._audited_write(
                 f"""
                 INSERT INTO {USER_CATEGORIES.full_name}
                     (category_id, category, subcategory, description,
@@ -74,13 +93,9 @@ class UserCategoriesRepo(BaseRepo):
                 VALUES (?, ?, ?, ?, true, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
                 """,  # noqa: S608  # TableRef + parameterized values
                 [category_id, category, subcategory, description],
-            )
-            after = self._fetch_row(category_id)
-            return self._emit_audit(
-                action="user_category.insert",
-                target=(*self._audit_target, category_id),
+                key=category_id,
                 before=None,
-                after=self._serialize_for_audit(after),
+                action="user_category.insert",
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )
@@ -96,21 +111,14 @@ class UserCategoriesRepo(BaseRepo):
     ) -> AuditEvent:
         """Set ``is_active`` on a user category; capture full before/after."""
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._require(
-                self._fetch_row(category_id), "category_id", category_id
-            )
-            self._db.execute(
+            return self._audited_write(
                 f"UPDATE {USER_CATEGORIES.full_name} "  # noqa: S608  # TableRef constant
                 f"SET is_active = ?, updated_at = CURRENT_TIMESTAMP "
                 f"WHERE category_id = ?",
                 [is_active, category_id],
-            )
-            after = self._fetch_row(category_id)
-            return self._emit_audit(
+                key=category_id,
+                before=self._require_row(category_id),
                 action="user_category.update_active",
-                target=(*self._audit_target, category_id),
-                before=self._serialize_for_audit(before),
-                after=self._serialize_for_audit(after),
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )
@@ -125,21 +133,30 @@ class UserCategoriesRepo(BaseRepo):
     ) -> AuditEvent:
         """Hard-delete a user category; capture the full prior row in ``before``."""
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._require(
-                self._fetch_row(category_id), "category_id", category_id
-            )
-            self._db.execute(
-                f"DELETE FROM {USER_CATEGORIES.full_name} WHERE category_id = ?",  # noqa: S608  # TableRef + parameterized value
-                [category_id],
-            )
-            return self._emit_audit(
+            return self._audited_delete(
+                self._require_row(category_id),
                 action="user_category.delete",
-                target=(*self._audit_target, category_id),
-                before=self._serialize_for_audit(before),
-                after=None,
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )
+
+    def _delete_by_pk(self, row: dict[str, Any]) -> dict[str, Any] | None:
+        """Refuse undoing the creation of a category that is in use."""
+        used_by = [
+            label.replace("_", " ")
+            for table, _pk_columns, label in CATEGORY_REFERENCES
+            if self._db.execute(
+                f"SELECT 1 FROM {table.full_name} WHERE category_id = ? LIMIT 1",  # noqa: S608  # TableRef constant
+                [row["category_id"]],
+            ).fetchone()
+        ]
+        if used_by:
+            raise UserError(
+                f"Cannot undo creating this category: it is used by "
+                f"{', '.join(used_by)}. Undo or change those first.",
+                code=error_codes.TAXONOMY_CATEGORY_HAS_REFERENCES,
+            )
+        return super()._delete_by_pk(row)
 
 
 class CategoryOverridesRepo(BaseRepo):
@@ -150,15 +167,13 @@ class CategoryOverridesRepo(BaseRepo):
     ``category_id``.
     """
 
-    repository = "category_overrides"
-
     table_ref = CATEGORY_OVERRIDES
     pk_columns = ("category_id",)
-
-    def _fetch_row(self, category_id: str) -> dict[str, Any] | None:
-        return self._fetch_one(
-            CATEGORY_OVERRIDES, _CATEGORY_OVERRIDES_COLUMNS, "category_id", category_id
-        )
+    columns = (
+        "category_id",
+        "is_active",
+        "updated_at",
+    )
 
     def set_active(
         self,
@@ -171,8 +186,7 @@ class CategoryOverridesRepo(BaseRepo):
     ) -> AuditEvent:
         """Upsert the active flag for a default category; capture full before/after."""
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._fetch_row(category_id)
-            self._db.execute(
+            return self._audited_write(
                 f"""
                 INSERT INTO {CATEGORY_OVERRIDES.full_name}
                     (category_id, is_active, updated_at)
@@ -182,13 +196,9 @@ class CategoryOverridesRepo(BaseRepo):
                         updated_at = excluded.updated_at
                 """,  # noqa: S608  # TableRef + parameterized values
                 [category_id, is_active],
-            )
-            after = self._fetch_row(category_id)
-            return self._emit_audit(
+                key=category_id,
+                before=self._read_row(category_id),
                 action="category_override.set_active",
-                target=(*self._audit_target, category_id),
-                before=self._serialize_for_audit(before),
-                after=self._serialize_for_audit(after),
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )

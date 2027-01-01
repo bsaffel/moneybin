@@ -58,6 +58,7 @@ _RAW_LANDING_COLUMNS: dict[str, str] = {
     "ofx_accounts": "loaded_at",
     "ofx_balances": "loaded_at",
     "ofx_transactions": "loaded_at",
+    "pdf_balances": "loaded_at",
     "plaid_accounts": "loaded_at",
     "plaid_balances": "loaded_at",
     "plaid_investment_holding_lots": "loaded_at",
@@ -112,6 +113,7 @@ _RAW_IMPORT_SCOPED: frozenset[str] = frozenset({
     "ofx_accounts",
     "ofx_balances",
     "ofx_transactions",
+    "pdf_balances",
     "tabular_accounts",
     "tabular_transactions",
 })
@@ -457,7 +459,7 @@ class TransformService:
         session: _SQLMeshSession | None = None,
     ) -> StageOutcome:
         """Bootstrap comparison inputs and plan before any membership reconciliation."""
-        from moneybin.errors import classify_user_error
+        from moneybin.errors import classify_file_error
         from moneybin.services.investment_matching_service import (
             InvestmentMatchingService,
         )
@@ -475,13 +477,12 @@ class TransformService:
                 "Investment matching failed during refresh at "
                 f"{exception_origin(exc.__cause__ or exc)}"
             )
-            classified = classify_user_error(exc)
+            unrepeated = "Investment matching failed — the cause is in the local log"
+            classified = classify_file_error(exc, instead=unrepeated)
             return StageOutcome(
                 step="investment_match",
                 ran=True,
-                error=classified.message
-                if classified is not None
-                else "Investment matching failed — the cause is in the local log",
+                error=unrepeated if classified is None else classified.message,
                 error_code=None if classified is None else classified.code,
             )
         return StageOutcome(
@@ -757,8 +758,12 @@ class TransformService:
 
         from moneybin.investments.freshness import projection_pending
 
+        # ``db init`` seeds through a SQLMesh plan, so the projection check sees
+        # an environment and owes a rebuild even when no model was ever built.
+        projection_owed = not presence.never_built and projection_pending(self._db)
+
         return TransformFreshness(
-            pending=bool(missing_models) or raw_ahead or projection_pending(self._db),
+            pending=bool(missing_models) or raw_ahead or projection_owed,
             last_apply_at=self._max_dim_accounts_updated_at(),
             latest_import_at=self._max_completed_import_at(),
             missing_models=missing_models,

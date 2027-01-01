@@ -20,15 +20,10 @@ is a service-layer / UX contract, not a privacy-tier one.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Annotated
+from typing import Annotated
 
 from moneybin.privacy.taxonomy import DataClass
 from moneybin.protocol.row_set import NO_ROW_SET, row_set
-
-if TYPE_CHECKING:
-    from collections.abc import Iterable
-
-    from moneybin.services.categorization.queries import UnmappedSourceTerm
 
 # ---------------------------------------------------------------------------
 # categories_mappings_pending
@@ -38,7 +33,13 @@ if TYPE_CHECKING:
 @row_set(NO_ROW_SET)
 @dataclass(frozen=True, slots=True)
 class UnmappedSourceTermRow:
-    """One imported vocabulary term with no ``app.category_source_map`` row."""
+    """One imported category term with no ``app.category_source_map`` row.
+
+    The decision unit is the *term*, not the transaction: many rows can carry
+    the same imported text. ``transaction_count`` is how many transactions
+    mapping it would categorize on the next sweep; ``suggestions`` are up to 3
+    ``did_you_mean`` guesses against active MoneyBin category names.
+    """
 
     source_type: Annotated[str, DataClass.TXN_TYPE]
     source_origin: Annotated[str, DataClass.TXN_TYPE]
@@ -47,42 +48,15 @@ class UnmappedSourceTermRow:
     transaction_count: Annotated[int, DataClass.AGGREGATE]
     suggestions: Annotated[list[str], DataClass.CATEGORY]
 
-    @classmethod
-    def from_domain(cls, term: UnmappedSourceTerm) -> UnmappedSourceTermRow:
-        """Map a service ``UnmappedSourceTerm`` into the payload row."""
-        return cls(
-            source_type=term.source_type,
-            source_origin=term.source_origin,
-            category=term.category,
-            subcategory=term.subcategory,
-            transaction_count=term.transaction_count,
-            suggestions=list(term.suggestions),
-        )
-
-
-@row_set("terms")
-@dataclass(frozen=True, slots=True)
-class CategoryMappingsPendingPayload:
-    """Payload for ``categories_mappings_pending`` — unmapped terms, biggest first."""
-
-    terms: list[UnmappedSourceTermRow]
-
-    @classmethod
-    def from_domain(
-        cls, terms: Iterable[UnmappedSourceTerm]
-    ) -> CategoryMappingsPendingPayload:
-        """Build the pending payload from ``CategorizationService.list_unmapped_source_terms``."""
-        return cls(terms=[UnmappedSourceTermRow.from_domain(t) for t in terms])
-
 
 # ---------------------------------------------------------------------------
-# categories_mappings_set
+# categories_mappings_remove
 # ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True, slots=True)
 class CategoryMappingSetPayload:
-    """Payload for ``categories_mappings_set`` — mapping or ignore confirmation.
+    """What changing one imported term's mapping did.
 
     ``category_id`` is ``None`` exactly when ``action == "ignored"``.
     ``categorized`` counts transactions the term newly categorized in the

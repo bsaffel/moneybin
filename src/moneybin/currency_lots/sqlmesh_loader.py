@@ -16,12 +16,17 @@ from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from decimal import ROUND_HALF_UP, Decimal
 
-import pandas as pd
-
 from moneybin.investments.cost_basis import (
     LedgerEvent,
     PairedTransfer,
     compute_lots_and_gains,
+)
+from moneybin.investments.model_cells import (
+    opt_date,
+    opt_decimal,
+    opt_str,
+    opt_timestamp,
+    row_dicts,
 )
 from moneybin.services.audit_service import AuditEvent
 from moneybin.services.currency_service import last_publication_day
@@ -40,7 +45,7 @@ from moneybin.tables import (
     PROFILE_SETTINGS,
     UTC_UPGRADE_PROVENANCE,
 )
-from moneybin.temporal import format_utc, parse_utc
+from moneybin.temporal import format_utc
 from moneybin.temporal_contract import (
     AuditTemporalPolicy,
     decode_audit_row,
@@ -241,57 +246,27 @@ class _RateResolution:
     updated_at: datetime | None
 
 
-def _records(frame: pd.DataFrame) -> list[dict[str, object]]:
-    return t.cast(
-        "list[dict[str, object]]",
-        frame.to_dict(orient="records"),  # pyright: ignore[reportUnknownMemberType]
-    )
-
-
-def _opt_str(value: object) -> str | None:
-    if value is None:
-        return None
-    if isinstance(value, float) and value != value:
-        return None
-    return str(value)
-
-
-def _opt_decimal(value: object) -> Decimal | None:
-    text = _opt_str(value)
-    return Decimal(text) if text is not None else None
-
-
-def _opt_date(value: object) -> date | None:
-    text = _opt_str(value)
-    return date.fromisoformat(text) if text is not None else None
-
-
-def _opt_timestamp(value: object) -> datetime | None:
-    text = _opt_str(value)
-    return parse_utc(text) if text is not None else None
-
-
 def _candidate(record: dict[str, object]) -> _Candidate:
     return _Candidate(
         source_shape=str(record["source_shape"]),
-        transfer_pair_id=_opt_str(record["transfer_pair_id"]),
-        from_transaction_id=_opt_str(record["from_transaction_id"]),
-        to_transaction_id=_opt_str(record["to_transaction_id"]),
-        from_account_id=_opt_str(record["from_account_id"]),
-        to_account_id=_opt_str(record["to_account_id"]),
-        from_date=_opt_date(record["from_date"]),
-        to_date=_opt_date(record["to_date"]),
-        from_amount=_opt_decimal(record["from_amount"]),
-        from_currency=_opt_str(record["from_currency"]),
-        to_amount=_opt_decimal(record["to_amount"]),
-        to_currency=_opt_str(record["to_currency"]),
-        from_source_type=_opt_str(record["from_source_type"]),
-        from_source_origin=_opt_str(record["from_source_origin"]),
-        from_source_transaction_id=_opt_str(record["from_source_transaction_id"]),
-        to_source_type=_opt_str(record["to_source_type"]),
-        to_source_origin=_opt_str(record["to_source_origin"]),
-        to_source_transaction_id=_opt_str(record["to_source_transaction_id"]),
-        updated_at=_opt_timestamp(record["candidate_updated_at"]),
+        transfer_pair_id=opt_str(record["transfer_pair_id"]),
+        from_transaction_id=opt_str(record["from_transaction_id"]),
+        to_transaction_id=opt_str(record["to_transaction_id"]),
+        from_account_id=opt_str(record["from_account_id"]),
+        to_account_id=opt_str(record["to_account_id"]),
+        from_date=opt_date(record["from_date"]),
+        to_date=opt_date(record["to_date"]),
+        from_amount=opt_decimal(record["from_amount"]),
+        from_currency=opt_str(record["from_currency"]),
+        to_amount=opt_decimal(record["to_amount"]),
+        to_currency=opt_str(record["to_currency"]),
+        from_source_type=opt_str(record["from_source_type"]),
+        from_source_origin=opt_str(record["from_source_origin"]),
+        from_source_transaction_id=opt_str(record["from_source_transaction_id"]),
+        to_source_type=opt_str(record["to_source_type"]),
+        to_source_origin=opt_str(record["to_source_origin"]),
+        to_source_transaction_id=opt_str(record["to_source_transaction_id"]),
+        updated_at=opt_timestamp(record["candidate_updated_at"]),
     )
 
 
@@ -690,7 +665,7 @@ def _load_candidates(context: ExecutionContext) -> list[_Candidate]:
     return [
         _candidate(record)
         for frame in (linked, missing, single)
-        for record in _records(frame)
+        for record in row_dicts(frame)
     ]
 
 
@@ -708,9 +683,9 @@ def _load_app_mutation_watermarks(
     )
     return {
         target_id: changed_at
-        for record in _records(frame)
-        if (target_id := _opt_str(record["target_id"])) is not None
-        and (changed_at := _opt_timestamp(record["mutation_updated_at"])) is not None
+        for record in row_dicts(frame)
+        if (target_id := opt_str(record["target_id"])) is not None
+        and (changed_at := opt_timestamp(record["mutation_updated_at"])) is not None
     }
 
 
@@ -740,14 +715,14 @@ def _load_profile_home_freshness(
         ORDER BY occurred_at ASC, audit_id ASC
         """  # noqa: S608  # registered physical table name, not user input
     )
-    records = _records(frame)
+    records = row_dicts(frame)
     home_changed_at: datetime | None = None
     legacy_home_updated_at: datetime | None = None
     policy = AuditTemporalPolicy(rules=())
     for record in records:
         before = _audit_snapshot(record["before_value"])
         after = _audit_snapshot(record["after_value"])
-        occurred_at = _opt_timestamp(record["occurred_at"])
+        occurred_at = opt_timestamp(record["occurred_at"])
         if occurred_at is not None and (before or {}).get("home_currency") != (
             after or {}
         ).get("home_currency"):
@@ -779,12 +754,12 @@ def _load_profile_home_freshness(
                     )
                     policy = parse_audit_temporal_policy([
                         (row["contract_version"], row["rules"])
-                        for row in _records(provenance)
+                        for row in row_dicts(provenance)
                     ])
                     decoded = decode_audit_row(
                         event, before, policy, image_side="before"
                     )
-                legacy_home_updated_at = _opt_timestamp(decoded.get("updated_at"))
+                legacy_home_updated_at = opt_timestamp(decoded.get("updated_at"))
     return home_changed_at, legacy_home_updated_at, bool(records)
 
 
@@ -800,18 +775,18 @@ def _load_home_currency(
         LIMIT 1
         """  # noqa: S608  # registered physical table name, not user input
     )
-    records = _records(frame)
+    records = row_dicts(frame)
     home_changed_at, legacy_home_updated_at, has_profile_audit = (
         _load_profile_home_freshness(context)
     )
     if not records:
         return None, home_changed_at
-    home_currency = _opt_str(records[0]["home_currency"])
+    home_currency = opt_str(records[0]["home_currency"])
     if home_changed_at is not None:
         return home_currency, home_changed_at
     if has_profile_audit:
         return home_currency, legacy_home_updated_at
-    return home_currency, _opt_timestamp(records[0]["profile_updated_at"])
+    return home_currency, opt_timestamp(records[0]["profile_updated_at"])
 
 
 def _load_stored_rates(
@@ -839,9 +814,9 @@ def _load_stored_rates(
     )
 
     overrides: dict[tuple[str, str, date], _StoredRate] = {}
-    for record in _records(override_frame):
-        rate_date = _opt_date(record["rate_date"])
-        rate = _opt_decimal(record["rate"])
+    for record in row_dicts(override_frame):
+        rate_date = opt_date(record["rate_date"])
+        rate = opt_decimal(record["rate"])
         if rate_date is None or rate is None:
             continue
         key = (str(record["from_currency"]), str(record["to_currency"]), rate_date)
@@ -849,15 +824,15 @@ def _load_stored_rates(
             rate,
             rate_date,
             "override",
-            _opt_timestamp(record["rate_updated_at"]),
+            opt_timestamp(record["rate_updated_at"]),
         )
 
     provider_rates: dict[tuple[str, str, date], _StoredRate] = {}
     earliest = datetime.min.replace(tzinfo=UTC)
-    for record in _records(provider_frame):
-        rate_date = _opt_date(record["rate_date"])
-        rate = _opt_decimal(record["rate"])
-        source_type = _opt_str(record["source_type"])
+    for record in row_dicts(provider_frame):
+        rate_date = opt_date(record["rate_date"])
+        rate = opt_decimal(record["rate"])
+        source_type = opt_str(record["source_type"])
         if rate_date is None or rate is None or source_type is None:
             continue
         key = (str(record["from_currency"]), str(record["to_currency"]), rate_date)
@@ -865,7 +840,7 @@ def _load_stored_rates(
             rate,
             rate_date,
             source_type,
-            _opt_timestamp(record["loaded_at"]),
+            opt_timestamp(record["loaded_at"]),
         )
         current = provider_rates.get(key)
         candidate_loaded_at = candidate.updated_at or earliest
@@ -885,7 +860,7 @@ def _load_stored_rates(
         parts = target_id.split("|")
         if len(parts) != 3 or not all(_valid_currency(part) for part in parts[:2]):
             continue
-        rate_date = _opt_date(parts[2])
+        rate_date = opt_date(parts[2])
         if rate_date is not None:
             mutation_watermarks[(parts[0], parts[1], rate_date)] = changed_at
 
@@ -950,34 +925,34 @@ def _load_materialized_conversions(
         CurrencyConversionRow(
             conversion_id=str(record["conversion_id"]),
             source_shape=str(record["source_shape"]),
-            transfer_pair_id=_opt_str(record["transfer_pair_id"]),
-            from_transaction_id=_opt_str(record["from_transaction_id"]),
-            to_transaction_id=_opt_str(record["to_transaction_id"]),
-            from_account_id=_opt_str(record["from_account_id"]),
-            to_account_id=_opt_str(record["to_account_id"]),
-            from_date=_opt_date(record["from_date"]),
-            to_date=_opt_date(record["to_date"]),
-            from_amount=_opt_decimal(record["from_amount"]),
-            from_currency=_opt_str(record["from_currency"]),
-            to_amount=_opt_decimal(record["to_amount"]),
-            to_currency=_opt_str(record["to_currency"]),
-            executed_rate=_opt_decimal(record["executed_rate"]),
-            home_currency=_opt_str(record["home_currency"]),
-            home_value=_opt_decimal(record["home_value"]),
-            valuation_rate=_opt_decimal(record["valuation_rate"]),
-            valuation_rate_date=_opt_date(record["valuation_rate_date"]),
-            valuation_source_type=_opt_str(record["valuation_source_type"]),
-            from_source_type=_opt_str(record["from_source_type"]),
-            from_source_origin=_opt_str(record["from_source_origin"]),
-            from_source_transaction_id=_opt_str(record["from_source_transaction_id"]),
-            to_source_type=_opt_str(record["to_source_type"]),
-            to_source_origin=_opt_str(record["to_source_origin"]),
-            to_source_transaction_id=_opt_str(record["to_source_transaction_id"]),
+            transfer_pair_id=opt_str(record["transfer_pair_id"]),
+            from_transaction_id=opt_str(record["from_transaction_id"]),
+            to_transaction_id=opt_str(record["to_transaction_id"]),
+            from_account_id=opt_str(record["from_account_id"]),
+            to_account_id=opt_str(record["to_account_id"]),
+            from_date=opt_date(record["from_date"]),
+            to_date=opt_date(record["to_date"]),
+            from_amount=opt_decimal(record["from_amount"]),
+            from_currency=opt_str(record["from_currency"]),
+            to_amount=opt_decimal(record["to_amount"]),
+            to_currency=opt_str(record["to_currency"]),
+            executed_rate=opt_decimal(record["executed_rate"]),
+            home_currency=opt_str(record["home_currency"]),
+            home_value=opt_decimal(record["home_value"]),
+            valuation_rate=opt_decimal(record["valuation_rate"]),
+            valuation_rate_date=opt_date(record["valuation_rate_date"]),
+            valuation_source_type=opt_str(record["valuation_source_type"]),
+            from_source_type=opt_str(record["from_source_type"]),
+            from_source_origin=opt_str(record["from_source_origin"]),
+            from_source_transaction_id=opt_str(record["from_source_transaction_id"]),
+            to_source_type=opt_str(record["to_source_type"]),
+            to_source_origin=opt_str(record["to_source_origin"]),
+            to_source_transaction_id=opt_str(record["to_source_transaction_id"]),
             coverage_status=str(record["coverage_status"]),
-            coverage_reason=_opt_str(record["coverage_reason"]),
-            updated_at=_opt_timestamp(record["conversion_updated_at"]),
+            coverage_reason=opt_str(record["coverage_reason"]),
+            updated_at=opt_timestamp(record["conversion_updated_at"]),
         )
-        for record in _records(frame)
+        for record in row_dicts(frame)
     ]
 
 
@@ -1586,13 +1561,13 @@ def _load_security_sales(
         """  # noqa: S608  # table name resolved by SQLMesh, not user input
     )
     sales: list[ForeignSecuritySale] = []
-    for record in _records(frame):
-        account_id = _opt_str(record["account_id"])
-        trade_date = _opt_date(record["trade_date"])
-        net_proceeds = _opt_decimal(record["net_proceeds"])
+    for record in row_dicts(frame):
+        account_id = opt_str(record["account_id"])
+        trade_date = opt_date(record["trade_date"])
+        net_proceeds = opt_decimal(record["net_proceeds"])
         if account_id is None or trade_date is None or net_proceeds is None:
             continue
-        currency = _opt_str(record["currency_code"])
+        currency = opt_str(record["currency_code"])
         resolved_home = home_currency
         if (
             _valid_currency(currency)
@@ -1613,7 +1588,7 @@ def _load_security_sales(
                 account_id=account_id,
                 trade_date=trade_date,
                 net_proceeds=net_proceeds,
-                fees=_opt_decimal(record["fees"]),
+                fees=opt_decimal(record["fees"]),
                 currency_code=currency,
                 home_currency=resolved_home,
                 home_value=home_value,
@@ -1622,7 +1597,7 @@ def _load_security_sales(
                 valuation_source_type=rate.source_type if rate else None,
                 reconciliation_status=str(record["reconciliation_status"]),
                 updated_at=_latest(
-                    _opt_timestamp(record["event_updated_at"]),
+                    opt_timestamp(record["event_updated_at"]),
                     home_updated_at,
                     resolved_rate.updated_at,
                 ),
@@ -1706,13 +1681,13 @@ def _load_same_currency_transfers(
         """  # noqa: S608  # registered/resolved table names, not user input
     )
     transfers: list[CurrencyTransfer] = []
-    for record in _records(frame):
-        currency_code = _opt_str(record["currency_code"])
+    for record in row_dicts(frame):
+        currency_code = opt_str(record["currency_code"])
         if not _valid_currency(currency_code) or currency_code == home_currency:
             continue
-        source_date = _opt_date(record["source_date"])
-        destination_date = _opt_date(record["destination_date"])
-        quantity = _opt_decimal(record["quantity"])
+        source_date = opt_date(record["source_date"])
+        destination_date = opt_date(record["destination_date"])
+        quantity = opt_decimal(record["quantity"])
         if source_date is None or destination_date is None or quantity is None:
             continue
         transfers.append(
@@ -1728,7 +1703,7 @@ def _load_same_currency_transfers(
                 currency_code=currency_code,
                 home_currency=home_currency,
                 updated_at=_latest(
-                    _opt_timestamp(record["transfer_updated_at"]),
+                    opt_timestamp(record["transfer_updated_at"]),
                     home_updated_at,
                 ),
             )
@@ -1856,10 +1831,10 @@ def _load_transfer_position_watermarks(
         """  # noqa: S608  # registered/resolved table names, not user input
     )
     watermarks: dict[tuple[str, str], datetime] = {}
-    for record in _records(frame):
-        account_id = _opt_str(record["account_id"])
-        currency_code = _opt_str(record["currency_code"])
-        updated_at = _opt_timestamp(record["transfer_updated_at"])
+    for record in row_dicts(frame):
+        account_id = opt_str(record["account_id"])
+        currency_code = opt_str(record["currency_code"])
+        updated_at = opt_timestamp(record["transfer_updated_at"])
         if account_id is None or not _valid_currency(currency_code):
             continue
         if updated_at is not None:
@@ -1881,13 +1856,13 @@ def _load_account_methods(
         """  # noqa: S608  # table name from context.resolve_table(), not user input
     )
     methods = {
-        str(record["account_id"]): _opt_str(record["default_cost_basis_method"])
-        for record in _records(frame)
+        str(record["account_id"]): opt_str(record["default_cost_basis_method"])
+        for record in row_dicts(frame)
     }
     updated_at = {
         str(record["account_id"]): timestamp
-        for record in _records(frame)
-        if (timestamp := _opt_timestamp(record["method_updated_at"])) is not None
+        for record in row_dicts(frame)
+        if (timestamp := opt_timestamp(record["method_updated_at"])) is not None
     }
     return methods, updated_at
 

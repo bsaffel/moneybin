@@ -56,7 +56,6 @@ __all__ = [
     "build_next_step",
     "compose_human_result",
     "column_view",
-    "count_wide_request",
     "format_money",
     "format_instant",
     "format_percent",
@@ -172,8 +171,8 @@ def format_money(value: object, kind: MoneyKind, *, minus: str = MINUS) -> str:
     Thousands separators always, two decimal places always. A missing amount
     renders ``-``: a NULL cell is absent, and printing ``0.00`` would invent a
     number nobody stored. It is a dash rather than a blank because that is what
-    absence is already spelled as across this CLI — ``confidence_cell``, the
-    review queues, ``accounts list`` — and because a blank money cell beside a
+    absence is already spelled as across this CLI — the review queues,
+    ``accounts list`` — and because a blank money cell beside a
     dashed one reads as two different facts. The first bucket of a
     ``net-worth --interval`` series has no prior to difference against, so this
     is the common case, not an edge.
@@ -553,49 +552,6 @@ class ColumnView:
     total: int
 
 
-def _running_command() -> str | None:
-    """The command these counters label, or ``None`` when there is not one.
-
-    ``column_view`` and ``render_rows`` serve MCP and library callers too, and
-    a caller that pressed no flag has no command to attribute. A fallback label
-    would aggregate unrelated traffic into one bucket that reads like a
-    command, so the observation is dropped instead.
-
-    Deferred import: ``cli.output`` imports this module, so naming it at module
-    scope is a cycle.
-    """
-    from moneybin.cli.output import derive_cli_actor
-
-    return derive_cli_actor()
-
-
-def count_wide_request() -> None:
-    """Record that the running command was asked for the whole projection.
-
-    Called from both column-narrowing paths — this module's for hand-written
-    commands, and the report framework's for generated ones and ``reports
-    run`` — because the ratio this feeds is meaningless if it counts one
-    family of commands and not the other.
-    """
-    # Deferred so the registry does not pull prometheus_client into the
-    # cold-start path of every command rather than of a render.
-    from moneybin.metrics.registry import CLI_WIDE_REQUESTED_TOTAL
-
-    command = _running_command()
-    if command is not None:
-        CLI_WIDE_REQUESTED_TOTAL.labels(command=command).inc()
-
-
-def _count_columns_omitted() -> None:
-    """Record that a text render withheld part of the projection."""
-    # Deferred for the reason `count_wide_request` gives.
-    from moneybin.metrics.registry import CLI_COLUMNS_OMITTED_TOTAL
-
-    command = _running_command()
-    if command is not None:
-        CLI_COLUMNS_OMITTED_TOTAL.labels(command=command).inc()
-
-
 def column_view[T](
     columns: Sequence[tuple[str, Callable[[T], object]]],
     records: Iterable[T],
@@ -618,8 +574,6 @@ def column_view[T](
 
     Rows stay lazy so the non-fitting render path keeps streaming.
     """
-    if wide:
-        count_wide_request()
     extract = dict(columns)
     chosen = [name for name, _ in columns] if wide else list(default)
     unknown = [name for name in chosen if name not in extract]
@@ -946,13 +900,11 @@ def build_rows(
         # that fetches nothing is worse than no remedy at all.
         clauses.append("raise --limit for more")
     if optional and omitted:
-        _count_columns_omitted()
         clauses.append(
             f"{len(kept)} of {whole} columns fit — {', '.join(omitted)} "
             "omitted; widen the terminal or use --output json"
         )
     elif whole > len(kept):
-        _count_columns_omitted()
         clauses.append(f"{len(kept)} of {whole} columns shown — --wide for all")
     if placeholder is not None and flagged:
         clauses.append(f"{flagged} {placeholder.value.lower()}")

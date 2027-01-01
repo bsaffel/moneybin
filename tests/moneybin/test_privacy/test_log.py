@@ -13,7 +13,6 @@ from unittest.mock import patch
 import pytest
 
 from moneybin.privacy.log import (
-    read_privacy_events,
     read_privacy_events_page,
     write_privacy_event,
 )
@@ -55,28 +54,27 @@ def test_recovery_audit_does_not_recreate_missing_profile(
     assert not (tmp_path / "profiles").exists()
 
 
-def test_audit_still_resolves_existing_profile(
+def test_audit_finds_the_saved_profile_without_resolving_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from moneybin.config import (
         clear_current_profile,
         register_profile_resolver,
-        set_current_profile,
     )
+    from moneybin.utils.user_config import set_default_profile
 
     monkeypatch.setenv("MONEYBIN_HOME", str(tmp_path))
     existing = tmp_path / "profiles/alice"
     existing.mkdir(parents=True)
+    set_default_profile("alice")
     clear_current_profile()
     calls: list[str] = []
-
-    def resolve() -> None:
-        calls.append("resolved")
-        set_current_profile("alice")
-
-    register_profile_resolver(resolve)
-    write_privacy_event(_sample_event())
-    assert calls == ["resolved"]
+    register_profile_resolver(lambda: calls.append("resolved"))
+    try:
+        write_privacy_event(_sample_event())
+    finally:
+        register_profile_resolver(None)
+    assert calls == []
     assert (existing / "privacy.log.jsonl").is_file()
     assert not (tmp_path / "privacy.log.jsonl").exists()
 
@@ -190,16 +188,9 @@ def test_read_filters_by_actor(profile_dir: Path) -> None:
     write_privacy_event(_sample_event() | {"actor": "mcp.a"})
     write_privacy_event(_sample_event() | {"actor": "mcp.b"})
     write_privacy_event(_sample_event() | {"actor": "mcp.a"})
-    rows = read_privacy_events({"actor": "mcp.a"}, max_rows=10)
+    rows = read_privacy_events_page({"actor": "mcp.a"}, limit=10).events
     assert len(rows) == 2
     assert all(r["actor"] == "mcp.a" for r in rows)
-
-
-def test_read_respects_max_rows(profile_dir: Path) -> None:
-    for i in range(5):
-        write_privacy_event(_sample_event() | {"row_count": i})
-    rows = read_privacy_events({}, max_rows=3)
-    assert len(rows) == 3
 
 
 def test_read_page_returns_exact_total_beyond_legacy_cap(profile_dir: Path) -> None:

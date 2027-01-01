@@ -49,8 +49,7 @@ MoneyBin operates one bounded 50-tool standard registry.
   `structuredContent`. The current standard registry advertises no
   `outputSchema`; a schema is admitted only for a named consumer that needs
   protocol-level result validation or hydration.
-- Every surface change is measured in serialized metadata bytes and evaluated
-  for selection, arguments, workflow completion, and safety.
+- Every surface change is measured in serialized metadata bytes.
 
 ADR-016 records why a connection-profile model was rejected. The operating
 contract has one registry and one generic report runner. The 50-tool standard
@@ -298,9 +297,8 @@ an opt-in public contract, admitted only when:
 
 1. a named client or integration consumes it;
 2. `structuredContent` alone is demonstrably insufficient;
-3. exact serialized-byte and context-budget costs are recorded;
-4. representative compatibility tests pass; and
-5. persisted evaluation evidence shows that the benefit warrants the cost.
+3. exact serialized-byte and context-budget costs are recorded; and
+4. representative compatibility tests pass.
 
 When admitted, the schema must match runtime `structuredContent` exactly.
 MoneyBin does not add a schema resource, profile, or configuration switch in
@@ -325,8 +323,7 @@ CI rejects duplicate description openings and enforces description budgets.
 
 The 50-tool registry below is the live public contract. Generic clients receive
 all 50 tools; capable hosts may optionally defer schemas from that same
-registry without reconnect, packs, or profiles. The registry selection has
-passed its deterministic contract comparison, but promotion remains open until
+registry without reconnect, packs, or profiles. Promotion remains open until
 the observed-evidence gates below close.
 
 | Domain | Standard tools | Responsibilities |
@@ -443,25 +440,21 @@ CI records count and serialized bytes for:
 - annotations and other metadata;
 - the complete standard registry.
 
-A consolidation is accepted only when:
-
-1. its serialized metadata is lower than the definitions it replaces; and
-2. selection, argument construction, workflow completion, and safety evals are
-   no worse.
-
-If either gate fails, MoneyBin spends the additional tool slot deliberately.
+A consolidation is accepted only when its serialized metadata is lower than the
+definitions it replaces. Otherwise MoneyBin spends the additional tool slot
+deliberately.
 
 ### Standard-registry carrying-weight evidence
 
-The deterministic current
+The deterministic
 [`standard.json`](../../tests/fixtures/mcp_surface/standard.json) snapshot
-contains 50 tools, 71,840 bytes of serialized metadata, zero advertised output schemas,
-and registry SHA-256
-`6b3da3203143f62afea325e0bd953580b837a64a50377019c2305c9dd14851d7`.
+holds the current tool count, serialized bytes and registry SHA-256, and
+advertises zero output schemas. Read the figures there: they move with every
+tool-description change, so this spec does not repeat them.
 The frozen baseline is 90,839 bytes with SHA-256
-`b789459f13f3e7e5caa476ca7d4d1e2fa4f19f9b107bc93f2edbceeeb2abe7a7`.
-The delta is -18,999 bytes (-20.9%). The deterministic estimate is 17,960
-metadata tokens; a percentage of context is
+`b789459f13f3e7e5caa476ca7d4d1e2fa4f19f9b107bc93f2edbceeeb2abe7a7`, and tests
+keep the current registry below it. The deterministic token estimate is bytes
+divided by four, rounded up; a percentage of context is
 recorded only with observed host/model evidence because this contract does not
 invent a context-window size.
 
@@ -472,27 +465,23 @@ the camelCase wire spelling — restoring `_meta` as the metadata key, one byte
 per tool that the unaliased dump had been dropping. The standard snapshot also
 gained the protocol's new per-tool `title`, which fastmcp emits for every tool
 because some hosts drop a tool that lacks one. No tool was added, removed, or
-reworded by that upgrade: the frozen captures were re-derived from their own
-stored definitions and still list the same tools in the same order.
+reworded by that upgrade: the frozen baseline was re-derived from its own
+stored definitions and still lists the same tools in the same order.
 
-### Evaluation coverage for admitted tools
+### Removed evaluation kit
 
-Admission-record question 6 — which evaluation tasks prove the new surface is
-better — has no scoreable answer for a newly admitted tool today, and that is a
-property of the fixtures rather than of any one proposal. The 17 cases in
-[`cases.json`](../../tests/fixtures/mcp_eval/cases.json) carry expectations
-keyed to two frozen captures, `baseline-105` and `standard-47`. The operating
-registry is 50 tools, so it matches neither, and a case naming a tool admitted
-after the `standard-47` snapshot cannot be scored against either one.
+July 2026 added a kit that scored tool selection, arguments, workflow
+completion, and safety: 17 cases, frozen 105-tool and 47-tool captures, and a
+comparison script. It was removed in December 2026. Its captures were
+deterministic fixtures of the expected calls: no model or host ever ran a case,
+so the scores measured nothing about real use. The registry had also grown to 50 tools, so a
+newly admitted tool could not be scored at all, and its admission record had to
+defer the question every time.
 
-Until a capture of the current registry exists, record question 6 as
-**deferred, with this reason** — never as satisfied, and never as not
-applicable. A tool admitted in that window rests on question 7's workflow
-closure, meaning a capability the surface could not reach at any number of
-calls, rather than on an unmeasured claim that it scores better.
-`accounts_links_run` was admitted on exactly that basis: it appears in neither
-capture, and the merge it proposes was previously unreachable from MCP for a
-duplicate no signal finds (#450).
+Admission and consolidation now rest on what tests measure: tool count,
+serialized bytes, rendered-schema compatibility, and capability parity. How
+well a model uses the tools is a question for observed runs of shipped
+workflows in real clients. The kit stays in Git history.
 
 ### Extension record: imported category-term curation
 
@@ -512,10 +501,7 @@ closing its `admission-pending` exemption:
    sensitivity tier is `low`.
 5. **Byte delta.** +1,976 bytes on an unchanged 50-tool count: `reviews`
    +220 (987 → 1,207) and `taxonomy_set` +1,756 (3,676 → 5,432).
-6. **Evaluation.** Deferred, with the reason in "Evaluation coverage for
-   admitted tools" above. The map-the-label versus create-a-category pair
-   can be written but not scored until a current-registry capture exists.
-7. **Budget and closure.** The registry stays at 50 tools, and the CLI
+6. **Budget and closure.** The registry stays at 50 tools, and the CLI
    curation outcomes are now reachable from MCP.
 
 ### Historical evidence location
@@ -536,8 +522,7 @@ A PR proposing a tool must answer:
 4. Which safety, authorization, sensitivity, confirmation, output, audit, or
    recovery difference requires another identity?
 5. What serialized count and byte delta does it add?
-6. Which evaluation tasks prove the new surface is better?
-7. Does the resulting standard registry remain within budget and workflow
+6. Does the resulting standard registry remain within budget and workflow
    closure?
 
 Reports never pass this test as tools; they pass `ReportSpec` validation and
@@ -549,9 +534,8 @@ A PR proposing an `outputSchema` must additionally name:
 
 1. the concrete consuming client or integration;
 2. the result-hydration or validation failure without the schema;
-3. the exact per-tool and registry-wide byte delta;
-4. the representative client compatibility tests; and
-5. the persisted evaluation demonstrating a material benefit.
+3. the exact per-tool and registry-wide byte delta; and
+4. the representative client compatibility tests.
 
 The current standard registry has zero advertised output schemas. Advertising
 one without this record is a contract failure.
@@ -576,7 +560,7 @@ A documentation contract test scans current MCP governance and fails on
 retired counts or tool names. Historical evidence remains path-separated in
 the four record classes above.
 
-## Evaluation contract
+## Verification contract
 
 ### Baselines
 
@@ -589,62 +573,9 @@ The 50-tool maximum and 40-tool carrying-weight review threshold are durable
 policy. Both hard-limit and description-budget enforcement apply to the
 operating 50-tool registry.
 
-The persisted comparison records `contract_passed: true` and
-`promotion_ready: false`: context budget: not_observed; host-native deferral:
-not_observed. Deterministic fixtures cannot establish either fact. These are
-the remaining promotion blockers, not reasons to misstate the operating
-50-tool registry.
-
-Evaluate:
-
-1. the frozen pre-cutover surface;
-2. the exact 50-tool standard registry;
-3. individual consolidation alternatives where schema size or accuracy is
-   uncertain;
-4. optional host-native deferred loading from that same registry.
-
-### Corpus
-
-Derive cases from `moneybin-capabilities.md` and representative workflows:
-
-- first-contact orientation and financial pulse;
-- account and transaction lookup;
-- report discovery followed by valid execution;
-- import preview → confirm → status;
-- categorization, rule creation, and review;
-- matching and identity resolution;
-- investment recording, holdings, lots, and gains;
-- privacy consent and degraded results;
-- audit inspection and undo;
-- SQL/schema escape-hatch use;
-- invalid, ambiguous, destructive, and open-world requests.
-
-### Metrics
-
-Record:
-
-- correct tool selection;
-- valid argument construction;
-- complete multi-step workflow;
-- unnecessary calls and round trips;
-- destructive/open-world false positives;
-- confirmation binding and policy compliance;
-- ambiguous-reference refusal;
-- recovery from structured errors;
-- privacy/consent behavior;
-- input-schema bytes and any admitted output-schema bytes;
-- latency and client compatibility failures.
-
-The checked-in result artifact records:
-
-- model and host;
-- run date;
-- standard-registry hash;
-- serialized metadata bytes;
-- cases and outcomes;
-- comparison to the frozen baseline.
-
-An eval harness without a persisted run result does not satisfy the gate.
+Context budget and host-native deferral are not observed. Committed fixtures
+cannot establish either fact. These are the remaining promotion blockers, not
+reasons to misstate the operating 50-tool registry.
 
 ### Actual rendered schema compatibility
 
@@ -714,10 +645,6 @@ This spec remains `in-progress` and must not move to `implemented` until:
 - observed model-context evidence is persisted for the 50-tool registry;
 - optional host-native deferral is observed against that same registry; and
 - ADR-016 is accepted after those evidence gates close.
-
-The deterministic contract records `contract_passed: true`. The remaining
-promotion state is context budget: not_observed; host-native deferral:
-not_observed; `promotion_ready: false`.
 
 ## Non-goals
 

@@ -81,7 +81,7 @@ def _seed_tabular_account(db: Database, account_id: str, account_name: str) -> N
     """
     df = pl.DataFrame([
         {
-            "account_id": account_id,
+            "source_account_key": account_id,
             "account_name": account_name,
             "account_type": "checking",
             "institution_name": "scenario",
@@ -99,7 +99,7 @@ def _seed_ofx_account(db: Database, account_id: str) -> None:
     """Mirror ``fixture_loader._seed_ofx_account`` so dim_accounts has FK target."""
     df = pl.DataFrame([
         {
-            "account_id": account_id,
+            "source_account_key": account_id,
             "routing_number": None,
             "account_type": "CHECKING",
             "institution_org": "scenario",
@@ -117,7 +117,7 @@ def _seed_ofx_rows(db: Database, account_id: str, rows: list[dict[str, str]]) ->
     frame = pl.DataFrame([
         {
             "source_transaction_id": r["source_transaction_id"],
-            "account_id": account_id,
+            "source_account_key": account_id,
             "source_origin": "scenario",
             "transaction_type": r["transaction_type"],
             "date_posted": datetime.fromisoformat(r["transaction_date"]).replace(

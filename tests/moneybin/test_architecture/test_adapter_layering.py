@@ -67,13 +67,6 @@ ADAPTER_LAYERING_ALLOWLIST: frozenset[tuple[str, str, str]] = frozenset({
         "moneybin.extractors.tabular.field_aliases",
         "FIELD_ALIASES",
     ),
-    # VALID_MATCH_TYPES is a frozenset of valid match_type values used for
-    # CLI argument validation. Pure data, no DB access.
-    (
-        "cli/commands/transactions/matches.py",
-        "moneybin.matching.persistence",
-        "VALID_MATCH_TYPES",
-    ),
     # --- Dependency injection -------------------------------------------
     # PlaidExtractor is constructed by the sync adapters and passed into
     # SyncService(loader=...) as a constructor argument. The adapter
@@ -100,6 +93,13 @@ ADAPTER_LAYERING_ALLOWLIST: frozenset[tuple[str, str, str]] = frozenset({
         "moneybin.matching.engine",
         "MatchRunError",
     ),
+    # The value that same run() returns, named only to annotate the helper that
+    # presents it.
+    (
+        "cli/commands/transactions/matches.py",
+        "moneybin.matching.engine",
+        "MatchResult",
+    ),
     # The clause naming what collapsed, in the module that does the
     # collapsing. Pure text, no side effects. It lives there rather than in
     # each surface's helpers because the MCP twin (adapters/rematch_report.py)
@@ -111,27 +111,15 @@ ADAPTER_LAYERING_ALLOWLIST: frozenset[tuple[str, str, str]] = frozenset({
         "RETIRED_SIDES_COLLAPSED",
     ),
     (
-        "cli/commands/transactions/review.py",
-        "moneybin.matching.reconciliation",
-        "RETIRED_SIDES_COLLAPSED",
-    ),
-    (
         "cli/commands/refresh.py",
         "moneybin.matching.reconciliation",
         "RETIRED_SIDES_COLLAPSED",
     ),
-    # why: same pure text cause as the noninteractive review adapter; no writes.
+    # why: same pure text as above; no writes.
     (
         "cli/commands/interactive_review.py",
         "moneybin.matching.reconciliation",
         "RETIRED_SIDES_COLLAPSED",
-    ),
-    # why: SELECT-only readback after a committed decision's FX rebuild fails;
-    # no writes or orchestration, and the receipt must report authoritative state.
-    (
-        "cli/commands/interactive_review.py",
-        "moneybin.matching.persistence",
-        "get_match_decision",
     ),
     # The four embedded refresh callers. Each reaches the same reconciliation
     # the dedicated refresh surfaces do — three by running the full cascade,
@@ -160,7 +148,7 @@ ADAPTER_LAYERING_ALLOWLIST: frozenset[tuple[str, str, str]] = frozenset({
         "RETIRED_SIDES_COLLAPSED",
     ),
     (
-        "cli/commands/accounts/links.py",
+        "cli/commands/interactive_review.py",
         "moneybin.matching.reconciliation",
         "RETIRED_SIDES_OR_ACCOUNTS_COLLAPSED",
     ),
@@ -190,44 +178,6 @@ ADAPTER_LAYERING_ALLOWLIST: frozenset[tuple[str, str, str]] = frozenset({
         "moneybin.extractors.tabular.formats",
         "TabularFormat",
     ),
-    # --- Pure utility functions (parsing / detection, no DB) ------------
-    # detect_format / map_columns / read_file are stateless transforms
-    # over file content. They produce dataframes/structs that services
-    # then write — the correct direction.
-    (
-        "cli/commands/import_cmd.py",
-        "moneybin.extractors.tabular.column_mapper",
-        "map_columns",
-    ),
-    (
-        "cli/commands/import_cmd.py",
-        "moneybin.extractors.tabular.format_detector",
-        "detect_format",
-    ),
-    (
-        "cli/commands/import_cmd.py",
-        "moneybin.extractors.tabular.readers",
-        "read_file",
-    ),
-    # why: pure DataFrame transform (no writes) — builds a throwaway
-    # detection copy so map_columns/matched_format display can recognize a
-    # native-date Excel column's rendered text; the adapter has no other
-    # way to avoid the same read->map sequence import_service.py's service
-    # layer applies.
-    (
-        "cli/commands/import_cmd.py",
-        "moneybin.extractors.tabular.readers",
-        "normalize_excel_date_columns_for_detection",
-    ),
-    # why: pure DataFrame transform (no writes) — the one render against the
-    # FINAL resolved mapping, once map_columns has run; needed so a column
-    # only aliased into the mapping after the detection copy above still
-    # renders correctly before display.
-    (
-        "cli/commands/import_cmd.py",
-        "moneybin.extractors.tabular.readers",
-        "normalize_excel_date_columns_after_mapping",
-    ),
     # `formats` re-exports — multi-name imports from the same module
     # flatten to one allowlist entry per imported name. These are all
     # pure utilities (load_builtin_formats: reads bundled YAML; merge_formats:
@@ -253,19 +203,6 @@ ADAPTER_LAYERING_ALLOWLIST: frozenset[tuple[str, str, str]] = frozenset({
         "mcp/tools/import_tools.py",
         "moneybin.extractors.tabular.formats",
         "load_builtin_formats",
-    ),
-    # resolve_read_settings is a pure resolution over a TabularFormat and the
-    # caller's flags — no DB, no IO, no file read. It is guarded rather than
-    # duplicated on purpose: `import preview` and ImportService must resolve the
-    # same eight read settings from the same place, and the copy that drifted is
-    # exactly the defect this closes. Routing it through the service instead
-    # would make the CLI construct a service to read a file it then reads
-    # itself, which the surrounding read-stage imports (detect_format,
-    # read_file) already declined for the same reason.
-    (
-        "cli/commands/import_cmd.py",
-        "moneybin.extractors.tabular.formats",
-        "resolve_read_settings",
     ),
 })
 

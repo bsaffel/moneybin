@@ -1,7 +1,7 @@
 /* Transactions fetched from Plaid /transactions/sync; one record per transaction per institution */
 CREATE TABLE IF NOT EXISTS raw.plaid_transactions (
     transaction_id VARCHAR NOT NULL,    -- Plaid transaction_id; globally unique per Plaid
-    account_id VARCHAR NOT NULL,        -- Plaid account_id; foreign key to raw.plaid_accounts
+    source_account_key VARCHAR NOT NULL,        -- Plaid account_id; foreign key to raw.plaid_accounts
     transaction_date DATE NOT NULL,     -- Date the transaction posted; from Plaid date field
     amount DECIMAL(18, 2) NOT NULL,     -- CAUTION: Plaid convention is positive = expense; sign flip is in stg_plaid__transactions
     description VARCHAR,                -- Plaid name field
@@ -31,5 +31,10 @@ CREATE TABLE IF NOT EXISTS raw.plaid_transactions (
     loaded_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     to_amount DECIMAL(18, 2),           -- Received-leg amount for a source-provided single-row currency conversion; NULL when absent
     to_currency VARCHAR,                -- Received-leg currency for a source-provided single-row currency conversion; NULL when absent
+    transaction_datetime TIMESTAMPTZ,   -- Posting instant when reported
+    unofficial_currency_code VARCHAR,   -- Non-ISO denomination when supplied instead of iso_currency_code
+    authorized_datetime TIMESTAMPTZ,    -- Authorization instant when reported
+    merchant_category_code VARCHAR,     -- Merchant category code, retaining leading zeros
+    location_store_number VARCHAR,      -- Merchant store identifier, retaining leading zeros
     PRIMARY KEY (transaction_id, source_origin)
 );

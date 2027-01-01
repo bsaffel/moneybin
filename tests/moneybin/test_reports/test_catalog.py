@@ -71,11 +71,14 @@ from moneybin.reports.definitions import ALL_REPORTS
 from moneybin.repositories.match_decisions_repo import MatchDecisionsRepo
 from moneybin.services.matching_service import (
     PENDING_MATCHES_HINT,
-    MatchingService,
 )
 from moneybin.tables import FCT_TRANSACTIONS, TableRef
 from tests.database_mocks import PROFILE_SETTINGS_SELECT, with_reporting_timezone
-from tests.moneybin.db_helpers import record_model_execution, seed_pending_dedup_pair
+from tests.moneybin.db_helpers import (
+    decide_match,
+    record_model_execution,
+    seed_pending_dedup_pair,
+)
 
 _SEMANTICS = ReportSemantics(
     unit="count",
@@ -120,7 +123,6 @@ def _sql_report(
         description="Test SQL report.",
         view=TableRef("reports", "test_summary"),
         runner=_sql_runner,
-        classes=_CLASSES,
         columns=_COLUMNS,
         semantics=_SEMANTICS,
         params=(
@@ -623,7 +625,6 @@ def test_sensitive_mapping_parameter_metadata_is_summarized_without_keys(
         description="Nested parameter report.",
         view=TableRef("reports", "test_nested"),
         runner=runner,
-        classes=_CLASSES,
         columns=_COLUMNS,
         semantics=_SEMANTICS,
         params=(
@@ -675,7 +676,6 @@ def test_low_mapping_parameter_metadata_retains_frozen_json_shape() -> None:
         runner=_sql_runner,
         columns=_COLUMNS,
         semantics=_SEMANTICS,
-        classes=_CLASSES,
         params=(
             ParamSpec(
                 "categories",
@@ -792,7 +792,7 @@ def test_an_extension_may_not_claim_the_user_namespace(
     would be presented on every surface as the caller's own saved report: listed
     under ``--tier user``, explained at MEDIUM as user-authored text, and — the
     part that matters — believed to carry a class map *derived* from its SQL. Its
-    ``classes={...}`` is declared by the package author instead, which is exactly
+    column classes are declared by the package author instead, which is exactly
     the "user-supplied class in the map" that `.claude/rules/reports.md` forbids.
     """
     monkeypatch.setattr(registry, "_extension_reports", {})
@@ -833,7 +833,7 @@ def test_the_catalog_serves_the_packaged_tiers_when_no_database_exists() -> None
     An agent calling ``reports()`` with no arguments to orient itself used to
     receive the built-in catalog with no database touched. Adding the user tier
     turned that into a database-not-initialized error on a fresh profile, and
-    turned a mistyped ``export report`` id into advice to run ``db unlock``.
+    turned a mistyped ``export report`` id into advice about the database key.
     """
     with patch(
         "moneybin.reports._framework.catalog.get_database",
@@ -1005,9 +1005,7 @@ def test_a_total_marks_both_pending_and_unreflected_clauses_together(
         decided_by="auto",
         actor="test",
     )
-    MatchingService(saved_db).set_status(
-        "match00000002", status="accepted", decided_by="user", actor="test"
-    )
+    decide_match(saved_db, "match00000002", "accepted", actor="test")
 
     result = ReportCatalog((
         _transaction_total_report(("reports.net_worth",)),
@@ -1072,16 +1070,14 @@ def test_a_total_stays_provisional_until_the_materialization_rebuilds(
     ``core.fct_balances_daily`` is ``kind="FULL"``, so accepting a dedup rewrites
     ``app.match_decisions`` and nothing else — ``reports.net_worth`` keeps
     serving the pre-decision balance until the next transform. Drives the real
-    sequence: decide through ``MatchingService.set_status`` (what
+    sequence: decide through a review answer (what
     ``reviews_decide`` calls), then read the report with no rebuild in between.
     """
     seed_pending_dedup_pair(saved_db)
     record_model_execution(
         saved_db, "core.fct_balances_daily", _naive_utc(-timedelta(hours=1))
     )
-    MatchingService(saved_db).set_status(
-        "match00000001", status="accepted", decided_by="user", actor="test"
-    )
+    decide_match(saved_db, "match00000001", "accepted", actor="test")
 
     result = ReportCatalog((
         _transaction_total_report(("reports.net_worth",)),
@@ -1114,9 +1110,7 @@ def test_rejecting_a_duplicate_proposal_never_marks_a_total_provisional(
     record_model_execution(
         saved_db, "core.fct_balances_daily", _naive_utc(-timedelta(hours=1))
     )
-    MatchingService(saved_db).set_status(
-        "match00000001", status="rejected", decided_by="user", actor="test"
-    )
+    decide_match(saved_db, "match00000001", "rejected", actor="test")
 
     result = ReportCatalog((
         _transaction_total_report(("reports.net_worth",)),
@@ -1143,9 +1137,7 @@ def test_a_rebuilt_materialization_clears_the_provisional_marking(
     need a post-decision rebuild stamp for the caveat to actually clear.
     """
     seed_pending_dedup_pair(saved_db)
-    MatchingService(saved_db).set_status(
-        "match00000001", status="accepted", decided_by="user", actor="test"
-    )
+    decide_match(saved_db, "match00000001", "accepted", actor="test")
     record_model_execution(
         saved_db, "core.fct_balances_daily", _naive_utc(timedelta(hours=1))
     )
@@ -1176,9 +1168,7 @@ def test_a_decision_clears_the_marking_at_once_on_a_view_only_report(
     record_model_execution(
         saved_db, "core.fct_balances_daily", _naive_utc(-timedelta(hours=1))
     )
-    MatchingService(saved_db).set_status(
-        "match00000001", status="accepted", decided_by="user", actor="test"
-    )
+    decide_match(saved_db, "match00000001", "accepted", actor="test")
 
     result = ReportCatalog((
         _transaction_total_report((FCT_TRANSACTIONS.full_name,)),

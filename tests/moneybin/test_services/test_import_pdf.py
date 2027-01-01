@@ -11,6 +11,7 @@ from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import UserError
 from moneybin.extractors.pdf.fingerprint import file_alias
+from moneybin.services.import_request import ImportRequest
 from moneybin.services.import_service import ImportService
 from tests.moneybin.pdf_statement_fixtures import write_holdings_pdf
 
@@ -52,6 +53,29 @@ def test_import_pdf_is_revertible(db: Database, holdings_pdf: Path) -> None:
     assert view_exists[0] == 0, (
         "revert should drop the auto-generated raw.pdf_<alias> view"
     )
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("stem", ["balances", "seeds"])
+def test_a_file_named_like_a_pdf_table_gets_its_own_view(
+    db: Database, holdings_pdf: Path, stem: str
+) -> None:
+    named = holdings_pdf.with_name(f"{stem}.pdf")
+    shutil.copy(holdings_pdf, named)
+    svc = ImportService(db)
+
+    result = svc.import_file(named, refresh=False)
+
+    assert result.import_id is not None
+    count = f"SELECT COUNT(*) FROM raw.pdf__{stem}"  # noqa: S608  # fixed test names
+    assert db.execute(count).fetchone() == (2,)
+
+    svc.revert_confirmed(result.import_id, verify=lambda _live: None)
+    assert db.execute(
+        "SELECT COUNT(*) FROM duckdb_views() "
+        "WHERE schema_name = 'raw' AND view_name = ?",
+        [f"pdf__{stem}"],
+    ).fetchone() == (0,)
 
 
 @pytest.mark.integration
@@ -153,7 +177,7 @@ def test_revert_preserves_view_when_other_imports_remain(
 
     svc = ImportService(db)
     result_a = svc.import_file(a, refresh=False)
-    result_b = svc.import_file(b, refresh=False, force=True)
+    result_b = svc.import_file(b, ImportRequest(force=True), refresh=False)
     assert result_a.import_id is not None
     assert result_b.import_id is not None
 
@@ -193,7 +217,7 @@ def test_reimport_preserves_first_import_id_ownership(
         "SELECT import_id FROM raw.pdf_seeds WHERE alias = 'holdings'"
     ).fetchall()
 
-    result_b = svc.import_file(b, refresh=False, force=True)
+    result_b = svc.import_file(b, ImportRequest(force=True), refresh=False)
     assert result_b.import_id is not None
     rows_after_b = db.execute(
         "SELECT import_id FROM raw.pdf_seeds WHERE alias = 'holdings'"
@@ -235,7 +259,7 @@ def test_reimport_does_not_inflate_rows_imported(
 
     svc = ImportService(db)
     result_a = svc.import_file(a, refresh=False)
-    result_b = svc.import_file(b, refresh=False, force=True)
+    result_b = svc.import_file(b, ImportRequest(force=True), refresh=False)
     assert result_a.import_id is not None
     assert result_b.import_id is not None
 
@@ -327,7 +351,7 @@ def test_seed_cleanup_failure_logs_omit_exception_messages(
         svc.import_file(holdings_pdf, refresh=False)
 
     assert "PDF cleanup DELETE failed for import_id=" in caplog.text
-    assert "PDF finalize_import(failed) raised for import_id=" in caplog.text
+    assert "finalize_import(failed) raised for import_id=" in caplog.text
     assert "RuntimeError at " in caplog.text
     for secret in ("-2412.55", "-9876.54", "-1357.90"):
         assert secret not in caplog.text

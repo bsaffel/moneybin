@@ -124,7 +124,7 @@ def categorize_commit_from_file(
 
         with handle_cli_errors(cli_actor="categorize_commit_from_file"):
             with get_database(read_only=False) as db:
-                result = CategorizationService(db).categorize_items(items)
+                result = CategorizationService(db).orchestrator.categorize_items(items)
     else:
         result = CategorizationResult(applied=0, skipped=0, errors=0, error_details=[])
     result.merge_parse_errors(parse_errors)

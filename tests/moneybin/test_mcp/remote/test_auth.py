@@ -135,7 +135,7 @@ async def harness(tmp_path: Path) -> AsyncGenerator[tuple[Any, ...]]:
         id_token = jwt.encode(
             {"alg": "RS256", "kid": "synthetic-key"},
             {
-                "iss": issuer,
+                "iss": owner.get("issuer", issuer),
                 "sub": owner["subject"],
                 "moneybin_verified_host": owner["host"],
                 "aud": "upstream-app",
@@ -379,6 +379,32 @@ async def test_refresh_requires_current_grant_before_upstream_and_preserves_conn
     assert await proxy.load_refresh_token(client, first.refresh_token) is None
 
 
+async def test_reference_cleanup_failure_withholds_replacement_tokens(
+    harness: tuple[Any, ...],
+) -> None:
+    proxy, client, issue, _, state, authority, *_ = harness
+    first = await issue()
+    await approve(proxy, first.access_token, authority)
+    refresh = await proxy.load_refresh_token(client, first.refresh_token)
+    assert refresh is not None
+    delete = state.delete_oauth_entry
+    attempted = False
+
+    async def fail_cleanup(collection: str, key: str) -> bool:
+        nonlocal attempted
+        if collection == "moneybin-remote-token-bindings":
+            attempted = True
+            raise RuntimeError("Synthetic cleanup failure")
+        return await delete(collection, key)
+
+    with patch.object(state, "delete_oauth_entry", side_effect=fail_cleanup):
+        with pytest.raises(TokenError):
+            await proxy.exchange_refresh_token(client, refresh, ["openid"])
+    assert attempted
+    assert await proxy.load_access_token(first.access_token) is None
+    assert await proxy.load_refresh_token(client, first.refresh_token) is None
+
+
 async def test_concurrent_refresh_consumes_old_token_only_once(
     harness: tuple[Any, ...],
 ) -> None:
@@ -589,6 +615,28 @@ async def test_client_mismatch_and_stale_grant_prevent_any_upstream_refresh(
     with pytest.raises(TokenError):
         await proxy.exchange_refresh_token(client, refresh, ["openid"])
     assert calls == []
+
+
+async def test_provider_issuer_spelling_must_match_the_pin_exactly(
+    harness: tuple[Any, ...],
+) -> None:
+    from moneybin.mcp.remote.auth import create_remote_auth
+
+    _, _, issue, _, state, authority, owner, deployment, config, secrets, http = harness
+    other = deployment.identity_issuer + "/"
+    owner["issuer"] = other
+    with pytest.raises(TokenError):
+        await issue()
+    with pytest.raises(ValueError, match="discovery issuer"):
+        await create_remote_auth(
+            deployment.model_copy(update={"identity_issuer": other}),
+            config,
+            secrets,
+            state,
+            authority,
+            approved_redirect_uris=(CALLBACK,),
+            metadata_client=http,
+        )
 
 
 async def test_initial_wrong_owner_does_not_establish_connection(

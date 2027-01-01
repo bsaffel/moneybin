@@ -2,7 +2,6 @@
 
 import json
 from decimal import Decimal
-from pathlib import Path
 from typing import Any, get_args
 from unittest.mock import patch
 
@@ -22,13 +21,13 @@ from moneybin.limits import (
     NOTE_MAX_LEN,
     SLUG_MAX_LEN,
 )
-from moneybin.mcp.tools.accounts import BalanceAmount, register_accounts_coarse_writes
+from moneybin.mcp.tools.accounts import BalanceAmount, register_accounts_tools
 from moneybin.mcp.tools.exports import register_export_tools
-from moneybin.mcp.tools.privacy import register_privacy_coarse_writes
-from moneybin.mcp.tools.taxonomy import register_taxonomy_coarse_writes
-from moneybin.mcp.tools.transactions import register_transaction_coarse_writes
+from moneybin.mcp.tools.privacy import register_privacy_tools
+from moneybin.mcp.tools.taxonomy import register_taxonomy_tools
+from moneybin.mcp.tools.transactions import register_transactions_tools
 from moneybin.mcp.tools.transactions_categorize import (
-    register_categorization_coarse_writes,
+    register_transactions_categorize_tools,
 )
 from moneybin.protocol.write_contracts import (
     AccountLinkDecisionRequest,
@@ -50,8 +49,6 @@ from moneybin.services.categorization._shared import MatchType as ServiceMatchTy
 from moneybin.vocabulary import CategorizationMatchType
 
 from .schema_assertions import call_tool_raw, isolated_server, listed_tool
-
-EVAL_CASES_PATH = Path(__file__).parents[2] / "fixtures/mcp_eval/cases.json"
 
 
 async def test_export_write_schemas_keep_event_and_target_state_separate() -> None:
@@ -156,6 +153,12 @@ def _conditional_else(
             assert field in if_schema["required"]
             return condition["else"]
     raise AssertionError(f"No conditional schema for {field}={value}")
+
+
+def _merchant_without_id(schema: dict[str, Any]) -> dict[str, Any]:
+    """What the merchant variant requires when no ``merchant_id`` is given."""
+    (branch,) = (c for c in schema["allOf"] if c["if"]["required"] == ["merchant_id"])
+    return branch["else"]
 
 
 def _forbidden_fields(then_schema: dict[str, Any]) -> set[str]:
@@ -643,7 +646,7 @@ def test_decimal_schema_advertises_json_numbers_not_strings() -> None:
 
 
 async def test_balance_assertion_coarse_schema_and_annotations() -> None:
-    mcp = isolated_server(register_accounts_coarse_writes)
+    mcp = isolated_server(register_accounts_tools)
 
     tool = await listed_tool(mcp, "accounts_balance_assert")
     amount_schema = tool.input_schema["properties"]["amount"]
@@ -679,6 +682,7 @@ async def test_balance_assertion_coarse_schema_and_annotations() -> None:
             "state": "present",
             "amount": 1250,
         },
+        {"account": "ACC001", "as_of": "2026-07-01", "amount": 1250, "notes": ""},
         {"account": "ACC001", "as_of": "2026-07-01", "state": "absent"},
         {
             "account": "ACC001",
@@ -695,6 +699,12 @@ async def test_balance_assertion_coarse_schema_and_annotations() -> None:
     ]
     invalid_payloads = [
         {"account": "ACC001", "as_of": "2026-07-01"},
+        {
+            "account": "ACC001",
+            "as_of": "2026-07-01",
+            "state": "absent",
+            "notes": "typed",
+        },
         {
             "account": "ACC001",
             "as_of": "2026-07-01",
@@ -741,7 +751,7 @@ async def test_balance_assertion_coarse_schema_and_annotations() -> None:
 
 
 async def test_transaction_annotation_coarse_schema_and_annotations() -> None:
-    mcp = isolated_server(register_transaction_coarse_writes)
+    mcp = isolated_server(register_transactions_tools)
 
     tool = await listed_tool(mcp, "transactions_annotate")
 
@@ -767,7 +777,7 @@ async def test_transaction_annotation_coarse_schema_and_annotations() -> None:
 
 
 async def test_categorization_rules_set_coarse_schema_and_annotations() -> None:
-    mcp = isolated_server(register_categorization_coarse_writes)
+    mcp = isolated_server(register_transactions_categorize_tools)
 
     tool = await listed_tool(mcp, "transactions_categorize_rules_set")
 
@@ -812,7 +822,7 @@ async def test_categorization_rules_set_coarse_schema_and_annotations() -> None:
 
 
 async def test_taxonomy_set_coarse_schema_and_annotations() -> None:
-    mcp = isolated_server(register_taxonomy_coarse_writes)
+    mcp = isolated_server(register_taxonomy_tools)
 
     tool = await listed_tool(mcp, "taxonomy_set")
 
@@ -873,7 +883,7 @@ async def test_taxonomy_set_coarse_schema_and_annotations() -> None:
 
 
 async def test_privacy_consent_set_coarse_schema_and_annotations() -> None:
-    mcp = isolated_server(register_privacy_coarse_writes)
+    mcp = isolated_server(register_privacy_tools)
 
     tool = await listed_tool(mcp, "privacy_consent_set")
 
@@ -1041,8 +1051,7 @@ async def test_live_standard_write_conditions_render_exactly() -> None:
         kind="merchant",
     )
     _assert_required_non_null(
-        _conditional_then(merchant, "state", "present"),
-        {"raw_pattern", "canonical_name"},
+        _merchant_without_id(merchant), {"raw_pattern", "canonical_name"}
     )
     _assert_required_non_null(
         _conditional_then(merchant, "state", "absent"),
@@ -1082,7 +1091,7 @@ async def test_live_standard_write_conditions_render_exactly() -> None:
     balance = await listed_tool(mcp, "accounts_balance_assert")
     absent = _conditional_then(balance.input_schema, "state", "absent")
     present = _conditional_else(balance.input_schema, "state", "absent")
-    assert _forbidden_fields(absent) == {"amount"}
+    assert _forbidden_fields(absent) == {"amount", "notes"}
     assert set(present["required"]) == {"amount"}
     assert present["properties"]["amount"] == {"not": {"type": "null"}}
     assert _forbidden_fields(present) == {"confirmation_token"}
@@ -1104,7 +1113,7 @@ def test_balance_assertion_amount_matches_decimal_18_2_extrema() -> None:
 async def test_balance_assertion_coarse_rejects_non_json_decimal_boundaries(
     amount: object,
 ) -> None:
-    mcp = isolated_server(register_accounts_coarse_writes)
+    mcp = isolated_server(register_accounts_tools)
 
     response = await call_tool_raw(
         mcp,
@@ -1123,7 +1132,7 @@ async def test_balance_assertion_coarse_transport_and_public_actor(
     mcp_db: object,
 ) -> None:
     captured: list[dict[str, Any]] = []
-    mcp = isolated_server(register_accounts_coarse_writes)
+    mcp = isolated_server(register_accounts_tools)
 
     with patch("moneybin.mcp.decorator.write_privacy_event", captured.append):
         response = await call_tool_raw(
@@ -1428,8 +1437,15 @@ def test_merchant_states_accept_complete_targets() -> None:
         "state": "absent",
         "merchant_id": "merchant_1",
     })
+    renamed = adapter.validate_python({
+        "kind": "merchant",
+        "state": "present",
+        "merchant_id": "merchant_1",
+        "canonical_name": "Cafe",
+    })
     assert isinstance(present, MerchantStateRequest)
     assert isinstance(absent, MerchantStateRequest)
+    assert isinstance(renamed, MerchantStateRequest)
     assert present.state == "present"
     assert absent.state == "absent"
 
@@ -1439,9 +1455,11 @@ def test_merchant_schema_advertises_state_requirements() -> None:
         TypeAdapter(TaxonomyStateRequest).json_schema(),
         "merchant",
     )
-    present = _conditional_then(schema, "state", "present")
     absent = _conditional_then(schema, "state", "absent")
-    assert set(present["required"]) == {"raw_pattern", "canonical_name"}
+    assert set(_merchant_without_id(schema)["required"]) == {
+        "raw_pattern",
+        "canonical_name",
+    }
     assert set(absent["required"]) == {"merchant_id"}
     assert _forbidden_fields(absent) == {
         "raw_pattern",
@@ -1583,17 +1601,17 @@ def test_rule_schema_advertises_state_requirements_and_derived_name() -> None:
     assert "deterministic name" in schema["description"]
 
 
-def test_proposed_rule_fixture_uses_the_contract_target_state() -> None:
-    cases = json.loads(EVAL_CASES_PATH.read_text())
-    case = next(row for row in cases if row["id"] == "categorization-rule-and-review")
-    arguments = case["expectations"]["standard-47"]["calls"][0]["arguments"]
-    target = arguments["rules"][0]
+def test_rule_target_accepts_a_minimal_present_rule() -> None:
+    validated = CategorizationRuleTarget.model_validate({
+        "kind": "rule",
+        "matcher": {"type": "contains", "value": "DEMO MARKET"},
+        "category": "Groceries",
+        "priority": 100,
+        "state": "present",
+    })
 
-    assert target["state"] == "present"
-    assert "matcher" in target
-    assert "match" not in target
-    validated = CategorizationRuleTarget.model_validate(target)
     assert validated.kind == "rule"
+    assert validated.state == "present"
     assert validated.priority == 100
 
 

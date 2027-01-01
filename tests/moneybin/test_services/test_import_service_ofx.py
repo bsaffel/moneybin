@@ -16,6 +16,7 @@ from moneybin.extractors.ofx.extractor import (
 )
 from moneybin.extractors.pdf.identity import derive_pdf_account_identity
 from moneybin.repositories.import_log_repo import ImportLogRepo
+from moneybin.services.import_request import ImportRequest
 from moneybin.services.import_service import ImportService
 from tests.import_helpers import import_answering_gate
 
@@ -30,7 +31,6 @@ def test_ofx_and_pdf_share_normalized_full_number_scope() -> None:
     )
     [ofx] = ofx_source_accounts(SimpleNamespace(accounts=[account]), "bank")
     pdf = derive_pdf_account_identity(
-        issuer="Bank",
         identifier="ab-12 34",
         document_sha256="a" * 64,
         identifier_is_complete=True,
@@ -69,7 +69,7 @@ class TestImportOFXBatchLifecycle:
 
         assert result.transactions > 0
 
-        history = ImportLogRepo(db).get_import_history(limit=5)
+        history = ImportLogRepo(db).get_import_history_page(limit=5).records
         ofx_imports = [h for h in history if h["source_type"] == "ofx"]
         assert len(ofx_imports) >= 1
         latest = ofx_imports[0]
@@ -131,7 +131,7 @@ class TestImportOFXBatchLifecycle:
         db.execute(
             """
             INSERT INTO raw.ofx_transactions
-                (source_transaction_id, account_id, transaction_type,
+                (source_transaction_id, source_account_key, transaction_type,
                  date_posted, date_posted_source_date, amount, payee, source_file, source_type)
             VALUES ('SHAREDFITID999', '4242', 'DEBIT', TIMESTAMP '2025-11-19',
                     DATE '2025-11-19', -0.39, 'FOREIGN TRANSACTION FEE', ?, 'ofx')
@@ -164,7 +164,7 @@ class TestImportOFXBatchLifecycle:
         service = ImportService(db)
         import_answering_gate(service, fixture, refresh=False)
 
-        history = ImportLogRepo(db).get_import_history(limit=5)
+        history = ImportLogRepo(db).get_import_history_page(limit=5).records
         latest = [h for h in history if h["source_type"] == "ofx"][0]
         import_id = latest["import_id"]
         assert isinstance(import_id, str)
@@ -225,10 +225,10 @@ class TestImportOFXBatchLifecycle:
 
         service = ImportService(db)
         import_answering_gate(service, fixture, refresh=False)
-        service.import_file(fixture, refresh=False, force=True)
+        service.import_file(fixture, ImportRequest(force=True), refresh=False)
 
         canonical = str(fixture.resolve())
-        history = ImportLogRepo(db).get_import_history(limit=10)
+        history = ImportLogRepo(db).get_import_history_page(limit=10).records
         ofx_for_file = [
             h
             for h in history
@@ -320,14 +320,14 @@ class TestImportOFXRevertPreservesSameInstitutionSibling:
         # but different <ACCTID> (1111 vs 4242) -- same institution, two
         # distinct accounts/statements.
         import_answering_gate(service, first, refresh=False)
-        history = ImportLogRepo(db).get_import_history(limit=5)
+        history = ImportLogRepo(db).get_import_history_page(limit=5).records
         first_import_id = [h for h in history if h["source_type"] == "ofx"][0][
             "import_id"
         ]
         assert isinstance(first_import_id, str)
 
         import_answering_gate(service, second, refresh=False)
-        history = ImportLogRepo(db).get_import_history(limit=5)
+        history = ImportLogRepo(db).get_import_history_page(limit=5).records
         ofx_imports = [h for h in history if h["source_type"] == "ofx"]
         assert len(ofx_imports) == 2
         second_import_id = next(
@@ -556,7 +556,7 @@ class TestExtractionParsesTheHashedBytes:
         # which is the very swap this test exists to keep out of the rows.
         # "1111" is sample_minimal.ofx's <ACCTID>; the replacement's is 4242.
         ImportService(db).import_file(
-            target, refresh=False, account_bindings={"1111": "new"}
+            target, ImportRequest(account_bindings={"1111": "new"}), refresh=False
         )
 
         loaded = {

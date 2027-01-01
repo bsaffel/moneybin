@@ -27,6 +27,7 @@ import time_machine
 from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import UserError
+from moneybin.matching.engine import MatchResult, MatchRunError
 from moneybin.orchestration.refresh import (
     RefreshResult,
     # The step's own branches are the subject of the last section in this file.
@@ -38,8 +39,8 @@ from moneybin.orchestration.refresh import (
     refresh,
     step_outcome,
 )
+from moneybin.privacy.payloads.merchants import MerchantLinksRunPayload
 from moneybin.services import matching_service
-from moneybin.services.merchant_resolver import HarvestResult
 from moneybin.services.rate_backfill import (
     RateBackfillNotReadyError,
     RateBackfillResult,
@@ -57,31 +58,11 @@ def _make_apply_result(applied: bool = True) -> ApplyResult:
     )
 
 
-def _match_double(**overrides: Any) -> MagicMock:
-    """A ``MatchResult`` stand-in whose counts are real ints.
-
-    The counts are spelled out rather than left to attribute auto-creation:
-    they land in ``StageOutcome.counts``, typed ``Mapping[str, int]``, so a
-    bare ``MagicMock`` attribute puts a mock object where a count belongs and
-    every assertion comparing one to a number passes on identity alone.
-    """
-    attrs: dict[str, Any] = {
-        "has_matches": False,
-        "has_pending": False,
-        "auto_merged": 0,
-        "pending_review": 0,
-        "pending_transfers": 0,
-        "transfers_retired": 0,
-    }
-    attrs.update(overrides)
-    return MagicMock(**attrs)
-
-
 @pytest.fixture
 def patched_services() -> Iterator[dict[str, MagicMock]]:
     """Patch all refresh backends and yield handles for call inspection."""
     gsheet_pull = MagicMock(return_value=[])
-    matcher_run = MagicMock(return_value=_match_double())
+    matcher_run = MagicMock(return_value=MatchResult())
     transform_apply = MagicMock(return_value=_make_apply_result(applied=True))
     restate_models = MagicMock(return_value=_make_apply_result(applied=True))
     categorize_pending = MagicMock(
@@ -93,6 +74,7 @@ def patched_services() -> Iterator[dict[str, MagicMock]]:
             "source_category_map": 0,
         }
     )
+    coverage = MagicMock(return_value={"total": 0, "categorized": 0})
     auto_stats = MagicMock(return_value=MagicMock(pending_proposals=0))
     identity = MagicMock(
         return_value=(StageOutcome(step="identity", ran=True), ()),
@@ -123,7 +105,10 @@ def patched_services() -> Iterator[dict[str, MagicMock]]:
         ),
         patch(
             "moneybin.services.categorization.CategorizationService",
-            return_value=MagicMock(categorize_pending=categorize_pending),
+            return_value=MagicMock(
+                orchestrator=MagicMock(categorize_pending=categorize_pending),
+                queries=MagicMock(categorization_stats=coverage),
+            ),
         ),
         patch(
             "moneybin.services.auto_rule_service.AutoRuleService",
@@ -141,6 +126,7 @@ def patched_services() -> Iterator[dict[str, MagicMock]]:
             "transform_apply": transform_apply,
             "restate_models": restate_models,
             "categorize_pending": categorize_pending,
+            "coverage": coverage,
             "auto_stats": auto_stats,
             "identity": identity,
         }
@@ -165,7 +151,7 @@ def patch_all_refresh_stages(monkeypatch: pytest.MonkeyPatch, calls: list[str]) 
         # passing the wrong one into a swallowed TypeError on the catch-all
         # branch, which reads as a matcher crash rather than a broken call.
         calls.append("match")
-        return _match_double()
+        return MatchResult()
 
     def _transform(_db: Database) -> Any:
         service = MagicMock()
@@ -279,7 +265,7 @@ def test_refresh_reports_what_the_matcher_found(
     caller that triggers one — the post-merge re-match especially — has to be
     able to tell the user what it did.
     """
-    patched_services["matcher_run"].return_value = _match_double(
+    patched_services["matcher_run"].return_value = MatchResult(
         auto_merged=2, pending_review=5, pending_transfers=1
     )
 
@@ -387,6 +373,33 @@ def test_refresh_categorizer_crash_populates_the_categorize_stage_error(
     assert stage.error is not None
     assert "cat boom" not in stage.error
     assert result.applied is True
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("stats", "expected"),
+    [
+        ({"total": 8, "categorized": 6, "by_user": 2}, 0.5),
+        ({"total": 4, "categorized": 4}, 1.0),
+        ({"total": 0, "categorized": 0}, None),
+    ],
+)
+def test_refresh_records_how_much_was_categorized_without_the_user(
+    patched_services: dict[str, MagicMock],
+    monkeypatch: pytest.MonkeyPatch,
+    stats: dict[str, int],
+    expected: float | None,
+) -> None:
+    from moneybin.metrics import registry
+
+    gauge = MagicMock()
+    monkeypatch.setattr(registry, "CATEGORIZATION_AUTO_RATE", gauge)
+    patched_services["coverage"].return_value = stats
+
+    refresh(MagicMock())
+
+    recorded = [call.args[0] for call in gauge.set.call_args_list]
+    assert recorded == ([] if expected is None else [expected])
 
 
 @pytest.mark.unit
@@ -662,7 +675,7 @@ def test_match_restates_its_decisions_only_when_no_transform_follows(
         restate: bool = True,
     ) -> Any:
         restates.append(restate)
-        return _match_double()
+        return MatchResult()
 
     monkeypatch.setattr(matching_service.MatchingService, "run", _match)
 
@@ -694,12 +707,12 @@ def test_identity_failure_does_not_prevent_other_domain(
         calls.append("accounts")
         raise RuntimeError(sensitive_error)
 
-    def _merchants_run() -> HarvestResult:
+    def _merchants_run() -> MerchantLinksRunPayload:
         calls.append("merchants")
         # Mirrors the real return type: refresh reads `.conflicts` to decide
         # whether to surface a review notice, so a bare None here would only
         # pass by accident.
-        return HarvestResult(bound=0, conflicts=0)
+        return MerchantLinksRunPayload(bound=0, conflicts=0)
 
     accounts_run = MagicMock(side_effect=_accounts_run)
     merchants_run = MagicMock(side_effect=_merchants_run)
@@ -1113,9 +1126,9 @@ def test_refresh_steps_canonical_order_enforced(
         call_log.append("gsheet")
         return []
 
-    def _match_side(*a: Any, **kw: Any) -> MagicMock:
+    def _match_side(*a: Any, **kw: Any) -> MatchResult:
         call_log.append("match")
-        return _match_double()
+        return MatchResult()
 
     def _transform_side(*a: Any, **kw: Any) -> ApplyResult:
         call_log.append("transform")
@@ -1185,9 +1198,9 @@ def test_refresh_step_order_puts_gsheet_before_match(
         call_log.append("gsheet")
         return []
 
-    def _match_side(*a: Any, **kw: Any) -> MagicMock:
+    def _match_side(*a: Any, **kw: Any) -> MatchResult:
         call_log.append("match")
-        return _match_double()
+        return MatchResult()
 
     patched_services["gsheet_pull"].side_effect = _gsheet_side
     patched_services["matcher_run"].side_effect = _match_side
@@ -1223,8 +1236,6 @@ def test_refresh_reports_retirements_a_crashed_match_step_already_committed() ->
     genuinely reversed while ``run()`` never returns its ``MatchResult``.
     Reporting zero there describes a decision of the user's as untouched.
     """
-    from moneybin.matching.engine import MatchResult, MatchRunError
-
     with patch.object(
         matching_service.MatchingService,
         "run",
@@ -1251,8 +1262,6 @@ def test_refresh_reports_decisions_a_crashed_match_step_already_committed() -> N
     it suppresses the duplicate side of a transaction. Reporting zero auto-merges
     there tells the caller the ledger is unchanged when it is not.
     """
-    from moneybin.matching.engine import MatchResult, MatchRunError
-
     with patch.object(
         matching_service.MatchingService,
         "run",
@@ -1282,8 +1291,6 @@ def test_refresh_does_not_call_a_late_view_failure_a_skipped_match_step() -> Non
     one that hides the reversal. Only a failure that reaches ``run()`` unwrapped
     is the first-load precondition.
     """
-    from moneybin.matching.engine import MatchResult, MatchRunError
-
     with patch.object(
         matching_service.MatchingService,
         "run",
@@ -1312,8 +1319,6 @@ def test_refresh_keeps_a_crashed_matchers_cause_out_of_its_error_field() -> None
     cause on the wrong side of the boundary the direct matcher surfaces already
     hold.
     """
-    from moneybin.matching.engine import MatchResult, MatchRunError
-
     cause = RuntimeError("Binder Error: no column named acct_1098 in /Users/x/db")
     with patch.object(
         matching_service.MatchingService,
@@ -1364,7 +1369,7 @@ def test_refresh_keeps_a_crashed_categorizers_cause_out_of_its_error_field() -> 
     from moneybin.services import categorization
 
     with patch.object(
-        categorization.CategorizationService,
+        categorization.CategorizationOrchestrator,
         "categorize_pending",
         side_effect=RuntimeError("row 4412 amount -2412.55 failed /Users/x/db"),
     ):
@@ -1647,7 +1652,7 @@ def test_identity_step_reports_what_both_domains_bound(
     """Both identity services return a count, and both were being thrown away.
 
     ``AccountLinksService.run`` returns an int and ``MerchantLinksService.run``
-    a ``HarvestResult``; the step's loop called each for its side effect and
+    a ``MerchantLinksRunPayload``; the step's loop called each for its side effect and
     kept only the labels of the ones that raised, so a clean pass had no
     observable outcome at all.
     """
@@ -1657,7 +1662,7 @@ def test_identity_step_reports_what_both_domains_bound(
 
     def _merchants(_db: Database) -> MagicMock:
         return MagicMock(
-            run=MagicMock(return_value=HarvestResult(bound=12, conflicts=3))
+            run=MagicMock(return_value=MerchantLinksRunPayload(bound=12, conflicts=3))
         )
 
     monkeypatch.setattr(
@@ -1692,7 +1697,7 @@ def test_identity_step_keeps_the_healthy_domain_s_count_when_the_other_fails(
 
     def _merchants(_db: Database) -> MagicMock:
         return MagicMock(
-            run=MagicMock(return_value=HarvestResult(bound=12, conflicts=0))
+            run=MagicMock(return_value=MerchantLinksRunPayload(bound=12, conflicts=0))
         )
 
     monkeypatch.setattr(
@@ -1749,13 +1754,10 @@ def test_refresh_reports_what_the_matcher_examined_as_a_stage(
     the matcher never saw, so a match stage reporting the sum would be claiming
     a number the matcher did not produce.
     """
-    patched_services["matcher_run"].return_value = _match_double(
-        has_matches=True,
-        has_pending=True,
+    patched_services["matcher_run"].return_value = MatchResult(
         auto_merged=4,
         pending_review=2,
         pending_transfers=1,
-        summary=MagicMock(return_value="4 auto-merged, 2 pending"),
     )
 
     result = refresh(db=MagicMock(spec=Database), steps=["match", "transform"])

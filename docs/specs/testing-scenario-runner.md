@@ -92,7 +92,7 @@ The SQLMesh-catalog bug is one symptom, not the thesis. The runner exists for th
 5. Each scenario run uses a fresh encrypted DuckDB in a temp directory. The user's profiles are never touched.
 6. Pipeline steps execute in declared order. Each step is responsible for leaving core in a consistent materialized state when it completes.
 7. The default pipeline is `generate → transform → match → categorize`. Scenarios may override the sequence — e.g., `migration-roundtrip` inserts `migrate` between `transform` and `match`.
-8. Steps execute in-process via the service layer (e.g., `CategorizationService.categorize_items()`, `MatchingService.run()`, `sqlmesh_context()`), not as subprocesses. The runner imports and calls service classes directly against the temp `Database` — the same entrypoints the CLI and MCP tools use.
+8. Steps execute in-process via the service layer (e.g., `CategorizationOrchestrator.categorize_items()`, `MatchingService.run()`, `sqlmesh_context()`), not as subprocesses. The runner imports and calls service classes directly against the temp `Database` — the same entrypoints the CLI and MCP tools use.
 9. Specific assertions may shell out to subprocesses when verifying cross-process invariants (e.g., encryption key propagation). This is per-assertion, not per-scenario.
 10. Assertions run after the pipeline completes. Each assertion returns a structured `AssertionResult(name, passed, details)` — never a bare bool.
 11. Evaluations run after assertions. Each evaluation returns an `EvaluationResult(name, metric, value, threshold, passed)`. Threshold gating is per-scenario.
@@ -100,7 +100,7 @@ The SQLMesh-catalog bug is one symptom, not the thesis. The runner exists for th
 
 ### Database isolation
 
-13. Each run creates a fresh `tempfile.mkdtemp()` directory, sets `MONEYBIN_HOME` to that path, creates a profile, and initializes an encrypted `Database` with a generated passphrase.
+13. Each run creates a fresh `tempfile.mkdtemp()` directory, sets `MONEYBIN_HOME` to that path, creates a profile, and initializes an encrypted `Database` with a generated key.
 14. All pipeline steps go through `get_database()` and `sqlmesh_context()` — the same primitives the CLI and MCP use. The runner never calls `duckdb.connect()` directly and never instantiates raw `sqlmesh.Context()`.
 15. The temp directory is cleaned up at run end unless `--keep-tmpdir` is set, in which case the path is logged for post-mortem.
 16. Subprocess assertions inherit `MONEYBIN_HOME` and the secret-store env vars so the child process sees the same profile.
@@ -316,7 +316,7 @@ Step names map to in-process callables registered in `tests/scenarios/_runner/st
 | `load_fixtures` | Reads each `setup.fixtures[]` entry; calls the appropriate extractor; writes via `Database.ingest_dataframe()` |
 | `transform` | `with sqlmesh_context() as ctx: ctx.run()` against the temp DB |
 | `match` | `MatchingService(db, settings).run()` — runs same-record dedup (Tier 2b/3) and transfer detection (Tier 4) in one pass; thin wrapper around the existing `TransactionMatcher` primitive in `src/moneybin/matching/`. See §"Service-layer prerequisites." |
-| `categorize` | `CategorizationService(db).categorize_pending()` (method renamed from the originally-planned `categorize_uncategorized_items()` during the service split in PR #155). Auto-rule promotion is part of `categorize_pending()`'s cascade — no separate `apply_pending_auto_rules()` call needed. |
+| `categorize` | `CategorizationService(db).orchestrator.categorize_pending()` (method renamed from the originally-planned `categorize_uncategorized_items()` during the service split in PR #155). Auto-rule promotion is part of `categorize_pending()`'s cascade — no separate `apply_pending_auto_rules()` call needed. |
 | `migrate` | `MigrationRunner(db).run()` against an explicitly-set target version |
 | `transform_via_subprocess` | Shells out to `uv run moneybin transform apply` with the temp profile env |
 
@@ -522,7 +522,7 @@ def run_scenario(scenario: Scenario) -> ScenarioResult:
             create_profile("scenario")
             db = Database(
                 path=Path(tmpdir) / "profiles/scenario/data/moneybin.duckdb",
-                secret_store=GeneratedPassphraseSecretStore(),
+                secret_store=GeneratedKeySecretStore(),
             )
             assert_sqlmesh_catalog_matches(db).raise_if_failed()
             for step in scenario.pipeline:

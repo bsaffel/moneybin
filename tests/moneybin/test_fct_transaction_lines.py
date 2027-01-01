@@ -12,7 +12,7 @@ from decimal import Decimal
 import pytest
 
 from moneybin.database import SQLMESH_ROOT, Database
-from tests.moneybin.db_helpers import create_core_tables
+from tests.moneybin.db_helpers import create_core_tables, ensure_category
 
 pytestmark = pytest.mark.unit
 
@@ -168,11 +168,10 @@ class TestFctTransactionLinesModel:
         # surface in the view because the fact is empty.
         db.execute(
             """
-            INSERT INTO app.transaction_splits
-                (split_id, transaction_id, amount, category, ord, created_by)
-            VALUES ('s_orphan', 'txn_missing', ?, 'Food', 0, 'cli')
+            INSERT INTO app.transaction_splits (split_id, transaction_id, amount, category_id, ord, created_by)
+            VALUES ('s_orphan', 'txn_missing', ?, ?, 0, 'cli')
             """,
-            [Decimal("-10.00")],
+            [Decimal("-10.00"), ensure_category(db, "Food")],
         )
         count = db.execute("SELECT COUNT(*) FROM core.fct_transaction_lines").fetchone()
         assert count == (0,)

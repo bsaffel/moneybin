@@ -1,73 +1,23 @@
-"""Tests for metrics registry definitions."""
+"""Synthetic encryption measurements must not identify a profile or payload."""
 
 import pytest
-from prometheus_client import Counter, Gauge, Histogram
+from prometheus_client import REGISTRY
+
+from moneybin.connectors.sync_encryption_models import DeliveryLimits
+from moneybin.metrics.registry import METRIC_DOMAINS
+from moneybin.privacy.sync_crypto import (
+    SyncCryptoError,
+    decrypt_fragment,
+    generate_identity,
+)
 
 
-class TestMetricDefinitions:
-    """Tests that all expected metrics are defined with correct types and labels."""
-
-    @pytest.fixture(autouse=True)
-    def _fresh_registry(self) -> None:
-        """Placeholder for per-test registry isolation if needed later."""
-
-    @pytest.mark.unit
-    def test_import_records_total_is_counter(self) -> None:
-        from moneybin.metrics.registry import IMPORT_RECORDS_TOTAL
-
-        assert isinstance(IMPORT_RECORDS_TOTAL, Counter)
-
-    @pytest.mark.unit
-    def test_import_records_total_has_source_type_label(self) -> None:
-        from moneybin.metrics.registry import IMPORT_RECORDS_TOTAL
-
-        assert "source_type" in IMPORT_RECORDS_TOTAL._labelnames  # type: ignore[reportPrivateUsage,reportUnknownMemberType] — testing prometheus internals
-
-    @pytest.mark.unit
-    def test_import_duration_is_histogram(self) -> None:
-        from moneybin.metrics.registry import IMPORT_DURATION_SECONDS
-
-        assert isinstance(IMPORT_DURATION_SECONDS, Histogram)
-
-    @pytest.mark.unit
-    def test_import_errors_total_is_counter(self) -> None:
-        from moneybin.metrics.registry import IMPORT_ERRORS_TOTAL
-
-        assert isinstance(IMPORT_ERRORS_TOTAL, Counter)
-
-    @pytest.mark.unit
-    def test_categorization_auto_rate_is_gauge(self) -> None:
-        from moneybin.metrics.registry import CATEGORIZATION_AUTO_RATE
-
-        assert isinstance(CATEGORIZATION_AUTO_RATE, Gauge)
-
-    @pytest.mark.unit
-    def test_mcp_tool_calls_total_is_counter(self) -> None:
-        from moneybin.metrics.registry import MCP_TOOL_CALLS_TOTAL
-
-        assert isinstance(MCP_TOOL_CALLS_TOTAL, Counter)
-
-    @pytest.mark.unit
-    def test_mcp_tool_duration_is_histogram(self) -> None:
-        from moneybin.metrics.registry import MCP_TOOL_DURATION_SECONDS
-
-        assert isinstance(MCP_TOOL_DURATION_SECONDS, Histogram)
-
-    @pytest.mark.unit
-    def test_db_query_duration_is_histogram(self) -> None:
-        from moneybin.metrics.registry import DB_QUERY_DURATION_SECONDS
-
-        assert isinstance(DB_QUERY_DURATION_SECONDS, Histogram)
-
-    @pytest.mark.unit
-    def test_audit_undo_total_is_counter_with_outcome_label(self) -> None:
-        from moneybin.metrics.registry import audit_undo_total
-
-        assert isinstance(audit_undo_total, Counter)
-        assert "outcome" in audit_undo_total._labelnames  # type: ignore[reportPrivateUsage,reportUnknownMemberType] — testing prometheus internals
-
-    @pytest.mark.unit
-    def test_audit_undo_rows_reversed_total_is_counter(self) -> None:
-        from moneybin.metrics.registry import audit_undo_rows_reversed_total
-
-        assert isinstance(audit_undo_rows_reversed_total, Counter)
+@pytest.mark.unit
+def test_encryption_metrics_are_bounded() -> None:
+    labels = {"outcome": "failed"}
+    name = "moneybin_sync_decryption_duration_seconds"
+    before = REGISTRY.get_sample_value(name + "_count", labels) or 0
+    with pytest.raises(SyncCryptoError):
+        decrypt_fragment(b"synthetic-private", generate_identity(), DeliveryLimits())
+    assert REGISTRY.get_sample_value(name + "_count", labels) == before + 1
+    assert METRIC_DOMAINS[name] == "Sync"

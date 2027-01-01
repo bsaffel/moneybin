@@ -1,0 +1,1 @@
+`moneybin system doctor` now checks every table MoneyBin keeps change history for. It used to skip twelve, including notes, tags, splits, merchant and security links, saved export destinations, AI consent grants and manually entered investment events.

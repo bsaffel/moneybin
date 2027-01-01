@@ -43,7 +43,9 @@ Usage: `moneybin profile create [OPTIONS] {name}`
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `--reporting-timezone` | text |  | IANA reporting timezone; fresh headless profiles use UTC. |
+| `--home-currency` | text |  | ISO 4217 home currency, such as USD. New accounts use it when their file states none. If unset, prompts when interactive and stays unset when not. |
 | `--init-inbox / --no-init-inbox` | flag |  | Create the import-inbox layout (\<inbox_root>/\<profile>/{inbox,processed,failed,pending}/; inbox_root defaults to ~/Documents/MoneyBin). If unset, prompts when interactive and skips when not. |
+| `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 
 ## moneybin profile list
 
@@ -71,6 +73,12 @@ Usage: `moneybin profile switch [OPTIONS] {name}`
 |---|---|---|---|
 | `name` | text | yes | Profile name to switch to |
 
+**Options**
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
+
 ## moneybin profile delete
 
 Delete a profile and all its data (database, logs, config).
@@ -88,6 +96,7 @@ Usage: `moneybin profile delete [OPTIONS] {name}`
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `--yes, -y` | flag |  | Skip confirmation prompt |
+| `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 
 ## moneybin profile show
 
@@ -131,3 +140,4 @@ Usage: `moneybin profile set [OPTIONS] {key} {value}`
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `--profile, -p` | text |  | Profile name (defaults to active) |
+| `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |

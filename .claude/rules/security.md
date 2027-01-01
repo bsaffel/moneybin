@@ -71,7 +71,7 @@ conn.execute(f"SELECT * FROM fct_transactions WHERE account_id = '{account_id}'"
 
 ## External Library Exception Wrapping
 
-When catching exceptions from external libraries (keyring, duckdb, argon2, base64):
+When catching exceptions from external libraries (keyring, duckdb):
 
 1. **Read the library docs** for the exact exception type raised — don't guess.
 2. **Wrap at the boundary module**, not in callers. E.g., `SecretStore.delete_key()` catches `keyring.errors.PasswordDeleteError` and raises `SecretNotFoundError`.

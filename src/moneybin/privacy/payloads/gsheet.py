@@ -36,6 +36,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from moneybin.privacy.payloads.imports import ImportCreatedAccount
 from moneybin.privacy.payloads.system import RefreshStageRow
 from moneybin.privacy.taxonomy import DataClass
 from moneybin.protocol.row_set import NO_ROW_SET, row_set
@@ -129,6 +130,7 @@ class GsheetDetection:
     detection_notes: Annotated[list[str] | None, DataClass.DESCRIPTION] = None
 
 
+@row_set(NO_ROW_SET)
 @dataclass(frozen=True, slots=True)
 class GsheetInitialPull:
     """Initial-pull outcome sub-object inside a connect/reconnect result.
@@ -143,6 +145,7 @@ class GsheetInitialPull:
     rows_upserted: Annotated[int | None, DataClass.AGGREGATE] = None
     rows_soft_deleted: Annotated[int | None, DataClass.AGGREGATE] = None
     error: Annotated[str | None, DataClass.DESCRIPTION] = None
+    accounts_created: list[ImportCreatedAccount] = field(default_factory=list)
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,6 +200,7 @@ GsheetConnectCoarsePayload = Annotated[
 # ---------------------------------------------------------------------------
 
 
+@row_set(NO_ROW_SET)
 @dataclass(frozen=True, slots=True)
 class GsheetPullRow:
     """One per-connection pull outcome inside ``GsheetPullPayload.pulls``."""
@@ -208,6 +212,7 @@ class GsheetPullRow:
     rows_soft_deleted: Annotated[int, DataClass.AGGREGATE]
     drift_reason: Annotated[str | None, DataClass.TXN_TYPE]
     error_message: Annotated[str | None, DataClass.DESCRIPTION]
+    accounts_created: list[ImportCreatedAccount] = field(default_factory=list)
 
 
 @row_set("pulls")

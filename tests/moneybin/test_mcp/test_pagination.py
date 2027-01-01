@@ -4,17 +4,25 @@ from __future__ import annotations
 
 import base64
 import json
+from datetime import date
 
 import pytest
 
+from moneybin import error_codes
+from moneybin.errors import UserError
+from moneybin.protocol.envelope import render_period
 from moneybin.protocol.pagination import (
+    CursorRequestMismatchError,
     InvalidKeysetCursorError,
     KeysetPosition,
     compare_keyset,
     decode_keyset_cursor,
     encode_keyset_cursor,
     paginate_keyset,
+    paginate_keyset_from_tail,
+    read_cursor,
     validate_keyset_position,
+    validate_tail_position,
 )
 
 
@@ -36,18 +44,56 @@ def test_keyset_cursor_round_trips_and_binds_namespace_and_scope() -> None:
         after=("2026-07-18", "txn-b"),
         total=87,
     )
-    with pytest.raises(ValueError, match="invalid keyset cursor"):
+    with pytest.raises(CursorRequestMismatchError):
         decode_keyset_cursor(
             cursor,
             namespace="reviews",
             scope={"account_id": "ACC001", "category": None},
         )
-    with pytest.raises(ValueError, match="invalid keyset cursor"):
+    with pytest.raises(CursorRequestMismatchError):
         decode_keyset_cursor(
             cursor,
             namespace="transactions",
             scope={"account_id": "ACC002", "category": None},
         )
+
+
+def test_keyset_cursor_holds_no_filter_text() -> None:
+    cursor = encode_keyset_cursor(
+        namespace="transactions",
+        scope={"description": "private filter"},
+        snapshot=("2026-07-19", "txn-a"),
+        after=("2026-07-18", "txn-b"),
+        total=87,
+    )
+
+    decoded = base64.urlsafe_b64decode(cursor).decode()
+    assert "private filter" not in decoded
+    assert "description" not in decoded
+
+
+def test_a_cursor_sent_with_other_filters_says_so_under_the_tools_code() -> None:
+    cursor = encode_keyset_cursor(
+        namespace="transactions",
+        scope={"text": "coffee"},
+        snapshot=("a",),
+        after=("b",),
+        total=2,
+    )
+
+    with pytest.raises(UserError) as caught:
+        read_cursor(
+            cursor,
+            namespace="transactions",
+            scope={"text": "tea"},
+            invalid=UserError(
+                "Invalid pagination cursor.",
+                code=error_codes.TRANSACTION_CURSOR_INVALID,
+            ),
+        )
+
+    assert caught.value.code == error_codes.TRANSACTION_CURSOR_INVALID
+    assert "different request" in caught.value.message
 
 
 @pytest.mark.parametrize(
@@ -59,20 +105,20 @@ def test_keyset_cursor_round_trips_and_binds_namespace_and_scope() -> None:
             json.dumps({
                 "after": ["2026-07-18", "txn-b"],
                 "namespace": "transactions",
-                "scope": {},
+                "scope": "",
                 "snapshot": ["2026-07-19", "txn-a"],
                 "total": 2,
-                "version": 2,
+                "version": 1,
             }).encode()
         ).decode(),
         base64.urlsafe_b64encode(
             json.dumps({
                 "after": [["nested"]],
                 "namespace": "transactions",
-                "scope": {},
+                "scope": "",
                 "snapshot": ["2026-07-19"],
                 "total": 2,
-                "version": 1,
+                "version": 2,
             }).encode()
         ).decode(),
     ],
@@ -96,10 +142,10 @@ def test_keyset_cursor_rejects_non_finite_float_keys() -> None:
         json.dumps({
             "after": [float("inf"), "decision-a"],
             "namespace": "reviews",
-            "scope": {},
+            "scope": "",
             "snapshot": [float("inf"), "decision-a"],
             "total": 1,
-            "version": 1,
+            "version": 2,
         }).encode()
     ).decode()
     with pytest.raises(ValueError, match="invalid keyset cursor"):
@@ -316,10 +362,10 @@ def test_review_position_rejects_an_inversion_spelled_in_two_iso_forms() -> None
     `2025-06-01 02:00:00` is the later instant but sorts behind the `T` form as
     raw text, so an uncanonicalized guard reads this pair as a continuation.
     """
-    from moneybin.errors import UserError
-    from moneybin.mcp.tools.reviews import (
+    from moneybin.adapters.review_views import (
         _review_position,  # pyright: ignore[reportPrivateUsage]
     )
+    from moneybin.errors import UserError
 
     cursor = encode_keyset_cursor(
         namespace="reviews",
@@ -337,7 +383,7 @@ def test_review_position_rejects_an_inversion_spelled_in_two_iso_forms() -> None
 
 def test_review_position_keeps_the_empty_timestamp_a_page_can_mint() -> None:
     """`_review_ordering` emits "" for a row with no timestamp; it must page."""
-    from moneybin.mcp.tools.reviews import (
+    from moneybin.adapters.review_views import (
         _review_position,  # pyright: ignore[reportPrivateUsage]
     )
 
@@ -364,7 +410,7 @@ def test_balance_position_rejects_an_inversion_spelled_in_two_iso_forms() -> Non
     from moneybin.errors import UserError
     from moneybin.mcp.tools.accounts import (
         _BALANCE_KEY_DIRECTIONS,  # pyright: ignore[reportPrivateUsage]
-        _coarse_position,  # pyright: ignore[reportPrivateUsage]
+        _read_position,  # pyright: ignore[reportPrivateUsage]
     )
 
     cursor = encode_keyset_cursor(
@@ -376,7 +422,7 @@ def test_balance_position_rejects_an_inversion_spelled_in_two_iso_forms() -> Non
     )
 
     with pytest.raises(UserError) as caught:
-        _coarse_position(
+        _read_position(
             cursor,
             tool="accounts_balances",
             view="history",
@@ -460,7 +506,7 @@ def test_balance_position_refuses_a_short_forged_key() -> None:
     from moneybin.errors import UserError
     from moneybin.mcp.tools.accounts import (
         _BALANCE_KEY_DIRECTIONS,  # pyright: ignore[reportPrivateUsage]
-        _coarse_position,  # pyright: ignore[reportPrivateUsage]
+        _read_position,  # pyright: ignore[reportPrivateUsage]
     )
 
     cursor = encode_keyset_cursor(
@@ -472,7 +518,7 @@ def test_balance_position_refuses_a_short_forged_key() -> None:
     )
 
     with pytest.raises(UserError) as caught:
-        _coarse_position(
+        _read_position(
             cursor,
             tool="accounts_balances",
             view="assertions",
@@ -488,7 +534,7 @@ def test_temporal_cursor_offset_equivalence_and_ties() -> None:
     """Equivalent instant keys keep their id tie-breaker across every page."""
     from types import SimpleNamespace
 
-    from moneybin.mcp.tools.reviews import (
+    from moneybin.adapters.review_views import (
         _review_page,  # pyright: ignore[reportPrivateUsage]
         _review_position,  # pyright: ignore[reportPrivateUsage]
     )
@@ -521,12 +567,12 @@ def test_temporal_cursor_offset_equivalence_and_ties() -> None:
 @pytest.mark.parametrize("surface", ["audit", "imports", "reviews"])
 def test_legacy_temporal_cursor_requires_restart(surface: str) -> None:
     """Legacy timestamp scopes cannot silently continue under UTC ordering."""
+    from moneybin.adapters.review_views import (
+        _review_position,  # pyright: ignore[reportPrivateUsage]
+    )
     from moneybin.errors import UserError
     from moneybin.mcp.tools.import_tools import (
         _import_status_position,  # pyright: ignore[reportPrivateUsage]
-    )
-    from moneybin.mcp.tools.reviews import (
-        _review_position,  # pyright: ignore[reportPrivateUsage]
     )
     from moneybin.mcp.tools.system import (
         _audit_position,  # pyright: ignore[reportPrivateUsage]
@@ -566,7 +612,7 @@ def test_noninstant_review_cursor_keeps_legacy_scope(
 ) -> None:
     from typing import Any, cast
 
-    from moneybin.mcp.tools.reviews import (
+    from moneybin.adapters.review_views import (
         _review_position,  # pyright: ignore[reportPrivateUsage]
     )
 
@@ -582,7 +628,7 @@ def test_noninstant_review_cursor_keeps_legacy_scope(
 
 def test_imported_term_history_pages_on_the_term() -> None:
     """Its key opens with a source type, which must not be read as a timestamp."""
-    from moneybin.mcp.tools.reviews import (
+    from moneybin.adapters.review_views import (
         _review_position,  # pyright: ignore[reportPrivateUsage]
         _review_scope,  # pyright: ignore[reportPrivateUsage]
     )
@@ -596,3 +642,82 @@ def test_imported_term_history_pages_on_the_term() -> None:
     )
 
     assert _review_position(cursor, kind="source_categories", status="history")
+
+
+def _tail_page(
+    ids: list[str], *, position: KeysetPosition | None = None
+) -> tuple[list[str], str | None, int]:
+    return paginate_keyset_from_tail(
+        ids,
+        limit=2,
+        key_of=lambda row: (row,),
+        namespace="taxonomy",
+        scope={},
+        position=position,
+    )
+
+
+def test_tail_pages_stop_at_the_last_id_page_one_saw() -> None:
+    page, cursor, total = _tail_page(["d", "b", "a"])
+    assert (page, total) == (["a", "b"], 3)
+    assert cursor is not None
+
+    position = decode_keyset_cursor(cursor, namespace="taxonomy", scope={})
+    # "c" sorts into the unserved range and "e" past the snapshot.
+    assert _tail_page(["a", "b", "c", "d", "e"], position=position) == (
+        ["c", "d"],
+        None,
+        3,
+    )
+    assert _tail_page([]) == ([], None, 0)
+
+
+@pytest.mark.parametrize(
+    ("snapshot", "after"),
+    [(("b",), ("c",)), ((1,), (1,)), (("b", "b"), ("a", "a"))],
+)
+def test_tail_position_rejects_keys_no_page_minted(
+    snapshot: tuple[str | int, ...], after: tuple[str | int, ...]
+) -> None:
+    with pytest.raises(InvalidKeysetCursorError):
+        validate_tail_position(
+            KeysetPosition(snapshot=snapshot, after=after, total=2), key_length=1
+        )
+
+
+def test_read_cursor_reports_a_bad_cursor_with_the_tools_own_code() -> None:
+    invalid = UserError("Bad cursor.", code=error_codes.INFRA_INVALID_INPUT)
+    assert read_cursor(None, namespace="n", scope={}, invalid=invalid) is None
+
+    cursor = encode_keyset_cursor(
+        namespace="n", scope={}, snapshot=("a",), after=("a",), total=1
+    )
+
+    def refuse(position: KeysetPosition) -> KeysetPosition:
+        raise ValueError("internal detail")
+
+    for value, check in (("not-base64", None), (cursor, refuse)):
+        with pytest.raises(UserError) as raised:
+            read_cursor(
+                value,
+                namespace="n",
+                scope={},
+                invalid=invalid,
+                check=check,
+            )
+        assert raised.value is invalid
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "expected"),
+    [
+        (date(2026, 1, 1), date(2026, 2, 1), "2026-01-01 to 2026-02-01"),
+        (date(2026, 1, 1), None, "from 2026-01-01"),
+        (None, date(2026, 2, 1), "through 2026-02-01"),
+        (None, None, None),
+    ],
+)
+def test_render_period_names_the_bounds_it_has(
+    start: date | None, end: date | None, expected: str | None
+) -> None:
+    assert render_period(start, end) == expected

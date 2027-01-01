@@ -16,9 +16,6 @@ import pytest
 from moneybin.database import Database
 from moneybin.repositories.tabular_formats_repo import TabularFormatsRepo
 from tests.moneybin.test_repositories.conftest import audit_rows_for as _audit_rows_for
-from tests.moneybin.test_repositories.conftest import metric_for
-
-_metric = metric_for("tabular_formats")
 
 
 def _set(repo: TabularFormatsRepo, **overrides: Any) -> Any:
@@ -48,7 +45,6 @@ def _set(repo: TabularFormatsRepo, **overrides: Any) -> Any:
 
 def test_set_writes_row_and_audit_row(db: Database) -> None:
     repo = TabularFormatsRepo(db)
-    before_metric = _metric("tabular_format.set")
 
     event = _set(repo)
     assert event.target_id == "chase_credit"
@@ -75,8 +71,6 @@ def test_set_writes_row_and_audit_row(db: Database) -> None:
         "amount": "Amount",
     }
     assert actor == "cli"
-
-    assert _metric("tabular_format.set") - before_metric == 1.0
 
 
 def test_set_records_parent_audit_id(db: Database) -> None:

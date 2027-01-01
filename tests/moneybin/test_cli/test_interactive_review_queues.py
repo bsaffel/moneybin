@@ -3,6 +3,7 @@
 from collections.abc import Generator
 from contextlib import nullcontext
 from dataclasses import replace
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -27,7 +28,11 @@ from moneybin.services.categorization import (
     CategorizationService,
 )
 from moneybin.services.review_queues import REVIEW_QUEUES
-from tests.moneybin.db_helpers import create_core_tables
+from tests.moneybin.db_helpers import (
+    add_user_categories,
+    create_core_tables,
+    ensure_category,
+)
 
 
 @pytest.fixture
@@ -48,6 +53,7 @@ def _choosing(*answers: str):  # a patch object
 
 
 def _conflict(db: Database) -> ReviewItem:
+    add_user_categories(db, "Food & Drink", "Travel")
     service = CategorizationService(db)
     for category in ("Food & Drink", "Travel"):
         service.create_rules(
@@ -69,8 +75,8 @@ def _conflict(db: Database) -> ReviewItem:
 
 def _active_rules(db: Database) -> list[tuple[str, int]]:
     return db.execute(
-        "SELECT category, priority FROM app.categorization_rules "
-        "WHERE is_active ORDER BY priority"
+        "SELECT category, priority FROM app.categorization_rules JOIN core.dim_categories USING (category_id) "
+        "WHERE categorization_rules.is_active ORDER BY priority"
     ).fetchall()
 
 
@@ -95,10 +101,11 @@ def _term(db: Database) -> ReviewItem:
 
 def _suggested_rule(db: Database, pattern: str = "ACME COFFEE") -> ReviewItem:
     db.execute(
-        "INSERT INTO app.proposed_rules (proposed_rule_id, merchant_pattern, "
-        "match_type, category, trigger_count, sample_txn_ids) "
-        "VALUES ('proposal', ?, 'contains', 'Food & Drink', 3, ['t1'])",
-        [pattern],
+        """
+        INSERT INTO app.proposed_rules (proposed_rule_id, merchant_pattern, match_type, category_id, trigger_count, sample_txn_ids)
+        VALUES ('proposal', ?, 'contains', ?, 3, ['t1'])
+        """,
+        [pattern, ensure_category(db, "Food & Drink")],
     )
     (item,) = load_items("auto-rules")
     return item
@@ -159,14 +166,14 @@ def test_imported_term_maps_to_a_new_category(
 def test_imported_term_maps_to_the_chosen_category(
     review_db: Database, policy: TerminalPolicy
 ) -> None:
-    category_id = CategorizationService(review_db).create_category(
+    category_id = CategorizationService(review_db).applier.create_category(
         "Coffee", actor="test"
     )
     item = _term(review_db)
     with _choosing(category_id):
         assert apply_decision(item, "map", policy)
 
-    (mapping,) = CategorizationService(review_db).list_source_term_mappings()
+    (mapping,) = CategorizationService(review_db).queries.list_source_term_mappings()
     assert mapping.category_id == category_id
 
 
@@ -176,7 +183,7 @@ def test_ignored_term_leaves_the_queue(
     item = _term(review_db)
     assert apply_decision(item, "ignore", policy)
 
-    (mapping,) = CategorizationService(review_db).list_source_term_mappings()
+    (mapping,) = CategorizationService(review_db).queries.list_source_term_mappings()
     assert mapping.category_id is None
     assert load_items("source-categories") == []
 
@@ -184,7 +191,7 @@ def test_ignored_term_leaves_the_queue(
 def test_taken_category_name_leaves_the_term_pending(
     review_db: Database, policy: TerminalPolicy, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    CategorizationService(review_db).create_category("Coffee", actor="test")
+    CategorizationService(review_db).applier.create_category("Coffee", actor="test")
     item = _term(review_db)
     with (
         patch.object(interactive_review.typer, "prompt", return_value="Coffee"),
@@ -201,8 +208,14 @@ def test_term_saved_before_a_failed_sweep_counts_as_saved(
 ) -> None:
     item = _term(review_db)
     failure = UserError("sweep", code=error_codes.REFRESH_CATEGORIZE_FAILED)
+    save = CategorizationService.resolve_source_term
+
+    def save_then_fail(service: CategorizationService, **kwargs: Any) -> None:
+        save(service, **kwargs)
+        raise failure
+
     with (
-        patch.object(CategorizationService, "resolve_source_term", side_effect=failure),
+        patch.object(CategorizationService, "resolve_source_term", save_then_fail),
         pytest.raises(SavedDecisionError) as saved,
     ):
         apply_decision(item, "ignore", policy)
@@ -280,7 +293,10 @@ def test_changed_item_is_not_decided(
     review_db: Database, policy: TerminalPolicy, capsys: pytest.CaptureFixture[str]
 ) -> None:
     item = _suggested_rule(review_db)
-    review_db.execute("UPDATE app.proposed_rules SET category = 'Travel'")
+    review_db.execute(
+        "UPDATE app.proposed_rules SET category_id = ?",
+        [ensure_category(review_db, "Travel")],
+    )
 
     assert not apply_decision(item, "accept", policy)
     assert "no decision saved" in capsys.readouterr().err

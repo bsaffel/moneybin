@@ -20,6 +20,8 @@ from unittest.mock import MagicMock
 import pytest
 
 from moneybin.database import Database
+from moneybin.repositories.profile_settings_repo import ProfileSettingsRepo
+from moneybin.services.import_request import ImportRequest
 from moneybin.services.import_service import ImportService
 
 _FIXTURES = Path(__file__).parent.parent / "fixtures"
@@ -73,24 +75,27 @@ def test_the_mint_report_names_the_account_the_way_dim_accounts_does(
     The tool's own ``actions[]`` tells the agent to report ``accounts_created``
     to the user, so a label that no later surface can reproduce is worse than
     no label: it is the first thing a new user is told about an account, and
-    ``accounts`` then answers under a different name.
+    ``accounts`` then answers under a different name. The same holds for the
+    currency, which nobody was asked about.
     """
     db = _build_db(tmp_path, monkeypatch)
+    ProfileSettingsRepo(db).set_home_currency("GBP", actor="test")
     result = ImportService(db).import_file(
         make_file(tmp_path),
+        ImportRequest(confirm=True, **import_kwargs),
         refresh=True,
-        confirm=True,
         actor_kind="human",
-        **import_kwargs,
     )
     assert result.accounts_created, f"{channel}: minted nothing to compare"
     stored = {
-        str(row[0]): str(row[1])
+        str(row[0]): (row[1], row[2])
         for row in db.execute(
-            "SELECT account_id, account_name FROM core.dim_accounts"
+            "SELECT account_id, account_name, currency_code FROM core.dim_accounts"
         ).fetchall()
     }
-    reported = {a.account_id: a.account_name for a in result.accounts_created}
+    reported = {
+        a.account_id: (a.account_name, a.currency_code) for a in result.accounts_created
+    }
     assert reported == {account_id: stored[account_id] for account_id in reported}, (
         f"{channel}: the mint report disagrees with core.dim_accounts"
     )
@@ -134,10 +139,9 @@ def _import(db: Database, path: Path, **kwargs: Any) -> Any:
     return import_answering_gate(
         ImportService(db),
         path,
+        ImportRequest(confirm=True, **kwargs),
         refresh=True,
-        confirm=True,
         actor_kind="human",
-        **kwargs,
     )
 
 

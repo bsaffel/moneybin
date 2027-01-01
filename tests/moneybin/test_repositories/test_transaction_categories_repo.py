@@ -19,9 +19,16 @@ from moneybin.repositories.transaction_categories_repo import (
     TransactionCategoriesRepo,
 )
 from tests.moneybin.test_repositories.conftest import audit_rows_for as _audit_rows_for
-from tests.moneybin.test_repositories.conftest import metric_for
 
-_metric = metric_for("transaction_categories")
+
+@pytest.fixture(autouse=True)
+def _categories(db: Database) -> None:  # pyright: ignore[reportUnusedFunction]
+    """Undo restores a row only while the category it names exists."""
+    db.execute(
+        "INSERT INTO app.user_categories (category_id, category) VALUES "
+        "('dining', 'Dining'), ('coffee', 'Coffee'), ('shopping', 'Shopping'), "
+        "('cat-dining', 'Restaurants')"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -31,57 +38,49 @@ _metric = metric_for("transaction_categories")
 
 def test_set_upserts_and_audits(db: Database) -> None:
     repo = TransactionCategoriesRepo(db)
-    before_metric = _metric("category.set")
 
     event = repo.set(
         "txn1",
-        category="Dining",
-        subcategory="Coffee",
-        category_id=None,
+        category_id="coffee",
         categorized_by="user",
         actor="cli",
     )
     assert event.target_id == "txn1"
 
     row = db.conn.execute(
-        "SELECT category, subcategory, categorized_by "
+        "SELECT category_id, categorized_by "
         "FROM app.transaction_categories WHERE transaction_id = ?",
         ["txn1"],
     ).fetchone()
-    assert row == ("Dining", "Coffee", "user")
+    assert row == ("coffee", "user")
 
     audit = _audit_rows_for(db, "txn1")
     assert len(audit) == 1
     assert audit[0][0] == "category.set"
     assert audit[0][4] is None  # before
     after = json.loads(audit[0][5])
-    assert after["category"] == "Dining"
+    assert after["category_id"] == "coffee"
     assert after["categorized_by"] == "user"
     assert audit[0][6] == "cli"
-    assert _metric("category.set") - before_metric == 1.0
 
 
 def test_set_overwrite_captures_full_before_row(db: Database) -> None:
     repo = TransactionCategoriesRepo(db)
     repo.set(
         "txn2",
-        category="Dining",
-        subcategory=None,
-        category_id=None,
+        category_id="dining",
         categorized_by="user",
         actor="cli",
     )
     repo.set(
         "txn2",
-        category="Groceries",
-        subcategory=None,
-        category_id=None,
+        category_id="groceries",
         categorized_by="user",
         actor="cli",
     )
     second = _audit_rows_for(db, "txn2")[1]
-    assert json.loads(second[4])["category"] == "Dining"  # full prior row
-    assert json.loads(second[5])["category"] == "Groceries"
+    assert json.loads(second[4])["category_id"] == "dining"  # full prior row
+    assert json.loads(second[5])["category_id"] == "groceries"
 
 
 def test_set_preserves_merchant_and_rule_on_user_overwrite(db: Database) -> None:
@@ -90,9 +89,7 @@ def test_set_preserves_merchant_and_rule_on_user_overwrite(db: Database) -> None
     repo = TransactionCategoriesRepo(db)
     repo.upsert_guarded(
         "txn3",
-        category="Dining",
-        subcategory=None,
-        category_id=None,
+        category_id="dining",
         categorized_by="rule",
         merchant_id="m1",
         rule_id="r1",
@@ -101,18 +98,16 @@ def test_set_preserves_merchant_and_rule_on_user_overwrite(db: Database) -> None
     )
     repo.set(
         "txn3",
-        category="Groceries",
-        subcategory=None,
-        category_id=None,
+        category_id="groceries",
         categorized_by="user",
         actor="cli",
     )
     row = db.conn.execute(
-        "SELECT category, categorized_by, merchant_id, rule_id "
+        "SELECT category_id, categorized_by, merchant_id, rule_id "
         "FROM app.transaction_categories WHERE transaction_id = ?",
         ["txn3"],
     ).fetchone()
-    assert row == ("Groceries", "user", "m1", "r1")
+    assert row == ("groceries", "user", "m1", "r1")
 
 
 # ---------------------------------------------------------------------------
@@ -124,9 +119,7 @@ def test_upsert_guarded_writes_when_no_existing_row(db: Database) -> None:
     repo = TransactionCategoriesRepo(db)
     event = repo.upsert_guarded(
         "txn4",
-        category="Dining",
-        subcategory=None,
-        category_id=None,
+        category_id="dining",
         categorized_by="ai",
         merchant_id="m9",
         rule_id=None,
@@ -143,18 +136,14 @@ def test_upsert_guarded_skipped_by_lower_priority(db: Database) -> None:
     repo = TransactionCategoriesRepo(db)
     repo.set(
         "txn5",
-        category="Dining",
-        subcategory=None,
-        category_id=None,
+        category_id="dining",
         categorized_by="user",
         actor="cli",
     )
     # ai (priority 7) cannot overwrite user (priority 1).
     event = repo.upsert_guarded(
         "txn5",
-        category="Groceries",
-        subcategory=None,
-        category_id=None,
+        category_id="groceries",
         categorized_by="ai",
         merchant_id=None,
         rule_id=None,
@@ -163,11 +152,11 @@ def test_upsert_guarded_skipped_by_lower_priority(db: Database) -> None:
     )
     assert event is None  # precedence-skipped → no mutation, no audit
     row = db.conn.execute(
-        "SELECT category, categorized_by FROM app.transaction_categories "
+        "SELECT category_id, categorized_by FROM app.transaction_categories "
         "WHERE transaction_id = ?",
         ["txn5"],
     ).fetchone()
-    assert row == ("Dining", "user")
+    assert row == ("dining", "user")
     # Only the original user set emitted audit; the skipped write did not.
     assert [r[0] for r in _audit_rows_for(db, "txn5")] == ["category.set"]
 
@@ -176,9 +165,7 @@ def test_upsert_guarded_overwrites_lower_priority_existing(db: Database) -> None
     repo = TransactionCategoriesRepo(db)
     repo.upsert_guarded(
         "txn6",
-        category="A",
-        subcategory=None,
-        category_id=None,
+        category_id="a",
         categorized_by="ai",  # priority 7
         merchant_id=None,
         rule_id=None,
@@ -187,9 +174,7 @@ def test_upsert_guarded_overwrites_lower_priority_existing(db: Database) -> None
     )
     event = repo.upsert_guarded(
         "txn6",
-        category="B",
-        subcategory=None,
-        category_id=None,
+        category_id="b",
         categorized_by="rule",  # priority 2 — higher authority, overwrites
         merchant_id=None,
         rule_id="r2",
@@ -198,11 +183,11 @@ def test_upsert_guarded_overwrites_lower_priority_existing(db: Database) -> None
     )
     assert event is not None
     row = db.conn.execute(
-        "SELECT category, categorized_by FROM app.transaction_categories "
+        "SELECT category_id, categorized_by FROM app.transaction_categories "
         "WHERE transaction_id = ?",
         ["txn6"],
     ).fetchone()
-    assert row == ("B", "rule")
+    assert row == ("b", "rule")
 
 
 def test_upsert_guarded_many_preserves_precedence_and_row_grain_audits(
@@ -212,17 +197,13 @@ def test_upsert_guarded_many_preserves_precedence_and_row_grain_audits(
     repo = TransactionCategoriesRepo(db)
     repo.set(
         "protected",
-        category="Dining",
-        subcategory=None,
-        category_id=None,
+        category_id="dining",
         categorized_by="user",
         actor="cli",
     )
     repo.upsert_guarded(
         "replaceable",
-        category="Old",
-        subcategory=None,
-        category_id=None,
+        category_id="old",
         categorized_by="ai",
         merchant_id=None,
         rule_id=None,
@@ -243,9 +224,7 @@ def test_upsert_guarded_many_preserves_precedence_and_row_grain_audits(
         [
             {
                 "transaction_id": "protected",
-                "category": "Blocked",
-                "subcategory": None,
-                "category_id": None,
+                "category_id": "blocked",
                 "categorized_by": "rule",
                 "merchant_id": None,
                 "rule_id": "r1",
@@ -254,9 +233,7 @@ def test_upsert_guarded_many_preserves_precedence_and_row_grain_audits(
             },
             {
                 "transaction_id": "replaceable",
-                "category": "New",
-                "subcategory": None,
-                "category_id": None,
+                "category_id": "new",
                 "categorized_by": "rule",
                 "merchant_id": None,
                 "rule_id": "r1",
@@ -265,9 +242,7 @@ def test_upsert_guarded_many_preserves_precedence_and_row_grain_audits(
             },
             {
                 "transaction_id": "new",
-                "category": "Fresh",
-                "subcategory": None,
-                "category_id": None,
+                "category_id": "fresh",
                 "categorized_by": "rule",
                 "merchant_id": "m1",
                 "rule_id": "r1",
@@ -285,8 +260,8 @@ def test_upsert_guarded_many_preserves_precedence_and_row_grain_audits(
     # wrapper calls for this three-row batch.
     assert database_calls == 3
     assert db.execute(
-        "SELECT category FROM app.transaction_categories WHERE transaction_id = 'protected'"
-    ).fetchone() == ("Dining",)
+        "SELECT category_id FROM app.transaction_categories WHERE transaction_id = 'protected'"
+    ).fetchone() == ("dining",)
     for transaction_id in written:
         audit = _audit_rows_for(db, transaction_id)[-1]
         assert audit[0] == "category.set"
@@ -297,9 +272,7 @@ def test_upsert_guarded_many_rejects_duplicate_transaction_ids(db: Database) -> 
     repo = TransactionCategoriesRepo(db)
     categorization = {
         "transaction_id": "duplicate",
-        "category": "Dining",
-        "subcategory": None,
-        "category_id": None,
+        "category_id": "dining",
         "categorized_by": "rule",
         "merchant_id": None,
         "rule_id": "r1",
@@ -320,9 +293,7 @@ def test_clear_deletes_and_audits(db: Database) -> None:
     repo = TransactionCategoriesRepo(db)
     repo.set(
         "txn7",
-        category="Dining",
-        subcategory=None,
-        category_id=None,
+        category_id="dining",
         categorized_by="user",
         actor="cli",
     )
@@ -336,7 +307,7 @@ def test_clear_deletes_and_audits(db: Database) -> None:
     clear_audit = next(
         r for r in _audit_rows_for(db, "txn7") if r[0] == "category.clear"
     )
-    assert json.loads(clear_audit[4])["category"] == "Dining"  # full before
+    assert json.loads(clear_audit[4])["category_id"] == "dining"  # full before
     assert clear_audit[5] is None  # after
 
 
@@ -351,9 +322,7 @@ def test_delete_by_rule_audits_each_deleted_row(db: Database) -> None:
     for tid in ("d1", "d2"):
         repo.upsert_guarded(
             tid,
-            category="Dining",
-            subcategory=None,
-            category_id=None,
+            category_id="dining",
             categorized_by="rule",
             merchant_id=None,
             rule_id="rX",
@@ -363,9 +332,7 @@ def test_delete_by_rule_audits_each_deleted_row(db: Database) -> None:
     # A user row for a different rule must survive.
     repo.set(
         "d3",
-        category="Dining",
-        subcategory=None,
-        category_id=None,
+        category_id="dining",
         categorized_by="user",
         actor="cli",
     )
@@ -396,8 +363,6 @@ def test_delete_provider_native_removes_only_provider_native_rows(
     ):
         repo.upsert_guarded(
             tid,
-            category="Dining",
-            subcategory=None,
             category_id="cat-dining",
             categorized_by=categorized_by,
             merchant_id=None,
@@ -408,8 +373,6 @@ def test_delete_provider_native_removes_only_provider_native_rows(
         )
     repo.set(
         "u1",
-        category="Dining",
-        subcategory=None,
         category_id="cat-dining",
         actor="cli",
     )
@@ -428,8 +391,6 @@ def test_delete_provider_native_is_undoable(db: Database) -> None:
     repo = TransactionCategoriesRepo(db)
     repo.upsert_guarded(
         "p1",
-        category="Dining",
-        subcategory=None,
         category_id="cat-dining",
         categorized_by="provider_native",
         merchant_id=None,
@@ -459,9 +420,7 @@ def test_set_rolls_back_when_audit_raises(db: Database) -> None:
     try:
         repo.set(
             "ghost",
-            category="X",
-            subcategory=None,
-            category_id=None,
+            category_id="x",
             categorized_by="user",
             actor="cli",
         )
@@ -488,9 +447,7 @@ def test_repoint_audits_the_departure_on_the_old_id(db: Database) -> None:
     repo = TransactionCategoriesRepo(db)
     repo.set(
         "txn_old",
-        category="Dining",
-        subcategory="Coffee",
-        category_id=None,
+        category_id="coffee",
         categorized_by="user",
         actor="cli",
     )
@@ -514,9 +471,7 @@ def test_repoint_is_reversible_event_by_event(db: Database) -> None:
     repo = TransactionCategoriesRepo(db)
     repo.set(
         "txn_old",
-        category="Dining",
-        subcategory="Coffee",
-        category_id=None,
+        category_id="coffee",
         categorized_by="user",
         actor="cli",
     )
@@ -530,9 +485,9 @@ def test_repoint_is_reversible_event_by_event(db: Database) -> None:
         repo.undo_event(event, actor="cli")
 
     assert db.execute(
-        "SELECT transaction_id, category, subcategory, categorized_by "
+        "SELECT transaction_id, category_id, categorized_by "
         "FROM app.transaction_categories"
-    ).fetchall() == [("txn_old", "Dining", "Coffee", "user")]
+    ).fetchall() == [("txn_old", "coffee", "user")]
 
 
 def test_repoint_onto_a_categorized_destination_is_reversible(db: Database) -> None:
@@ -540,17 +495,13 @@ def test_repoint_onto_a_categorized_destination_is_reversible(db: Database) -> N
     repo = TransactionCategoriesRepo(db)
     repo.set(
         "txn_old",
-        category="Dining",
-        subcategory="Coffee",
-        category_id=None,
+        category_id="coffee",
         categorized_by="user",
         actor="cli",
     )
     repo.set(
         "txn_new",
-        category="Shopping",
-        subcategory=None,
-        category_id=None,
+        category_id="shopping",
         categorized_by="user",
         actor="cli",
     )
@@ -560,13 +511,13 @@ def test_repoint_onto_a_categorized_destination_is_reversible(db: Database) -> N
         actor="system",
     )
     assert db.execute(
-        "SELECT transaction_id, category FROM app.transaction_categories"
-    ).fetchall() == [("txn_new", "Dining")]
+        "SELECT transaction_id, category_id FROM app.transaction_categories"
+    ).fetchall() == [("txn_new", "coffee")]
 
     for event in reversed(events):
         repo.undo_event(event, actor="cli")
 
     assert db.execute(
-        "SELECT transaction_id, category FROM app.transaction_categories "
+        "SELECT transaction_id, category_id FROM app.transaction_categories "
         "ORDER BY transaction_id"
-    ).fetchall() == [("txn_new", "Shopping"), ("txn_old", "Dining")]
+    ).fetchall() == [("txn_new", "shopping"), ("txn_old", "coffee")]

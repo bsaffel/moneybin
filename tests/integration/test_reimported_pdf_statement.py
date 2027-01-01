@@ -17,10 +17,13 @@ import pytest
 from moneybin.database import Database
 from moneybin.orchestration.refresh import refresh
 from moneybin.repositories.account_links_repo import AccountLinksRepo
+from moneybin.services.categorization import CategorizationService
 from moneybin.services.doctor_service import DoctorService
 from moneybin.services.import_confirmation import ImportConfirmationRequiredError
+from moneybin.services.import_request import ImportRequest
 from moneybin.services.import_service import ImportService
 from moneybin.services.transaction_service import TransactionService
+from tests.moneybin.db_helpers import ensure_category
 from tests.moneybin.pdf_statement_fixtures import write_checking_statement_pdf
 
 pytestmark = pytest.mark.integration
@@ -58,16 +61,17 @@ def _import(db: Database, path: Path, *, bind_to: str) -> str:
     """Import without a pin, answering the account prompt with ``bind_to``."""
     service = ImportService(db)
     with pytest.raises(ImportConfirmationRequiredError) as gate:
-        service.import_file(path, refresh=False, confirm=True, actor_kind="human")
+        service.import_file(
+            path, ImportRequest(confirm=True), refresh=False, actor_kind="human"
+        )
     bindings = {
         p["source_account_key"]: bind_to for p in gate.value.outcome.account_proposals
     }
     result = service.import_file(
         path,
+        ImportRequest(confirm=True, account_bindings=bindings),
         refresh=False,
-        confirm=True,
         actor_kind="human",
-        account_bindings=bindings,
     )
     assert result.import_id is not None
     return result.import_id
@@ -76,7 +80,7 @@ def _import(db: Database, path: Path, *, bind_to: str) -> str:
 def _import_first(db: Database, path: Path) -> tuple[str, str]:
     """Import a first-contact statement; return its import and account ids."""
     result = ImportService(db).import_file(
-        path, refresh=False, confirm=True, actor_kind="human"
+        path, ImportRequest(confirm=True), refresh=False, actor_kind="human"
     )
     assert result.import_id is not None
     row = db.execute(
@@ -172,15 +176,65 @@ def test_a_pin_that_borrows_an_older_key_counts_once(
 
     ImportService(db).import_file(
         download(2),
+        ImportRequest(confirm=True, account=account_id),
         refresh=False,
-        confirm=True,
         actor_kind="human",
-        account=account_id,
     )
     keys = db.execute(
-        "SELECT COUNT(DISTINCT account_id) FROM raw.tabular_transactions"
+        "SELECT COUNT(DISTINCT source_account_key) FROM raw.tabular_transactions"
     ).fetchone()
     assert keys == (2,), "the copies must sit under different keys to test this"
     refresh(db)
 
     assert _core_totals(db) == _ONCE
+
+
+def _annotations(db: Database) -> list[tuple[str, str, str, str]]:
+    """Each core transaction with its note, tag and category."""
+    rows = db.execute(
+        """
+        SELECT t.transaction_id, n.text, g.tag, c.category
+        FROM core.fct_transactions AS t
+        JOIN app.transaction_notes AS n USING (transaction_id)
+        JOIN app.transaction_tags AS g USING (transaction_id)
+        JOIN app.transaction_categories AS tc USING (transaction_id)
+        JOIN core.dim_categories AS c ON c.category_id = tc.category_id
+        ORDER BY t.transaction_id
+        """
+    ).fetchall()
+    return [(str(r[0]), str(r[1]), str(r[2]), str(r[3])) for r in rows]
+
+
+def test_revert_then_reimport_keeps_notes_tags_and_categories(
+    pipeline_db: Database, download: Callable[[int], Path]
+) -> None:
+    """The documented way to record balances for an already-imported statement."""
+    db = pipeline_db
+    first_import, _ = _import_first(db, download(1))
+    refresh(db)
+    CategorizationService(db).applier.create_category("Kept")
+    service = TransactionService(db)
+    for transaction_id in _core_ids(db):
+        service.add_note(transaction_id, "kept", actor="cli")
+        service.add_tags(transaction_id, ["kept"], actor="cli")
+        db.begin()
+        CategorizationService(db).applier.set_category_in_active_txn(
+            transaction_id, category_id=ensure_category(db, "Kept"), actor="cli"
+        )
+        db.commit()
+    before = _annotations(db)
+    assert len(before) == 2
+
+    ImportService(db).revert_confirmed(first_import, verify=lambda _plan: None)
+    refresh(db)
+    assert _core_ids(db) == set()
+
+    ImportService(db).import_file(
+        download(1),
+        ImportRequest(confirm=True),
+        refresh=False,
+        actor_kind="human",
+    )
+    refresh(db)
+
+    assert _annotations(db) == before

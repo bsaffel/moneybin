@@ -6,6 +6,17 @@ from typing import cast
 from sqlglot import exp, parse_one
 
 
+def _expand_macros(query: exp.Query) -> None:
+    """Replace each project macro call, which only a SQLMesh Context expands."""
+    from sqlmesh.core.dialect import MacroFunc  # sqlmesh is not cold-start cheap
+
+    from moneybin.sqlmesh.macros.account_links import accepted_account_link
+
+    macros = {"accepted_account_link": accepted_account_link}
+    for call in list(query.find_all(MacroFunc)):
+        call.replace(macros[call.this.name](None, *call.this.expressions))
+
+
 def model_query(name: str) -> exp.Query:
     """Parse a fixed repository model without creating a SQLMesh Context."""
     from sqlmesh.core.dialect import parse  # sqlmesh is not cold-start cheap
@@ -16,11 +27,13 @@ def model_query(name: str) -> exp.Query:
         .joinpath(f"sqlmesh/models/prep/{name}.sql")
         .read_text()
     )
-    return next(
+    query = next(
         node
         for node in parse(text, default_dialect="duckdb")
         if isinstance(node, exp.Query)
     )
+    _expand_macros(query)
+    return query
 
 
 def opening_query(transaction_sql: str, snapshot_sql: str) -> exp.Query:

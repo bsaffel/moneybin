@@ -18,11 +18,10 @@ import httpx
 
 from moneybin import error_codes
 from moneybin.config import get_settings, reload_settings, setting_override
-from moneybin.connectors.sync_client import SyncClient
+from moneybin.connectors.sync_client import SyncClient, validate_server_url_transport
 from moneybin.connectors.sync_errors import SyncAPIError
 from moneybin.connectors.sync_models import DeviceAuthorizationChallenge
 from moneybin.errors import UserError
-from moneybin.metrics.registry import SYNC_SERVER_ADDRESS_OUTCOMES
 from moneybin.services.profile_service import ProfileService
 from moneybin.utils.user_config import get_or_create_profile_id
 
@@ -36,7 +35,6 @@ LOGIN_COMMAND = "moneybin sync login --server <url>"
 SUGGESTED_SERVER_URL = "http://127.0.0.1:8000"
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 
-Surface = Literal["cli", "mcp"]
 Change = Literal["unchanged", "first", "replace"]
 
 
@@ -58,7 +56,7 @@ class LoginStart:
     outcome: Literal["unchanged", "saved", "replaced"]
 
 
-def normalize_server_url(raw: str) -> str:
+def normalize_server_url(raw: str, *, allow_path_encoding: bool = False) -> str:
     """Return ``raw`` as a bare http(s) address, or refuse it.
 
     Scheme and host are lowercased and a default port dropped, so one server
@@ -93,7 +91,9 @@ def normalize_server_url(raw: str) -> str:
     netloc = f"[{host}]" if ":" in host else host
     if port is not None and port != _DEFAULT_PORTS[scheme]:
         netloc = f"{netloc}:{port}"
-    return f"{scheme}://{netloc}{parts.path}"
+    normalized = f"{scheme}://{netloc}{parts.path}"
+    validate_server_url_transport(normalized, allow_path_encoding=allow_path_encoding)
+    return normalized
 
 
 def is_unencrypted(url: str) -> bool:
@@ -155,7 +155,7 @@ def build_sync_client(*, profile_id: str | None = None) -> SyncClient:
         )
     # Normalized so the issuer recorded beside a token pair matches however
     # the override happens to spell the same server.
-    server_url = normalize_server_url(server_url)
+    server_url = normalize_server_url(server_url, allow_path_encoding=True)
     return (
         _new_client(server_url, profile_id=profile_id)
         if profile_id is not None
@@ -163,7 +163,7 @@ def build_sync_client(*, profile_id: str | None = None) -> SyncClient:
     )
 
 
-def plan_server_address(raw: str, *, surface: Surface = "cli") -> AddressPlan:
+def plan_server_address(raw: str) -> AddressPlan:
     """Validate an address and classify what saving it would change."""
     url = normalize_server_url(raw)
     # Reloaded, not cached: a long-running MCP server must see an address the
@@ -176,9 +176,6 @@ def plan_server_address(raw: str, *, surface: Surface = "cli") -> AddressPlan:
     elif setting_override(settings.profile, "sync", "server_url") is not None:
         # The environment or a dotenv outranks config.yaml, so a save here
         # would be shadowed and the next command would use the other server.
-        SYNC_SERVER_ADDRESS_OUTCOMES.labels(
-            surface=surface, outcome="override_conflict"
-        ).inc()
         raise UserError(
             f"{_ENV_VAR} is set, in the environment or a .env file, and "
             "overrides any saved sync server address.",
@@ -191,12 +188,9 @@ def plan_server_address(raw: str, *, surface: Surface = "cli") -> AddressPlan:
     return AddressPlan(url=url, change=change, unencrypted=is_unencrypted(url))
 
 
-def _refuse_as_not_moneybin_sync(
-    plan: AddressPlan, surface: Surface, cause: Exception
-) -> NoReturn:
+def _refuse_as_not_moneybin_sync(cause: Exception) -> NoReturn:
     # It answered, but not with a device code: most often a mistyped address
     # that reached some other web server.
-    SYNC_SERVER_ADDRESS_OUTCOMES.labels(surface=surface, outcome="rejected").inc()
     raise UserError(
         # Static: the user-typed address must not reach the durable error log.
         "The server at that address answered, but not as a moneybin-sync server.",
@@ -205,29 +199,23 @@ def _refuse_as_not_moneybin_sync(
     ) from cause
 
 
-def start_login(plan: AddressPlan, *, surface: Surface) -> LoginStart:
+def start_login(plan: AddressPlan) -> LoginStart:
     """Bind a client to the planned address, saving it once the server answers."""
     client = _new_client(plan.url)
     try:
         challenge = client.begin_login()
     except SyncAPIError:
-        SYNC_SERVER_ADDRESS_OUTCOMES.labels(
-            surface=surface, outcome="unreachable"
-        ).inc()
         raise
     except httpx.HTTPStatusError as e:
         if e.response.status_code < 500:
-            _refuse_as_not_moneybin_sync(plan, surface, e)
+            _refuse_as_not_moneybin_sync(e)
         # A 5xx is the right server failing, not the wrong one: keep the
         # address, report it as unreachable, and let a retry succeed.
-        SYNC_SERVER_ADDRESS_OUTCOMES.labels(
-            surface=surface, outcome="unreachable"
-        ).inc()
         raise SyncAPIError(
             f"sync server returned {e.response.status_code} at login"
         ) from e
     except ValueError as e:
-        _refuse_as_not_moneybin_sync(plan, surface, e)
+        _refuse_as_not_moneybin_sync(e)
     if plan.change == "unchanged":
         # Already in force: the challenge is fresh, so nothing is saved or cleared.
         return LoginStart(client=client, challenge=challenge, outcome="unchanged")
@@ -242,6 +230,5 @@ def start_login(plan: AddressPlan, *, surface: Surface) -> LoginStart:
     outcome: Literal["saved", "replaced"] = (
         "replaced" if plan.change == "replace" else "saved"
     )
-    SYNC_SERVER_ADDRESS_OUTCOMES.labels(surface=surface, outcome=outcome).inc()
     logger.info(f"Sync server address {outcome}")
     return LoginStart(client=client, challenge=challenge, outcome=outcome)

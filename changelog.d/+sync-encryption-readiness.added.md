@@ -1,0 +1,1 @@
+`moneybin sync status` and the `sync_status` MCP tool now show local key readiness, recovery availability, and any pending delivery generation for a paired self-hosted profile. An unavailable connection list is now marked separately from an empty one.

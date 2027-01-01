@@ -14,7 +14,7 @@ from moneybin.cli.commands.system.audit import app as audit_app
 from moneybin.cli.commands.transactions import app as transactions_app
 from moneybin.database import get_database
 from moneybin.mcp.tools.sql import sql_query
-from moneybin.mcp.tools.system import system_audit_coarse, system_audit_get
+from moneybin.mcp.tools.system import system_audit
 from moneybin.privacy.redaction import ACCOUNT_KEYED_AUDIT_TARGETS
 from moneybin.repositories.account_links_repo import AccountLinksRepo
 from moneybin.services.audit_service import AuditEvent, AuditService
@@ -124,7 +124,7 @@ async def test_digit_heavy_note_id_survives_every_read(
         audit_app, ["list", "--target-id", DIGIT_ID, "--output", "json"]
     )
     assert result.exit_code == 0, result.output
-    env = await system_audit_coarse(view="events")
+    env = await system_audit(view="events")
     for events in (
         json.loads(result.stdout)["data"],
         [
@@ -156,10 +156,9 @@ def test_account_keyed_targets_match_the_schema(mcp_db: Path) -> None:
 class TestMCP:
     """Every MCP read carrying audit images masks them."""
 
-    def test_system_audit_get(self, mcp_db: Path) -> None:
+    async def test_system_audit_operation_detail(self, mcp_db: Path) -> None:
         _, operation_id = _seed_link()
-        env = system_audit_get(operation_id)
-        _assert_masked(env.to_json())
+        env = await system_audit(view="detail", operation_id=operation_id)
         assert _ref_values(env.to_dict()["data"]["events"]) == {"****6789"}
 
     @pytest.mark.parametrize("view", ["events", "detail"])
@@ -168,7 +167,7 @@ class TestMCP:
         kwargs: dict[str, Any] = {"view": view}
         if view == "detail":
             kwargs["operation_id"] = operation_id
-        env = await system_audit_coarse(**kwargs)
+        env = await system_audit(**kwargs)
         _assert_masked(env.to_json())
         assert "****6789" in env.to_json()
 

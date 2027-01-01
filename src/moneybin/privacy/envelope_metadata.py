@@ -1,6 +1,7 @@
 """Provenance for summary fields with existing typed disclosure contracts."""
 
 import json
+from datetime import date
 from typing import Annotated
 
 from pydantic import TypeAdapter, ValidationError
@@ -9,11 +10,26 @@ from moneybin.privacy.introspection import PrivacyContractError
 from moneybin.privacy.metadata import ClassifiedValue, classified_value, sequence_value
 from moneybin.privacy.payloads.currency import FxRatePayload
 from moneybin.privacy.payloads.sync_completeness import SyncCompleteness
+from moneybin.privacy.payloads.withheld_total import WithheldTotal
 from moneybin.privacy.taxonomy import DataClass
-from moneybin.protocol.envelope import PayloadEncoder, SummaryMeta
+from moneybin.protocol.envelope import PayloadEncoder, SummaryMeta, render_period
 
 _RATE_ADAPTER = TypeAdapter(FxRatePayload)
 _RATE_FIELDS = frozenset(FxRatePayload.__annotations__)
+
+
+def period_disclosure(
+    start: date | None, end: date | None
+) -> dict[str, ClassifiedValue]:
+    """Attest ``summary.period`` from the date filters it words."""
+    period = render_period(start, end)
+    if period is None:
+        return {}
+    return {
+        "summary.period": classified_value(
+            period, contract_type=Annotated[str, DataClass.TXN_DATE]
+        )
+    }
 
 
 def summary_disclosures(summary: SummaryMeta) -> dict[str, ClassifiedValue]:
@@ -26,6 +42,10 @@ def summary_disclosures(summary: SummaryMeta) -> dict[str, ClassifiedValue]:
     if summary.sync_completeness is not None:
         facts["summary.sync_completeness"] = classified_value(
             summary.sync_completeness, contract_type=SyncCompleteness
+        )
+    if summary.withheld_total is not None:
+        facts["summary.withheld_total"] = classified_value(
+            summary.withheld_total, contract_type=WithheldTotal
         )
     if summary.applied_rates:
         rates: list[ClassifiedValue] = []

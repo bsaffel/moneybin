@@ -16,6 +16,8 @@ from decimal import Decimal
 
 import typer
 
+from moneybin import error_codes
+from moneybin.cli.filters import include_archived_option, limit_option
 from moneybin.cli.output import (
     OutputFormat,
     currency_label,
@@ -47,12 +49,14 @@ from moneybin.cli.utils import (
     generated_cli_command as generated_cli_command,
 )
 from moneybin.database import get_database
+from moneybin.errors import UserError
 from moneybin.orchestration.account_mutations import update_account_settings
 from moneybin.privacy.payloads.accounts import (
     AccountDetail,
     AccountListPayload,
     AccountResolutionItem,
     AccountResolvePayload,
+    AccountSettingsPayload,
     AccountSummary,
     AccountSummaryStats,
 )
@@ -106,9 +110,7 @@ def accounts_list(
     output: OutputFormat = output_option,
     quiet: bool = quiet_option,  # list has no informational chatter; only data
     wide: bool = wide_option,
-    include_archived: bool = typer.Option(
-        False, "--include-archived", help="Include archived accounts in the listing"
-    ),
+    include_archived: bool = include_archived_option,
     type_filter: str | None = typer.Option(
         None,
         "--type",
@@ -263,31 +265,37 @@ def _maybe_prompt_soft_validation(
     is_canonical: bool,
     suggestion: str | None,
     yes: bool,
+    output: OutputFormat = OutputFormat.TEXT,
 ) -> bool:
     """Return True if the write should proceed.
 
     TTY mode: print warning and prompt for confirmation.
-    Non-TTY mode without --yes: refuse with warning (exit-2 caller).
+    Non-TTY mode without --yes: refuse and exit 2.
     Either mode with --yes: print warning, proceed.
     """
     if is_canonical:
         return True
-    msg = format_cli_attention(f"'{value}' is not a known {field_name}")
+    msg = f"'{value}' is not a known {field_name}"
     if suggestion:
         msg += f" (did you mean '{suggestion}'?)"
     if yes:
-        typer.echo(msg, err=True)
+        typer.echo(format_cli_attention(msg), err=True)
         return True
     if get_terminal_policy().interactive:
-        typer.echo(msg, err=True)
+        typer.echo(format_cli_attention(msg), err=True)
         return typer.confirm("Proceed anyway?", default=False)
     # Non-TTY without --yes: refuse.
-    typer.echo(msg, err=True)
-    typer.echo(
-        "Refusing to write a non-canonical value in non-interactive mode without --yes.",
-        err=True,
+    abort_cli_error(
+        UserError(
+            msg,
+            code=error_codes.MUTATION_CONFIRMATION_REQUIRED,
+            hint="Refusing to write a non-canonical value in non-interactive "
+            "mode without --yes.",
+        ),
+        output=output,
+        exit_code=2,
+        payload_type=AccountSettingsPayload,
     )
-    return False
 
 
 _SOFT_VALIDATED_FIELDS: dict[
@@ -377,6 +385,7 @@ def accounts_set(
         "-y",
         help="Approve the displayed source-switch impact and skip soft-validation prompts",
     ),
+    output: OutputFormat = output_option,
 ) -> None:
     """Update account settings (structural + behavioral fields).
 
@@ -431,11 +440,15 @@ def accounts_set(
         diff["archived"] = is_archived
 
     if not diff:
-        typer.echo(
-            "error: at least one --field flag is required (or use --clear-FIELD)",
-            err=True,
+        abort_cli_error(
+            UserError(
+                "At least one --field flag is required (or use --clear-FIELD)",
+                code=error_codes.MUTATION_INVALID_INPUT,
+            ),
+            output=output,
+            exit_code=2,
+            payload_type=AccountSettingsPayload,
         )
-        raise typer.Exit(2)
 
     # Ask about the spelling the service will store. Settings are trimmed on
     # the way in, and a non-TTY run without --yes refuses anything
@@ -455,12 +468,12 @@ def accounts_set(
         value = diff.get(field_key)
         if isinstance(value, str):
             ok = _maybe_prompt_soft_validation(
-                label, value, is_canonical_fn(value), suggest_fn(value), yes
+                label, value, is_canonical_fn(value), suggest_fn(value), yes, output
             )
             if not ok:
                 raise typer.Exit(2)
 
-    with handle_cli_errors():
+    with handle_cli_errors(payload_type=AccountSettingsPayload):
         with get_database(read_only=True) as db:
             account_id = AccountService(db).resolve_account(account)
         source_preview = None
@@ -478,11 +491,10 @@ def accounts_set(
                 typer.echo(source_preview.message(), err=True)
                 if not yes:
                     if not get_terminal_policy().interactive:
-                        typer.echo(
+                        raise UserError(
                             "Review this preview, then use --yes or an interactive terminal to confirm.",
-                            err=True,
+                            code=error_codes.MUTATION_CONFIRMATION_REQUIRED,
                         )
-                        raise typer.Exit(1)
                     if not typer.confirm(
                         "Apply this investment source switch?", default=False, err=True
                     ):
@@ -501,6 +513,15 @@ def accounts_set(
                 if "investment_source_type" in diff
                 else None
             )
+    render_or_json(
+        build_envelope(
+            data=AccountSettingsPayload.from_settings(settings, warnings),
+            actions=[source_confirmation] if source_confirmation else None,
+        ),
+        output,
+    )
+    if output == OutputFormat.JSON:
+        return
     summary_pairs = [
         ("Account", settings.account_name or UNNAMED_ACCOUNT_LABEL),
         ("Updated fields", ", ".join(sorted(diff))),
@@ -538,13 +559,7 @@ def accounts_resolve(
     query: str = typer.Argument(
         ..., help="Part of an account's name, or its account number"
     ),
-    limit: int = typer.Option(
-        5,
-        "--limit",
-        "-n",
-        min=1,
-        help="Maximum number of candidates to return",
-    ),
+    limit: int = limit_option(5),
     output: OutputFormat = output_option,
     quiet: bool = quiet_option,
     wide: bool = wide_option,
@@ -563,14 +578,17 @@ def accounts_resolve(
         cli_actor="accounts_resolve", payload_type=AccountResolvePayload
     ):
         with get_database(read_only=True) as db:
-            payload = AccountService(db).resolve(query=query, limit=limit)
+            ranked = AccountService(db).resolve(query=query).matches
+    payload = AccountResolvePayload(matches=ranked[:limit])
 
     # No explicit sensitivity: AccountResolvePayload carries
     # ACCOUNT_IDENTIFIER (CRITICAL), and render_or_json derives the real
     # tier via derive_log_sensitivity. A literal "low" here understates it
     # at the call site even though the emitted value is corrected.
     render_or_json(
-        build_envelope(data=payload),
+        build_envelope(
+            data=payload, total_count=len(ranked), returned_count=len(payload.matches)
+        ),
         output,
         cli_actor="accounts_resolve",
     )
@@ -604,12 +622,21 @@ def accounts_resolve(
         _RESOLVE_COLUMNS, payload.matches, default=_RESOLVE_DEFAULT, wide=wide
     )
     emit_human_result(
-        build_rows(
-            view.names,
-            view.rows,
-            numeric=("confidence",),
-            total_columns=view.total,
-            terminal=policy,
+        compose_human_result(
+            [
+                build_rows(
+                    view.names,
+                    view.rows,
+                    numeric=("confidence",),
+                    total_columns=view.total,
+                    terminal=policy,
+                )
+            ],
+            disclosures=(
+                [f"Showing {len(payload.matches):,} of {len(ranked):,} matches."]
+                if len(ranked) > len(payload.matches)
+                else []
+            ),
         ),
         policy=policy,
         finite_read=True,

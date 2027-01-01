@@ -20,6 +20,7 @@ from moneybin.services.remote_access.state import (
     RemoteStateStore,
 )
 from moneybin.services.request_lifetime import PublicationCancelledError
+from tests.moneybin.test_mcp.remote.test_observability import capture_denials
 
 
 @dataclass
@@ -77,6 +78,7 @@ def grant(connection: VerifiedConnection, clock: Clock) -> RemoteGrant:
 @pytest.fixture
 def state(grant: RemoteGrant, tmp_path: Path) -> RemoteStateStore:
     store = create_autospec(RemoteStateStore, instance=True)
+    store.is_available = True
     store.deployment = ProfileDeployment(
         profile_id="synthetic-profile",
         resource_url=grant.approval.connection.resource,
@@ -102,6 +104,29 @@ def authority(state: RemoteStateStore, clock: Clock) -> RemoteAuthority:
 def activate(authority: RemoteAuthority) -> str:
     authority.heartbeat()
     return authority.unlock(timedelta(minutes=10))
+
+
+async def test_mac_session_requires_fresh_intent_and_keeps_grant_expiry(
+    authority: RemoteAuthority, clock: Clock, connection: VerifiedConnection
+) -> None:
+    authority.heartbeat()
+    intent = authority.begin_unlock()
+    authority.resume(intent=intent)
+    for _ in range(3601):
+        clock.advance(1)
+        authority.heartbeat()
+    assert authority.status() == (False, None, True)
+    with pytest.raises(RemoteAccessDeniedError):
+        await authority.register_request(connection, "reports.read")
+    authority.monitor_failed()
+    authority.heartbeat()
+    assert authority.status() == (True, None, True)
+    with pytest.raises(RemoteAccessDeniedError):
+        authority.resume(intent=intent)
+    authority.resume(intent=authority.begin_unlock())
+    await authority.lock()
+    authority.heartbeat()
+    assert authority.status()[0]
 
 
 async def test_restart_requires_explicit_local_unlock(
@@ -512,15 +537,7 @@ async def test_connection_tombstone_overflow_denies_all_and_drains_before_ack(
     grant: RemoteGrant,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from prometheus_client import REGISTRY
-
-    before = (
-        REGISTRY.get_sample_value(
-            "moneybin_remote_denials_total",
-            {"reason": "capacity", "operation": "unknown"},
-        )
-        or 0
-    )
+    denials = capture_denials(monkeypatch)
     monkeypatch.setattr("moneybin.mcp.remote.authority._MAX_DENIED_CONNECTIONS", 2)
     for index in range(2):
         await authority.revoke_connection(
@@ -559,13 +576,7 @@ async def test_connection_tombstone_overflow_denies_all_and_drains_before_ack(
             connection.model_copy(update={"connection_id": f"synthetic-later-{index}"})
         )
     assert len(authority._denied_connections) == 2  # pyright: ignore[reportPrivateUsage]  # a full tombstone cache cannot grow or evict old identities
-    assert (
-        REGISTRY.get_sample_value(
-            "moneybin_remote_denials_total",
-            {"reason": "capacity", "operation": "unknown"},
-        )
-        == before + 1
-    )
+    assert denials == [("capacity", "unknown")]
     with pytest.raises(RemoteAccessDeniedError):
         activate(authority)
     state.put_grant = AsyncMock(return_value=grant)
@@ -716,50 +727,13 @@ async def test_connection_revocation_drains_expired_grant_send(
         authority.check(request)
 
 
-@pytest.mark.parametrize("scope", ["all", "grant", "connection"])
-async def test_owner_revocation_records_one_completed_event(
-    authority: RemoteAuthority, connection: VerifiedConnection, scope: str
-) -> None:
-    from prometheus_client import REGISTRY
-
-    before = (
-        REGISTRY.get_sample_value(
-            "moneybin_remote_revocations_total", {"reason": "owner"}
-        )
-        or 0
-    )
-    if scope == "connection":
-        await authority.revoke_connection(connection)
-    else:
-        await authority.revoke(None if scope == "all" else "synthetic-grant")
-    assert (
-        REGISTRY.get_sample_value(
-            "moneybin_remote_revocations_total", {"reason": "owner"}
-        )
-        == before + 1
-    )
-
-
 async def test_failed_durable_revocation_is_not_recorded_as_completed(
     authority: RemoteAuthority, state: RemoteStateStore
 ) -> None:
-    from prometheus_client import REGISTRY
 
-    before = (
-        REGISTRY.get_sample_value(
-            "moneybin_remote_revocations_total", {"reason": "owner"}
-        )
-        or 0
-    )
     state.revoke = AsyncMock(side_effect=OSError("synthetic storage error"))
     with pytest.raises(OSError):
         await authority.revoke(None)
-    assert (
-        REGISTRY.get_sample_value(
-            "moneybin_remote_revocations_total", {"reason": "owner"}
-        )
-        or 0
-    ) == before
 
 
 @pytest.mark.parametrize(
@@ -865,23 +839,25 @@ async def test_owner_loss_during_approval_storage_cannot_acknowledge_success(
     )
     with pytest.raises(RemoteAccessDeniedError):
         await authority.approve(grant.approval)
-    from moneybin.privacy.log import read_privacy_events
+    from moneybin.privacy.log import read_privacy_events_page
 
-    assert [event["action"] for event in read_privacy_events({}, max_rows=10)] == [
-        "remote.approved"
-    ]
+    assert [
+        event["action"] for event in read_privacy_events_page({}, limit=10).events
+    ] == ["remote.approved"]
 
 
 async def test_successful_owner_decisions_are_audited(
     authority: RemoteAuthority, state: RemoteStateStore, grant: RemoteGrant
 ) -> None:
-    from moneybin.privacy.log import read_privacy_events
+    from moneybin.privacy.log import read_privacy_events_page
 
     state.put_grant = AsyncMock(return_value=grant)
     activate(authority)
     await authority.approve(grant.approval)
     await authority.lock()
-    assert [event["action"] for event in read_privacy_events({}, max_rows=10)] == [
+    assert [
+        event["action"] for event in read_privacy_events_page({}, limit=10).events
+    ] == [
         "remote.locked",
         "remote.approved",
         "remote.unlocked",
@@ -891,14 +867,14 @@ async def test_successful_owner_decisions_are_audited(
 async def test_failed_approval_is_not_audited_as_approved(
     authority: RemoteAuthority, state: RemoteStateStore, grant: RemoteGrant
 ) -> None:
-    from moneybin.privacy.log import read_privacy_events
+    from moneybin.privacy.log import read_privacy_events_page
 
     state.put_grant = AsyncMock(side_effect=RemoteStateError("synthetic"))
     with pytest.raises(RemoteStateError):
         await authority.approve(grant.approval)
     assert all(
         event["action"] != "remote.approved"
-        for event in read_privacy_events({}, max_rows=10)
+        for event in read_privacy_events_page({}, limit=10).events
     )
 
 

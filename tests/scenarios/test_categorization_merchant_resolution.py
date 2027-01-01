@@ -143,7 +143,7 @@ def test_same_entity_id_collapses_to_one_merchant() -> None:
 
         # Drive the real categorization path: the resolver mints on the first
         # item and adopts the binding on the second.
-        result = CategorizationService(db).categorize_items([
+        result = CategorizationService(db).orchestrator.categorize_items([
             CategorizationItem(transaction_id=gold_ids[0], category=category),
             CategorizationItem(transaction_id=gold_ids[1], category=category),
         ])

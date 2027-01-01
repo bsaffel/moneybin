@@ -22,6 +22,7 @@ from moneybin.services.remote_access.control import (
 )
 from moneybin.services.remote_access.state import RemoteStateStore
 from moneybin.services.remote_access.supervisor import ProfileOwnership
+from tests.moneybin.test_mcp.remote import SOCKET_ROOT
 from tests.moneybin.test_mcp.remote.test_state import (
     MemorySecrets,
     make_approval,
@@ -155,7 +156,7 @@ async def test_live_withdrawal_uses_real_private_ipc_and_durable_authority(
     module = operator()
     original_cwd = Path.cwd()
     with tempfile.TemporaryDirectory(
-        prefix="mb32-withdraw-", dir="/private/tmp"
+        prefix="mb32-withdraw-", dir=SOCKET_ROOT
     ) as temporary:
         deployment = make_deployment(Path(temporary))
         config = RemoteMCPConfig(**deployment.model_dump(exclude={"profile_id"}))
@@ -225,7 +226,7 @@ async def test_untrusted_control_path_never_falls_back_to_disk(
             # Keep the synthetic bind path short on Darwin; the path checks do
             # not need a listening server.
             with tempfile.TemporaryDirectory(
-                prefix="mb32-mode-", dir="/private/tmp"
+                prefix="mb32-mode-", dir=SOCKET_ROOT
             ) as temporary:
                 short = make_deployment(Path(temporary))
                 short.state_dir.mkdir(mode=0o700)
@@ -276,10 +277,13 @@ async def _seed(tmp_path: Path, profile: str = "alpha") -> tuple[Any, ...]:
     return deployment, secrets, config, first, second, first_grant, second_grant
 
 
+@pytest.mark.parametrize("slash", [False, True])
 @pytest.mark.parametrize("selection", ["one", "all", "unknown"])
 async def test_explicit_offline_revocation_is_exact_and_durable(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, selection: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, selection: str, slash: bool
 ) -> None:
+    from moneybin.config import MCPConfig, MoneyBinSettings
+
     module = operator()
     deployment, secrets, config, first, second, first_grant, second_grant = await _seed(
         tmp_path
@@ -297,6 +301,13 @@ async def test_explicit_offline_revocation_is_exact_and_durable(
         selection
     ]
     assert not config.enabled
+    if slash:
+        supplied = config.model_copy(
+            update={"identity_issuer": deployment.identity_issuer + "/"}
+        )
+        config = MoneyBinSettings(
+            profile="alpha", mcp=MCPConfig(remote=supplied)
+        ).mcp.remote
     receipt = await module.revoke_remote_access("alpha", config, grant_id=grant_id)
     assert (
         await module.revoke_remote_access("alpha", config, grant_id=grant_id) == receipt
@@ -512,7 +523,7 @@ async def test_explicit_live_revocation_uses_real_bound_ipc(
     monkeypatch: pytest.MonkeyPatch, selection: str
 ) -> None:
     module = operator()
-    with tempfile.TemporaryDirectory(prefix="mb-revoke-", dir="/private/tmp") as root:
+    with tempfile.TemporaryDirectory(prefix="mb-revoke-", dir=SOCKET_ROOT) as root:
         (
             deployment,
             secrets,

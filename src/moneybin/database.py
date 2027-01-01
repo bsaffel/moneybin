@@ -26,11 +26,12 @@ import threading
 import time
 import uuid
 import warnings
-from collections.abc import Callable, Generator, Mapping
+from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any, Literal
+from types import TracebackType
+from typing import TYPE_CHECKING, Any, Literal
 
 import duckdb
 
@@ -50,25 +51,30 @@ os.environ.setdefault("MAX_FORK_WORKERS", "1")
 
 from moneybin.config import DEFAULT_WRITE_LOCK_MAX_WAIT_SECONDS, get_settings
 from moneybin.crypto_constants import (
-    ARGON2_HASH_LEN,
-    ARGON2_MEMORY_COST,
-    ARGON2_PARALLELISM,
-    ARGON2_TIME_COST,
     ENCRYPTION_KEY_BYTES,
-    PASSPHRASE_SALT_BYTES,
-    SALT_NAME,
 )
 from moneybin.crypto_constants import (
     KEY_NAME as _KEY_NAME,
 )
+from moneybin.errors import UserError
+
+# Module-level on purpose: importing it records the migrations present at startup.
+from moneybin.migrations import MigrationRunner
 from moneybin.secrets import (
     SecretNotFoundError,
     SecretStorageUnavailableError,
     SecretStore,
     SecretUnavailableError,
 )
-from moneybin.services.request_lifetime import has_publication_authority
+from moneybin.services.request_lifetime import (
+    current_request_lifetime,
+    has_publication_authority,
+    publication_barrier,
+)
 from moneybin.tables import SCHEMA_MIGRATIONS, TableRef
+
+if TYPE_CHECKING:
+    import polars as pl
 
 logger = logging.getLogger(__name__)
 
@@ -352,6 +358,16 @@ def build_attach_sql(
     return (
         f"ATTACH '{safe_path}' AS {safe_alias} "  # trusted internal values, single-quote escaped, alias sqlglot-quoted
         f"({options})"
+    )
+
+
+def _quoted_table(table: str) -> str:
+    """``table`` with its schema and name parts quoted for interpolation."""
+    from sqlglot import exp
+
+    return ".".join(
+        exp.to_identifier(part, quoted=True).sql("duckdb")
+        for part in table.split(".", 1)
     )
 
 
@@ -761,6 +777,13 @@ class Database:
                 stack.pop_all()
             return
 
+        is_new = not db_path.exists()
+        # One runner for the whole open, so the files checked are the files run.
+        runner = None if remote_request else MigrationRunner(self)
+        if runner is not None and is_new and not assume_initialized:
+            # Before the attach below, which creates the file.
+            runner.check_restart_required(fresh=True)
+
         # Ensure parent directory exists — parents=False so we don't
         # recreate a deleted profile's directory tree. The profile root
         # must already exist (created by ProfileService.create).
@@ -771,8 +794,6 @@ class Database:
         # without it. Keep both — exist_ok=True makes the second a no-op.
         if not remote_request:
             db_path.parent.mkdir(parents=False, exist_ok=True)
-
-        is_new = not db_path.exists()
 
         self._conn = duckdb.connect()
         # Construct-or-rollback: arm a cleanup that closes the conn we just
@@ -799,13 +820,16 @@ class Database:
             # Before init_schemas: an unsupported database must stay unmodified.
             if not fresh_contract:
                 self._check_baseline_support()
-
-            if remote_request:
+            if runner is None:
                 self._check_remote_readiness()
                 if sys.platform != "win32":
                     self._check_permissions(db_path)
                 stack.pop_all()
                 return
+
+            # Also before init_schemas, which reads newer SQL from disk.
+            if not is_new and not assume_initialized:
+                runner.check_restart_required(fresh=fresh_contract)
 
             if is_new and sys.platform != "win32":
                 try:
@@ -836,7 +860,6 @@ class Database:
 
             from moneybin.migrations import (
                 MigrationError,
-                MigrationRunner,
                 get_current_versions,
                 record_version,
                 stamp_alpha_baseline,
@@ -861,7 +884,6 @@ class Database:
             current_pkg_version = importlib.metadata.version(DISTRIBUTION_NAME)
             stored_versions = get_current_versions(self)
             stored_pkg_version = stored_versions.get("moneybin")
-            runner = MigrationRunner(self)
             if retry_failed_migrations and not skip_upgrade:
                 runner.clear_failures()
             pending = runner.pending()
@@ -936,8 +958,8 @@ class Database:
                     if result.applied_count > 0:
                         # Checkpoint last, at the durable boundary, so it covers
                         # the version record too. Only on actually-applied
-                        # migrations — a no-op open must not increment the
-                        # counter. A checkpoint failure is a durability hint, not
+                        # migrations — a no-op open has nothing to flush.
+                        # A checkpoint failure is a durability hint, not
                         # a correctness signal (same contract as
                         # TransformService.apply): the migrations already
                         # committed, so log and continue rather than letting the
@@ -1216,6 +1238,53 @@ class Database:
             )
         return self._conn
 
+    def table_schema(self, table: str) -> "pl.Schema":
+        """The Polars type of every column in ``table``, read from the database."""
+        import polars as pl
+
+        # sql() refuses to run while an earlier execute() has unread rows.
+        self.conn.complete()
+        empty = self.conn.sql(
+            f"SELECT * FROM {_quoted_table(table)} LIMIT 0"  # noqa: S608  # sqlglot-quoted identifier from trusted caller
+        ).to_arrow_table()
+        return pl.DataFrame(empty).schema
+
+    def table_frame(
+        self, table: str, rows: Sequence[Mapping[str, Any]]
+    ) -> "pl.DataFrame":
+        """Type ``rows`` from ``table``'s own columns, for ``ingest_dataframe``.
+
+        Holds only the columns the rows supply, so the rest keep their table
+        defaults; without rows it holds every column. Decimals round here, by
+        Polars' half-even rule, not by DuckDB's half-up rule on insert.
+
+        Raises:
+            ValueError: If a row names a column the table lacks, or an instant
+                lacks an offset.
+        """
+        import polars as pl
+
+        from moneybin.temporal import as_utc
+
+        schema = self.table_schema(table)
+        names = list(dict.fromkeys(name for row in rows for name in row))
+        if unknown := [name for name in names if name not in schema]:
+            raise ValueError(f"{table} has no column named {', '.join(unknown)}")
+        # Polars would label an offset-free datetime UTC without complaint.
+        instants = {name for name in names if isinstance(schema[name], pl.Datetime)}
+        return pl.DataFrame(
+            [
+                {
+                    name: as_utc(value)
+                    if name in instants and value is not None
+                    else value
+                    for name, value in row.items()
+                }
+                for row in rows
+            ],
+            schema={name: schema[name] for name in names or schema},
+        )
+
     def ingest_dataframe(
         self,
         table: str,
@@ -1257,7 +1326,6 @@ class Database:
             ValueError: If on_conflict is unrecognised or an instant lacks an offset.
         """
         import pyarrow as pa
-        from sqlglot import exp
 
         from moneybin.temporal import as_utc, parse_utc
 
@@ -1268,14 +1336,7 @@ class Database:
             )
 
         parts = table.split(".", 1)
-        if len(parts) == 2:
-            safe_ref = (
-                f"{exp.to_identifier(parts[0], quoted=True).sql('duckdb')}"
-                f".{exp.to_identifier(parts[1], quoted=True).sql('duckdb')}"
-            )
-        else:
-            safe_ref = exp.to_identifier(table, quoted=True).sql("duckdb")
-
+        safe_ref = _quoted_table(table)
         arrow_table = df.to_arrow()
         schema_name, table_name = parts if len(parts) == 2 else ("main", parts[0])
         instant_columns = {
@@ -1402,6 +1463,29 @@ class Database:
         """Roll back the current transaction."""
         self.conn.rollback()
 
+    @contextmanager
+    def transaction(self, *, join: bool = False) -> Generator[None]:
+        """Commit the block on success; roll it back on any exception.
+
+        Catches ``BaseException`` so Ctrl-C cannot leave a transaction open.
+
+        Args:
+            join: The caller already has a transaction open and owns its commit
+                and rollback, so run the block inside it. DuckDB has no nested
+                transactions: without ``join``, opening a second one raises.
+        """
+        if join:
+            yield
+            return
+        self.begin()
+        try:
+            yield
+            with publication_barrier(current_request_lifetime()):
+                self.commit()
+        except BaseException:
+            self.rollback()
+            raise
+
     def sql(self, query: str) -> duckdb.DuckDBPyRelation:
         """Execute a parameter-free SQL query.
 
@@ -1416,26 +1500,44 @@ class Database:
         return self.conn.sql(query)
 
     def checkpoint(self, reason: "CheckpointReason") -> None:
-        """Execute CHECKPOINT at a durable boundary and record observability.
+        """Execute CHECKPOINT at a durable boundary and log it.
 
         Per ``docs/specs/database-writer-coordination.md`` § "PR B hardening
         pass", CHECKPOINT calls are emitted intentionally at named boundaries
         (post-migration, post-transform-apply, etc.) — not on every app-state
-        mutation. The ``reason`` argument identifies the boundary for the
-        ``moneybin_db_checkpoint_total{reason=...}`` counter and the
-        structured log line.
+        mutation. The ``reason`` argument names the boundary in the
+        log line.
         """
-        from moneybin.metrics.registry import DB_CHECKPOINT_TOTAL
-
         self.conn.execute("CHECKPOINT")
-        DB_CHECKPOINT_TOTAL.labels(reason=reason).inc()
         logger.debug(f"checkpoint: reason={reason}")
 
     def __enter__(self) -> "Database":  # noqa: D105
         return self
 
-    def __exit__(self, *_: object) -> None:  # noqa: D105
-        self.close()
+    def __exit__(  # noqa: D105
+        self,
+        _exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        _tb: TracebackType | None,
+    ) -> None:
+        try:
+            unbuilt = self._unbuilt_read_error(exc) if exc is not None else None
+        finally:
+            self.close()
+        if unbuilt is not None:
+            raise unbuilt from exc
+
+    def _unbuilt_read_error(self, exc: BaseException) -> UserError | None:
+        """Reword a failed read of a brand-new profile while its catalog is open."""
+        from moneybin.sqlmesh_registry import (  # avoids an import cycle
+            unbuilt_read_error,
+        )
+
+        try:
+            return unbuilt_read_error(self, exc)
+        except Exception as check_error:  # the original error must win
+            logger.debug(f"unbuilt-profile check failed: {type(check_error).__name__}")
+            return None
 
     def close(self) -> None:
         """Close the database connection and release resources.
@@ -1566,10 +1668,10 @@ def database_key_error_hint(db_path: Path | None = None) -> str:
     if not db_path.exists():
         return "💡 Run 'moneybin db init' to create the database first"
     return (
-        "💡 Run 'moneybin db unlock' if the keychain is simply locked, or "
-        f"set {SecretStore().env_var_name(_KEY_NAME)} if this environment (sandboxed, "
-        "headless, or CI) denies keychain access outright — a denied read "
-        "looks identical to a missing key"
+        "💡 Unlock the OS keychain if it is locked, or set "
+        f"{SecretStore().env_var_name(_KEY_NAME)} to your saved key if the keychain "
+        "entry is gone or this environment (sandboxed, headless, or CI) denies "
+        "keychain access — a denied read looks identical to a missing key"
     )
 
 
@@ -1717,7 +1819,11 @@ def get_database(
             and not has_publication_authority()
             and _read_only_ladder_is_behind(db)
         ):
-            db.close()
+            try:
+                # Ahead of the no_auto_upgrade refusal, whose advice is wrong here.
+                MigrationRunner(db).check_restart_required()
+            finally:
+                db.close()
             db = _upgrade_then_reopen_read_only(
                 db_path=db_path, deadline=deadline, max_wait=max_wait
             )
@@ -1848,7 +1954,7 @@ def _read_only_ladder_is_behind(db: "Database") -> bool:
     when schema init never completed against this file. The escalation's write
     open re-runs ``init_schemas()`` and the migration ladder, which repairs it.
     """
-    from moneybin.migrations import MigrationRunner, get_current_versions
+    from moneybin.migrations import get_current_versions
 
     try:
         stored_pkg_version = get_current_versions(db).get("moneybin")
@@ -1860,6 +1966,20 @@ def _read_only_ladder_is_behind(db: "Database") -> bool:
         return bool(runner.pending()) or runner.has_failed_rows()
     except duckdb.Error:
         return True
+
+
+def require_current_schema(db: "Database") -> None:
+    """Refuse, for a read that must not write, a database an open would upgrade.
+
+    Pair it with ``get_database(read_only=True, migrations="skip")``.
+    """
+    if not _read_only_ladder_is_behind(db):
+        return
+    MigrationRunner(db).check_restart_required()
+    raise DatabaseUpgradeRequiredError(
+        f"Database at {db.path} needs an upgrade, and this command writes "
+        "nothing. Run 'moneybin db migrate apply', then try again."
+    )
 
 
 def _upgrade_then_reopen_read_only(
@@ -2148,81 +2268,58 @@ def sqlmesh_context(
         BaseDuckDBConnectionConfig._data_file_to_adapter.pop(cache_key, None)  # type: ignore[reportPrivateUsage]  # cleanup matches injection above
 
 
-def derive_key_from_passphrase(
-    passphrase: str,
-    salt: bytes,
-    *,
-    time_cost: int = ARGON2_TIME_COST,
-    memory_cost: int = ARGON2_MEMORY_COST,
-    parallelism: int = ARGON2_PARALLELISM,
-    hash_len: int = ARGON2_HASH_LEN,
-) -> str:
-    """Derive a hex encryption key from a passphrase using Argon2id.
+def is_wrong_key_error(exc: BaseException) -> bool:
+    """Whether DuckDB refused an ATTACH because the key does not match the file.
 
-    Used by both init_db (at creation) and db_unlock (at re-derivation).
-    Both callers must pass the same parameters — defaults match
-    ``DatabaseConfig`` so callers with access to settings can forward
-    them explicitly.
-
-    Args:
-        passphrase: User-supplied passphrase string.
-        salt: Random 16-byte salt (stored at init, retrieved at unlock).
-        time_cost: Argon2id time cost (iterations).
-        memory_cost: Argon2id memory cost in KiB.
-        parallelism: Argon2id degree of parallelism.
-        hash_len: Argon2id output hash length in bytes.
-
-    Returns:
-        64-character hex string (256-bit key).
+    A damaged file raises other text, some of which also asks about the key, so
+    only this phrase counts.
     """
-    import argon2.low_level
+    # Not "Wrong encryption key": key scrubbing can mask those words.
+    return "key used to open the database file" in str(exc)
 
-    raw_key = argon2.low_level.hash_secret_raw(
-        secret=passphrase.encode(),
-        salt=salt,
-        time_cost=time_cost,
-        memory_cost=memory_cost,
-        parallelism=parallelism,
-        hash_len=hash_len,
-        type=argon2.low_level.Type.ID,
-    )
-    return raw_key.hex()
+
+def copy_database_with_new_key(
+    source: Path, source_key: str, target: Path, target_key: str
+) -> None:
+    """Copy an encrypted database into a new file under another key.
+
+    Direct duckdb.connect() is required: COPY FROM DATABASE needs both files
+    attached at once, and ``Database`` wraps a single one.
+    """
+    conn = duckdb.connect()
+    try:
+        conn.execute("LOAD httpfs;")
+        conn.execute(build_attach_sql(source, source_key, alias="old_db"))
+        conn.execute(build_attach_sql(target, target_key, alias="new_db"))
+        conn.execute("COPY FROM DATABASE old_db TO new_db")
+    except Exception as e:  # duckdb raises untyped errors on ATTACH/COPY failure
+        scrub_key_material(e, source_key, target_key)
+        raise
+    finally:
+        conn.close()
 
 
 def init_db(
     db_path: Path,
     *,
-    passphrase: str | None = None,
     secret_store: SecretStore | None = None,
     profile: str | None = None,
     reporting_timezone: str = "UTC",
-    argon2_time_cost: int = ARGON2_TIME_COST,
-    argon2_memory_cost: int = ARGON2_MEMORY_COST,
-    argon2_parallelism: int = ARGON2_PARALLELISM,
-    argon2_hash_len: int = ARGON2_HASH_LEN,
+    home_currency: str | None = None,
 ) -> None:
     """Create a new encrypted database with all schemas initialized.
 
-    Two modes:
-    - **Auto-key** (default): uses an existing encryption key if available
-      (e.g., from env var), otherwise generates a random 256-bit key and
-      stores it in the OS keychain.
-    - **Passphrase**: derives a key via Argon2id from the supplied
-      passphrase, stores the derived key and salt in the keychain.
+    Uses an existing encryption key if available (e.g., from env var),
+    otherwise generates a random 256-bit key and stores it in the OS keychain.
 
     Args:
         db_path: Path to the DuckDB database file to create.
-        passphrase: If provided, use passphrase-based key derivation
-            instead of auto-generated key.
         secret_store: SecretStore instance for key storage. If None,
             creates a new one (uses OS keychain by default).
         profile: Profile name used to scope the keychain service when
             ``secret_store`` is None. Ignored if ``secret_store`` is provided.
         reporting_timezone: IANA calendar for new databases; existing policy is retained.
-        argon2_time_cost: Argon2id time cost (only used with passphrase).
-        argon2_memory_cost: Argon2id memory cost in KiB (only used with passphrase).
-        argon2_parallelism: Argon2id parallelism (only used with passphrase).
-        argon2_hash_len: Argon2id hash length in bytes (only used with passphrase).
+        home_currency: ISO 4217 home currency for new databases; None leaves it unset.
     """
     from moneybin.repositories.profile_settings_repo import validate_reporting_timezone
 
@@ -2238,177 +2335,88 @@ def init_db(
 
     store = secret_store or SecretStore(profile=profile)
 
-    if passphrase is not None:
-        import base64
-
-        salt = secrets_mod.token_bytes(PASSPHRASE_SALT_BYTES)
-        encryption_key = derive_key_from_passphrase(
-            passphrase,
-            salt,
-            time_cost=argon2_time_cost,
-            memory_cost=argon2_memory_cost,
-            parallelism=argon2_parallelism,
-            hash_len=argon2_hash_len,
-        )
-        # Save previous keys so we can roll back if DB open fails
-        # (e.g., db_path already encrypted with a different key). A denied
-        # read must NOT be treated as "no previous secret" — the rollback
-        # below deletes whatever wasn't captured here, so silently reading
-        # a denial as absence would let a real key get overwritten and then
-        # deleted on rollback, permanently losing access (moneybin#419).
-        prev_key: str | None = None
-        prev_salt: str | None = None
+    # Prefer an existing keychain entry; if absent, persist
+    # an env-provided key (so the DB stays openable after the env var
+    # is unset) or generate a fresh one.
+    db_existed = db_path.exists()
+    key_was_persisted_now = False
+    try:
+        key_already_present = store.has_keychain_entry(_KEY_NAME)
+    except SecretUnavailableError as e:
+        # A denied read must NOT be treated as "no existing key" — doing
+        # so would mint and persist a fresh key over one that couldn't
+        # be read, then delete it on rollback if the (now-mismatched)
+        # database fails to open (moneybin#419).
+        raise DatabaseKeyError(
+            "Cannot initialize database — the OS keychain denied the "
+            "encryption-key read (locked or restricted), so whether a "
+            "key already exists could not be determined. Refusing to "
+            "overwrite it; retry once the keychain is accessible, or "
+            f"set {store.env_var_name(_KEY_NAME)} to bypass the keychain."
+        ) from e
+    if key_already_present:
+        logger.debug("Using existing encryption key")
+    else:
+        key_from_env = False
         try:
-            prev_key = store.get_key(_KEY_NAME)
+            encryption_key = store.get_key(_KEY_NAME)
+            key_from_env = True
+            logger.debug("Persisting env-provided encryption key to keychain")
         except SecretUnavailableError as e:
             raise DatabaseKeyError(
-                "Cannot initialize database — the OS keychain denied the "
-                "encryption-key read (locked or restricted), so whether a "
-                "key already exists could not be determined. Refusing to "
-                "overwrite it; retry once the keychain is accessible."
+                "Cannot initialize database — the OS keychain denied "
+                "the encryption-key read (locked or restricted), so "
+                "whether a key already exists could not be determined. "
+                "Refusing to overwrite it; retry once the keychain is "
+                f"accessible, or set {store.env_var_name(_KEY_NAME)} to bypass "
+                "the keychain."
             ) from e
         except SecretNotFoundError:
-            pass
+            encryption_key = secrets_mod.token_hex(ENCRYPTION_KEY_BYTES)
+            logger.debug("Auto-generated encryption key stored in OS keychain")
         try:
-            prev_salt = store.get_key(SALT_NAME)
-        except SecretUnavailableError as e:
-            raise DatabaseKeyError(
-                "Cannot initialize database — the OS keychain denied the "
-                "passphrase-salt read (locked or restricted), so whether a "
-                "salt already exists could not be determined. Refusing to "
-                "overwrite it; retry once the keychain is accessible."
-            ) from e
-        except SecretNotFoundError:
-            pass
-
-        db_existed = db_path.exists()
-        try:
-            # set_key calls inside the try block so a failure on SALT_NAME
-            # after _KEY_NAME succeeded still triggers the rollback below.
             store.set_key(_KEY_NAME, encryption_key)
-            store.set_key(SALT_NAME, base64.b64encode(salt).decode())
-            with Database(
-                db_path, read_only=False, secret_store=store, no_auto_upgrade=False
-            ) as db:
-                from moneybin.seeds import materialize_seeds
+            key_was_persisted_now = True
+        except SecretStorageUnavailableError:
+            # Headless environment with no keyring backend. The key must
+            # be supplied via env var on every run — refuse to mint a
+            # fresh random key (it would be lost on the next process).
+            if not key_from_env:
+                raise
+            logger.debug("No keyring backend; relying on env var for encryption key")
 
-                materialize_seeds(db)
-                if not db_existed:
-                    from moneybin.repositories.profile_settings_repo import (
-                        ProfileSettingsRepo,
-                    )
+    try:
+        with Database(
+            db_path, read_only=False, secret_store=store, no_auto_upgrade=False
+        ) as db:
+            from moneybin.seeds import materialize_seeds
 
-                    ProfileSettingsRepo(db).set_reporting_timezone(
-                        reporting_timezone, actor="profile.create"
-                    )
-        except Exception:
-            # Roll back keychain to previous state so the existing DB
-            # remains accessible with its original key.
-            if prev_key is not None:
-                store.set_key(_KEY_NAME, prev_key)
-            else:
-                try:
-                    store.delete_key(_KEY_NAME)
-                except Exception:  # noqa: S110  # best-effort rollback
-                    pass
-            if prev_salt is not None:
-                store.set_key(SALT_NAME, prev_salt)
-            else:
-                try:
-                    store.delete_key(SALT_NAME)
-                except Exception:  # noqa: S110  # best-effort rollback
-                    pass
-            # If we just created an encrypted DB file but Database() then
-            # raised (e.g., during schema/migration), remove the orphan so
-            # retries aren't locked out by a file with no matching key.
+            materialize_seeds(db)
+            if not db_existed:
+                from moneybin.repositories.profile_settings_repo import (
+                    ProfileSettingsRepo,
+                )
+
+                settings = ProfileSettingsRepo(db)
+                settings.set_reporting_timezone(
+                    reporting_timezone, actor="profile.create"
+                )
+                if home_currency is not None:
+                    settings.set_home_currency(home_currency, actor="profile.create")
+    except Exception:
+        # Roll back the freshly persisted key and any orphan DB file.
+        # We only undo persistence we just performed — a pre-existing
+        # keychain entry belongs to the user and stays put.
+        if key_was_persisted_now:
+            try:
+                store.delete_key(_KEY_NAME)
+            except Exception:  # noqa: S110  # best-effort rollback
+                pass
             if not db_existed and db_path.exists():
                 try:
                     db_path.unlink()
                 except OSError:
                     pass
-            raise
-        logger.debug("Passphrase-derived key stored in OS keychain")
-    else:
-        # Auto-key mode: prefer existing keychain entry; if absent, persist
-        # an env-provided key (so the DB stays openable after the env var
-        # is unset) or generate a fresh one.
-        db_existed = db_path.exists()
-        key_was_persisted_now = False
-        try:
-            key_already_present = store.has_keychain_entry(_KEY_NAME)
-        except SecretUnavailableError as e:
-            # A denied read must NOT be treated as "no existing key" — doing
-            # so would mint and persist a fresh key over one that couldn't
-            # be read, then delete it on rollback if the (now-mismatched)
-            # database fails to open (moneybin#419).
-            raise DatabaseKeyError(
-                "Cannot initialize database — the OS keychain denied the "
-                "encryption-key read (locked or restricted), so whether a "
-                "key already exists could not be determined. Refusing to "
-                "overwrite it; retry once the keychain is accessible, or "
-                f"set {store.env_var_name(_KEY_NAME)} to bypass the keychain."
-            ) from e
-        if key_already_present:
-            logger.debug("Using existing encryption key")
-        else:
-            key_from_env = False
-            try:
-                encryption_key = store.get_key(_KEY_NAME)
-                key_from_env = True
-                logger.debug("Persisting env-provided encryption key to keychain")
-            except SecretUnavailableError as e:
-                raise DatabaseKeyError(
-                    "Cannot initialize database — the OS keychain denied "
-                    "the encryption-key read (locked or restricted), so "
-                    "whether a key already exists could not be determined. "
-                    "Refusing to overwrite it; retry once the keychain is "
-                    f"accessible, or set {store.env_var_name(_KEY_NAME)} to bypass "
-                    "the keychain."
-                ) from e
-            except SecretNotFoundError:
-                encryption_key = secrets_mod.token_hex(ENCRYPTION_KEY_BYTES)
-                logger.debug("Auto-generated encryption key stored in OS keychain")
-            try:
-                store.set_key(_KEY_NAME, encryption_key)
-                key_was_persisted_now = True
-            except SecretStorageUnavailableError:
-                # Headless environment with no keyring backend. The key must
-                # be supplied via env var on every run — refuse to mint a
-                # fresh random key (it would be lost on the next process).
-                if not key_from_env:
-                    raise
-                logger.debug(
-                    "No keyring backend; relying on env var for encryption key"
-                )
+        raise
 
-        try:
-            with Database(
-                db_path, read_only=False, secret_store=store, no_auto_upgrade=False
-            ) as db:
-                from moneybin.seeds import materialize_seeds
-
-                materialize_seeds(db)
-                if not db_existed:
-                    from moneybin.repositories.profile_settings_repo import (
-                        ProfileSettingsRepo,
-                    )
-
-                    ProfileSettingsRepo(db).set_reporting_timezone(
-                        reporting_timezone, actor="profile.create"
-                    )
-        except Exception:
-            # Roll back the freshly persisted key and any orphan DB file.
-            # We only undo persistence we just performed — a pre-existing
-            # keychain entry belongs to the user and stays put.
-            if key_was_persisted_now:
-                try:
-                    store.delete_key(_KEY_NAME)
-                except Exception:  # noqa: S110  # best-effort rollback
-                    pass
-                if not db_existed and db_path.exists():
-                    try:
-                        db_path.unlink()
-                    except OSError:
-                        pass
-            raise
     logger.debug(f"Initialized encrypted database: {db_path}")

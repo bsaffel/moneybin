@@ -16,7 +16,7 @@ from moneybin.config import RemoteMCPConfig, clear_settings_cache, set_current_p
 from moneybin.database import Database
 from moneybin.privacy.log import (
     build_tool_call_event,
-    read_privacy_events,
+    read_privacy_events_page,
     write_privacy_event,
 )
 from tests.moneybin.test_cli._curation_helpers import make_curation_db, patch_db
@@ -140,15 +140,20 @@ def test_cli_revoke_all_preview_names_the_same_grants_it_confirms(
         ["privacy", "grant", "ml-categorization", "--backend", "openai", "--yes"],
     )
     monkeypatch.setattr(
-        "moneybin.cli.commands.privacy._presentation.get_terminal_policy",
+        "moneybin.cli.utils.get_terminal_policy",
         _interactive_policy_factory,
     )
 
+    ledger = "SELECT * FROM app.ai_consent_grants ORDER BY feature_category, backend"
+    before = db.execute(ledger).fetchall()
+    assert len(before) == 2
     result = runner.invoke(app, ["privacy", "revoke-all"], input="y\nn\n")
 
     assert result.exit_code == 0, result.output
     assert "mcp-data-sharing | anthropic | persistent" in result.output
     assert "ml-categorization | openai | persistent" in result.output
+    assert "Consent revoke cancelled" in result.output
+    assert db.execute(ledger).fetchall() == before
 
 
 def test_cli_log_after_grant(
@@ -156,7 +161,7 @@ def test_cli_log_after_grant(
 ) -> None:
     _set_backend(monkeypatch)
     runner.invoke(app, ["privacy", "grant", "mcp-data-sharing", "--yes"])
-    result = runner.invoke(app, ["privacy", "log", "--last", "20"])
+    result = runner.invoke(app, ["privacy", "log", "--limit", "20"])
     assert result.exit_code == 0, result.output
     assert "consent.grant" in result.output
 
@@ -193,7 +198,7 @@ def test_cli_privacy_log_pages_the_same_complete_answer_as_no_pager(
     )
 
     # Each run logs itself, so the filter keeps the two answers the same.
-    args = ["privacy", "log", "--last", "8", "--actor", "tool"]
+    args = ["privacy", "log", "--limit", "8", "--actor", "tool"]
     page_result = runner.invoke(app, args)
     direct_result = runner.invoke(app, [*args, "--no-pager"])
 
@@ -231,7 +236,7 @@ def test_cli_privacy_log_pager_fallback_prints_the_complete_answer(
 
     monkeypatch.setattr(pager, "page_text", unavailable_pager)
 
-    result = runner.invoke(app, ["privacy", "log", "--last", "8"])
+    result = runner.invoke(app, ["privacy", "log", "--limit", "8"])
 
     assert result.exit_code == 0, result.output
     assert "CLASS_0" in result.output
@@ -266,18 +271,17 @@ def test_cli_privacy_log_caps_limit_keeps_tool_call_details_and_names_filtered_e
         )
     )
 
-    detailed = runner.invoke(app, ["privacy", "log", "--last", "1001", "--no-pager"])
+    detailed = runner.invoke(app, ["privacy", "log", "--limit", "1001", "--no-pager"])
     empty = runner.invoke(
         app, ["privacy", "log", "--actor", "no-such-actor", "--no-pager"]
     )
 
     assert detailed.exit_code == 0, detailed.output
-    assert "Showing last 1,000 events" in detailed.output
+    assert "Showing last 1 of 1 events (all actors)" in detailed.output
     words = detailed.output.replace(",", " ").split()
     assert all(name in words for name in classes)
     assert re.search(r"Sensitivity:\s+critical", detailed.output)
     assert re.search(r"Rows:\s+1,234", detailed.output)
-    assert "total matching events unknown" in detailed.output
     assert empty.exit_code == 0, empty.output
     assert "No events matched actor=no-such-actor." in empty.output
 
@@ -290,7 +294,7 @@ def test_cli_privacy_mutation_receipt_never_uses_the_pager(
 
     _set_backend(monkeypatch)
     monkeypatch.setattr(
-        "moneybin.cli.commands.privacy._presentation.get_terminal_policy",
+        "moneybin.cli.utils.get_terminal_policy",
         _interactive_policy_factory,
     )
 
@@ -315,7 +319,7 @@ def test_cli_privacy_grant_cancelled_text_has_no_mutation_or_privacy_event(
     """Declining the text confirmation leaves both durable ledgers untouched."""
     _set_backend(monkeypatch)
     monkeypatch.setattr(
-        "moneybin.cli.commands.privacy._presentation.get_terminal_policy",
+        "moneybin.cli.utils.get_terminal_policy",
         _interactive_policy_factory,
     )
 
@@ -326,7 +330,7 @@ def test_cli_privacy_grant_cancelled_text_has_no_mutation_or_privacy_event(
 
     assert result.exit_code == 0, result.output
     assert "Consent grant cancelled" in result.output
-    assert read_privacy_events({}, max_rows=20) == []
+    assert read_privacy_events_page({}, limit=20).events == []
     assert (
         json.loads(
             runner.invoke(app, ["privacy", "status", "--output", "json"]).stdout
@@ -356,7 +360,7 @@ def test_cli_privacy_grant_noninteractive_text_refusal_has_no_mutation_or_event(
         db.execute("SELECT * FROM app.audit_log ORDER BY audit_id").fetchall()
         == before_audit
     )
-    assert read_privacy_events({}, max_rows=20) == []
+    assert read_privacy_events_page({}, limit=20).events == []
 
 
 def test_cli_one_time_grant_receipt_retains_enforcement_limitation(
@@ -413,11 +417,13 @@ def test_cli_privacy_status_and_log_accept_complete_read_presentation_controls(
     _set_backend(monkeypatch)
     runner.invoke(app, ["privacy", "grant", "mcp-data-sharing", "--yes"])
     status = runner.invoke(app, ["privacy", "status", "--quiet", "--no-pager"])
-    log = runner.invoke(app, ["privacy", "log", "--last", "1", "--quiet", "--no-pager"])
+    log = runner.invoke(
+        app, ["privacy", "log", "--limit", "1", "--quiet", "--no-pager"]
+    )
     assert status.exit_code == 0, status.output
     assert "Category" in status.output
     assert log.exit_code == 0, log.output
-    assert "Showing last 1 event" in log.output
+    assert "Showing last 1 of 2 events" in log.output
 
 
 def test_cli_grant_recipient_requires_tty(runner: CliRunner, db: Database) -> None:
@@ -666,7 +672,7 @@ def test_cli_cancel_prevents_database_open_and_remote_withdrawal(
     )
     _set_backend(monkeypatch)
     monkeypatch.setattr(
-        "moneybin.cli.commands.privacy._presentation.get_terminal_policy",
+        "moneybin.cli.utils.get_terminal_policy",
         _interactive_policy_factory,
     )
 

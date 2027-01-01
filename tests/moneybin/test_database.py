@@ -2,6 +2,8 @@
 
 import sys
 from collections.abc import Generator
+from datetime import datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -271,12 +273,12 @@ class TestDatabaseKeyErrorHint:
         hint = database_key_error_hint()
 
         assert "db init" in hint
-        assert "db unlock" not in hint
+        assert "keychain" not in hint
 
-    def test_existing_database_hints_both_unlock_and_env_var_never_db_init(
+    def test_existing_database_hints_both_keychain_and_env_var_never_db_init(
         self, tmp_path: Path, mocker: MockerFixture
     ) -> None:
-        """File exists — ambiguous: offer db unlock AND the keychain-free env var.
+        """File exists — ambiguous: offer the keychain AND the keychain-free env var.
 
         Never leads with db init against a database that already holds data
         (the dangerous suggestion #419 was filed about), and always includes a
@@ -293,7 +295,7 @@ class TestDatabaseKeyErrorHint:
 
         hint = database_key_error_hint()
 
-        assert "db unlock" in hint
+        assert "Unlock the OS keychain" in hint
         assert "MONEYBIN_PROFILE__TEST__DATABASE__ENCRYPTION_KEY" in hint
         assert "db init" not in hint
 
@@ -329,69 +331,14 @@ class TestDatabaseKeyErrorHint:
 
         hint = database_key_error_hint(selected)
 
-        assert "db unlock" in hint
+        assert "Unlock the OS keychain" in hint
         assert "db init" not in hint
 
 
 class TestInitDb:
     """init_db() — refuses to overwrite an ambiguously-unreadable secret (see #419)."""
 
-    def test_passphrase_mode_refuses_when_prev_key_read_denied(
-        self, db_dir: Path
-    ) -> None:
-        """A denied prev_key read must not be treated as "no previous key".
-
-        Proceeding would overwrite the real key with a freshly-derived one,
-        then delete it on rollback if the (now-mismatched) database fails to
-        open — permanently losing access.
-        """
-        from moneybin.database import init_db
-        from moneybin.secrets import SecretUnavailableError
-
-        store = MagicMock()
-        store.get_key.side_effect = SecretUnavailableError("denied")
-        db_path = db_dir / "moneybin.duckdb"
-        db_path.write_bytes(b"pre-existing-encrypted-content")
-
-        with pytest.raises(DatabaseKeyError, match="denied"):
-            init_db(
-                db_path,
-                passphrase="test-passphrase",  # noqa: S106  # test fixture, not a real credential
-                secret_store=store,
-            )
-
-        store.set_key.assert_not_called()
-        store.delete_key.assert_not_called()
-
-    def test_passphrase_mode_refuses_when_prev_salt_read_denied(
-        self, db_dir: Path
-    ) -> None:
-        """Same refusal for the salt read, which is checked separately."""
-        from moneybin.database import SALT_NAME, init_db
-        from moneybin.secrets import SecretNotFoundError, SecretUnavailableError
-
-        def get_key(name: str) -> str:
-            if name == SALT_NAME:
-                raise SecretUnavailableError("denied")
-            raise SecretNotFoundError("no prior key")
-
-        store = MagicMock()
-        store.get_key.side_effect = get_key
-        db_path = db_dir / "moneybin.duckdb"
-        db_path.write_bytes(b"pre-existing-encrypted-content")
-
-        with pytest.raises(DatabaseKeyError, match="denied"):
-            init_db(
-                db_path,
-                passphrase="test-passphrase",  # noqa: S106  # test fixture, not a real credential
-                secret_store=store,
-            )
-
-        store.set_key.assert_not_called()
-
-    def test_auto_key_mode_refuses_when_existence_check_denied(
-        self, db_dir: Path
-    ) -> None:
+    def test_refuses_when_existence_check_denied(self, db_dir: Path) -> None:
         """has_keychain_entry() reporting denial must not read as "absent".
 
         Proceeding would mint and persist a fresh random key over one that
@@ -410,7 +357,7 @@ class TestInitDb:
 
         store.set_key.assert_not_called()
 
-    def test_auto_key_mode_refuses_when_key_read_denied_after_absent_check(
+    def test_refuses_when_key_read_denied_after_absent_check(
         self, db_dir: Path
     ) -> None:
         """A denial surfacing only on the get_key() fallback still refuses."""
@@ -572,6 +519,31 @@ class TestIngestDataframe:
         assert row[0] == 1
         assert row[1] == "hello"
         assert row[2] is not None  # DEFAULT applied
+
+    def test_table_frame_takes_its_types_from_the_table(self, db: Database) -> None:
+        """Rows are typed and rounded by the table; unsupplied columns stay out."""
+        import polars as pl
+
+        rows = [{"id": 1, "score": Decimal("1.005")}, {"id": 2, "score": None}]
+        frame = db.table_frame("test_items", rows)
+
+        assert frame.schema == {"id": pl.Int32, "score": pl.Decimal(5, 2)}
+        assert frame["score"].to_list() == [Decimal("1.00"), None]
+        assert db.table_frame("test_items", []).columns == ["id", "name", "score"]
+
+    def test_table_frame_refuses_a_column_the_table_lacks(self, db: Database) -> None:
+        """A misspelled key must not vanish on its way to the table."""
+        with pytest.raises(ValueError, match="no column named scroe"):
+            db.table_frame("test_items", [{"id": 1}, {"id": 2, "scroe": 1}])
+
+    def test_table_frame_refuses_an_instant_without_an_offset(
+        self, db: Database
+    ) -> None:
+        """Polars alone would label the naive value UTC and shift nothing."""
+        db.execute("CREATE TABLE instants (seen_at TIMESTAMPTZ)")
+
+        with pytest.raises(ValueError, match="explicit UTC offset"):
+            db.table_frame("instants", [{"seen_at": datetime(2026, 1, 1)}])
 
     def test_returns_rows_written_per_mode(self, db: Database) -> None:
         """Every mode reports what the database wrote, so callers can count it."""

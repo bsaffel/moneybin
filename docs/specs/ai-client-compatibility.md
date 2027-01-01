@@ -159,36 +159,63 @@ Stale guidance found during the review; all are routine fixes:
 ## Packaging ladder (what we ship, in order)
 
 **The ladder splits on one line: does the channel require a human-review
-workflow?** Self-serve channels (rungs 1–4, plus the Homebrew tap) are
+workflow?** Self-serve channels (rungs 1–4) are
 **tester-distribution-eligible now** — they put MoneyBin in testers' hands with
 no external gatekeeper. The human-reviewed app directories (rung 7) are **held
 until the first public release is validated** (founder directive 2026-07-11;
 `docs/roadmap.md`'s pre-v1 bar): no officially-reviewed public listing ships
 before the product is tested.
-Shipping the `.mcpb` *file* to testers (rung 2) is self-serve and fine now;
-*submitting* that `.mcpb` to the Connectors Directory is the human-review step,
-so it lives at rung 7's gate, not rung 2's.
+Shipping the `.mcpb` *file* to testers (rung 2) is self-serve and needs no review.
 
 | Rung | Artifact | Reaches | Review gate | Address |
 |---|---|---|---|---|
-| 1 | **PyPI + `uvx --from moneybin-finance moneybin`** as the canonical config command (repo-checkout `uv run` stays the dev path) | every stdio client | none (quiet publish) | M3B — **tester-eligible** |
-| 2 | **`.mcpb` bundle** via `server.type="uv"` (manifest ≥0.2 w/ privacy policy, so it's directory-submittable later) | Claude Desktop one-click; Claude Code; MCP for Windows | none (self-install) | M3B — **tester-eligible** |
+| 1 | **Homebrew formula** in a MoneyBin-owned tap, installing files from the GitHub Release (repo-checkout `uv run` stays the dev path) | every stdio client on Apple silicon macOS and Linux | none (self-hosted tap) | M3B — **tester-eligible** |
+| 2 | **`.mcpb` bundle** via `server.type="uv"` (manifest 0.4 with privacy metadata) | Claude Desktop one-click; Claude Code; MCP for Windows | none (self-install) | M3B — **tester-eligible** |
 | 3 | **Claude Code plugin + self-hosted marketplace** (`.claude-plugin/marketplace.json` in a MoneyBin repo; bundles the MCP server now, skills later) | all Claude Code users, `/plugin install` | none (self-hosted marketplace needs no Anthropic approval) | M3B — **tester-eligible** |
-| 4 | **Official MCP Registry publish** (`server.json`, `pypi` registryType, namespace via GitHub OIDC or DNS) → aggregators (Smithery, Glama) pick it up; **install deep-link badges** (Cursor, VS Code) in README | discovery everywhere | none (self-serve namespace verification, like PyPI) | M3B — **tester-eligible** |
+| 4 | **Official MCP Registry publish** (`server.json`, `mcpb` registryType pointing at the released bundle, namespace via GitHub OIDC or DNS) → aggregators (Smithery, Glama) pick it up; **install deep-link badges** (Cursor, VS Code) in README | discovery everywhere | none (self-serve namespace verification) | M3B — **tester-eligible** |
 | 5 | **Docker image**; Docker MCP Catalog when demand justifies (Gateway is invite-only — catalog listing alone is fine) | self-host crowd; Docker Desktop users | catalog submission is reviewed → treat as gated | M3B (later) / gated |
 | 6 | **Authenticated remote MCP** | claude.ai, ChatGPT web Developer Mode, other verified cloud clients | Self-hosted first; hosted service later | **M3D** — [transport and authorization contract](authenticated-remote-mcp.md) |
-| 7 | **Directory listings** (Claude Connectors Directory; ChatGPT Apps SDK → "Plugins"; `.mcpb` directory submission) | ordinary consumer users | **human review** | **M3O — gated on the first public release** |
+| 7 | **Directory listings** (Claude Connectors Directory; ChatGPT Apps SDK → "Plugins") | ordinary consumer users | **human review** | **M3O — gated on the first public release** |
 
-### Rung 1 (PyPI / `uvx`) — build state and durable decisions
+### Rung 1 (Homebrew) — build state and durable decisions
 
-The rung-1 release machinery has **merged but not yet published** (#316): the
-wheel builds with every runtime resource, and a Trusted-Publishing pipeline
-publishes on a tagged release, gated by a clean-install smoke test (macOS + Linux
-× Python 3.12/3.13) and a post-publish install-from-the-real-index check. Rung 1
-stays **in progress** until the first tag lands on PyPI — "shipped" here means
-merged *and* released, not merged alone.
+The release machinery has **merged but not yet published**. A version tag builds
+the files once, tests them, and drafts a GitHub Release; a maintainer publishes
+the draft. Rung 1 stays **in progress** until the first release is published and
+the tap carries its formula.
 
-Two one-way-door decisions were locked getting the wheel installable. Both apply
+**GitHub Releases is the main channel** (2026-12-26). Homebrew and
+the `.mcpb` bundle come from it. Each release holds the wheel, the sdist, a
+hash-locked dependency list, the Homebrew formula, the `.mcpb` bundle,
+`SHA256SUMS`, and a build provenance attestation. Dependencies download from
+PyPI, each pinned by hash.
+
+**PyPI is an extra channel, named `moneybin-finance`** (2026-12-26). The
+`moneybin` name there belongs to an unrelated party. Publishing the GitHub
+Release starts `post-release.yml`, which installs the public files, then
+uploads the same wheel and sdist through Trusted Publishing. PyPI never accepts
+a version twice, so the upload comes last. If the `moneybin` name becomes
+available, moving to it is a separate decision.
+
+**The formula installs prebuilt dependency wheels from a self-hosted tap.**
+
+| Approach | Why it was or wasn't chosen |
+|---|---|
+| Formula that installs the locked wheels (chosen) | One dependency graph, the one CI tests; installs in minutes |
+| Formula with one source `resource` per dependency | homebrew/core requires it, but it compiles DuckDB, Arrow, and Polars on the user's machine |
+| Cask with a self-contained binary | Needs Apple signing and notarization, and a second build of MoneyBin |
+
+- The formula supports Apple silicon macOS and Linux. Locked dependencies
+  publish no Intel macOS wheels.
+- `scripts/smoke_homebrew.sh` is the acceptance test: install, first run, demo,
+  MCP config, scheduled-sync launcher, and uninstall. CI runs it on macOS and
+  Linux when packaging changes, and every release runs it before drafting and
+  again after publishing.
+- `mcp install` writes Homebrew's `bin/moneybin` link and `sync schedule` binds
+  its `opt/moneybin` link. Both survive an upgrade; the versioned Cellar path
+  does not.
+
+Two earlier one-way-door decisions were locked getting the wheel installable. Both apply
 existing patterns, so they live here rather than in a new spec:
 
 - **The SQLMesh project ships inside the package** (`src/moneybin/sqlmesh/`), not
@@ -209,6 +236,30 @@ existing patterns, so they live here rather than in a new spec:
   Install refuses when no `moneybin` is on `PATH` rather than fall back. **Deferred
   follow-up:** a startup version-check nudge that surfaces when a newer MoneyBin
   is available, so pinning doesn't silently strand a user on an old version.
+
+### Rung 2 (`.mcpb`) — build state and durable decisions
+
+`scripts/build_mcpb.py` builds the bundle from `packaging/mcpb/`, and the release
+workflow attaches it to the GitHub Release. Rung 2 stays **in progress** until a
+release carries it and a clean-machine install in Claude Desktop is recorded.
+
+- **The wheel travels inside the bundle.** No package index is asked for MoneyBin,
+  so nobody else's package can be installed in its place. A `uv.lock` holds every
+  dependency to a hash and to the version this repository tests. A client restart
+  therefore cannot change what runs.
+- **Manifest 0.4.** `server.type="uv"` first exists in that version, and the
+  schema still marks it experimental.
+- **macOS on Apple silicon only.** `cryptography` ships no Intel macOS
+  wheels. The lock names its supported platforms, so uv refuses an
+  Intel Mac with a reason instead of failing in a source build.
+- **Data stays outside the extension.** The bundle's project is not named after
+  MoneyBin's distribution, because `get_base_dir()` can keep data inside a
+  directory that looks like a checkout. `scripts/smoke_mcpb.py` removes and
+  reinstalls the extension to prove the ledger outlives it.
+
+Anthropic's docs say the Connectors Directory
+[no longer accepts `.mcpb` submissions](https://claude.com/docs/connectors/building/mcpb)
+(checked December 2026), so rung 7 can no longer include this file.
 
 Existing strengths this plan builds on (do not regress): per-tool
 `readOnlyHint`/`destructiveHint`/`idempotentHint`/`openWorldHint` annotations
@@ -259,10 +310,6 @@ organizational prerequisites. Sequenced last, deliberately.
   (✅ shipped — readOnly/destructive/idempotent/openWorld hints; per-tool `title`
   not yet wired), privacy policy (instant rejection if missing), human
   review with self-test attestation.
-- **Local one-click via `.mcpb` directory submission:** the `.mcpb` *file* ships to
-  testers at rung 2 now, but *submitting* it to the Connectors Directory
-  (manifest ≥0.2 with privacy policy) is itself a human-review step — so it
-  belongs to this first-public-release-gated increment, not to rung 2.
 - **ChatGPT (Apps SDK → "Plugins"):** developers submit via the **Apps SDK**
   (Python/FastMCP is a blessed SDK); end users install and browse it as a
   **"Plugin" in ChatGPT Work**. Manual review, privacy policy + verified website
@@ -297,7 +344,6 @@ client or transport.
 
 - The first-run wizard / in-product onboarding (M3A, M3N — already specced).
 - MCP Apps interactive UI (M3M — paused on upstream host rendering).
-- Homebrew formula (already in M3B, unchanged by this review).
 - REST API surface (future, `.claude/rules/surface-design.md` §REST).
 
 ## Decisions (resolved 2026-07-11)
@@ -330,5 +376,6 @@ Deferred with a named trigger (deliberately not pre-resolved):
 - **Which org account submits to the directories** (was OQ4) — resolved at M3O;
   provisionally a dedicated MoneyBin organization account (cleaner than personal for a public
   listing). Holding the org account is a real prerequisite, named not costed.
-- **`.mcpb` clean-machine cold-start budget** (was OQ5) — an M3B spike acceptance
-  test; measure on a machine with no uv preinstalled, don't opine.
+- **`.mcpb` clean-machine cold-start budget** (was OQ5) — `scripts/smoke_mcpb.py`
+  prints the time from an empty cache on every run. The figure inside Claude
+  Desktop, on a machine with no uv, is still to be measured.

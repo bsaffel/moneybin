@@ -55,7 +55,7 @@ class _MoneyBinRoot(RootGroup):
         "categories": LazyCommand(f"{_COMMANDS}.categories", "app"),
         "fx": LazyCommand(f"{_COMMANDS}.fx", "app"),
         "merchants": LazyCommand(f"{_COMMANDS}.merchants", "app"),
-        "review": LazyCommand(f"{_COMMANDS}.review", "review_command"),
+        "review": LazyCommand(f"{_COMMANDS}.review", "app"),
         "export": LazyCommand(f"{_COMMANDS}.export", "export_app"),
         "gsheet": LazyCommand(f"{_COMMANDS}.gsheet", "app"),
         "import": LazyCommand(f"{_COMMANDS}.import_cmd", "app"),
@@ -86,7 +86,7 @@ app = typer.Typer(
     invoke_without_command=True,
     subcommand_metavar="[COMMAND] [ARGS]...",
     # Pinned, not merely inherited: frames on the database-open path hold the
-    # plaintext encryption key and profile passphrases as locals, and a rich
+    # plaintext encryption key as a local, and a rich
     # traceback would print them.
     # Typer defaults this to False today, but the dependency floor is a range
     # — state it here so the guarantee does not rest on a dependency default.

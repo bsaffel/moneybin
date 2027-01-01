@@ -14,9 +14,6 @@ from unittest.mock import MagicMock
 from moneybin.database import Database
 from moneybin.repositories.categorization_rules_repo import CategorizationRulesRepo
 from tests.moneybin.test_repositories.conftest import audit_rows_for as _audit_rows_for
-from tests.moneybin.test_repositories.conftest import metric_for
-
-_metric = metric_for("categorization_rules")
 
 
 def _insert(repo: CategorizationRulesRepo, **overrides: Any) -> Any:
@@ -27,9 +24,7 @@ def _insert(repo: CategorizationRulesRepo, **overrides: Any) -> Any:
         "min_amount": None,
         "max_amount": None,
         "account_id": None,
-        "category": "Dining",
-        "subcategory": "Coffee",
-        "category_id": None,
+        "category_id": "cat_dining",
         "priority": 100,
         "created_by": "user",
         "actor": "cli",
@@ -40,7 +35,6 @@ def _insert(repo: CategorizationRulesRepo, **overrides: Any) -> Any:
 
 def test_insert_writes_rule_and_audit_row(db: Database) -> None:
     repo = CategorizationRulesRepo(db)
-    before_metric = _metric("categorization_rule.insert")
 
     event = _insert(repo)
     rid = event.target_id
@@ -48,11 +42,11 @@ def test_insert_writes_rule_and_audit_row(db: Database) -> None:
     assert len(rid) == 12
 
     row = db.conn.execute(
-        "SELECT merchant_pattern, category, is_active, created_by "
+        "SELECT merchant_pattern, category_id, is_active, created_by "
         "FROM app.categorization_rules WHERE rule_id = ?",
         [rid],
     ).fetchone()
-    assert row == ("STARBUCKS", "Dining", True, "user")
+    assert row == ("STARBUCKS", "cat_dining", True, "user")
 
     audit = _audit_rows_for(db, rid)
     assert len(audit) == 1
@@ -62,8 +56,6 @@ def test_insert_writes_rule_and_audit_row(db: Database) -> None:
     assert before is None
     assert json.loads(after)["merchant_pattern"] == "STARBUCKS"
     assert actor == "cli"
-
-    assert _metric("categorization_rule.insert") - before_metric == 1.0
 
 
 def test_insert_records_parent_audit_id(db: Database) -> None:
@@ -110,8 +102,6 @@ def test_set_target_replaces_full_rule_and_audits_before_after(db: Database) -> 
         min_amount=1.5,
         max_amount=25.0,
         account_id="ACC001",
-        category="Food",
-        subcategory=None,
         category_id="FOOD",
         priority=5,
         actor="mcp",
@@ -125,7 +115,7 @@ def test_set_target_replaces_full_rule_and_audits_before_after(db: Database) -> 
     after = json.loads(audit[5])
     assert after["merchant_pattern"] == "STARBUCKS COFFEE"
     assert after["match_type"] == "exact"
-    assert after["category"] == "Food"
+    assert after["category_id"] == "FOOD"
     assert after["priority"] == 5
     assert after["is_active"] is True
 

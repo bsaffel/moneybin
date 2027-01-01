@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import threading
-from collections.abc import Generator
-from contextlib import contextmanager
+from collections.abc import Awaitable, Callable, Generator
+from contextlib import AbstractAsyncContextManager, contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from urllib.parse import quote
 
 from pydantic import SecretStr
 
-from moneybin.config import RemoteMCPConfig, get_base_dir
+from moneybin.config import RemoteMCPConfig, get_base_dir, pocket_id_issuer
 from moneybin.secrets import (
     SecretNotFoundError,
     SecretStorageUnavailableError,
@@ -45,6 +47,16 @@ _RECOVERY = "Local identity credentials require explicit recovery."
 _STORE_UNAVAILABLE = "Local identity credential storage is unavailable."
 
 
+@dataclass(frozen=True)
+class BrowserEnrollment:
+    """Keep private forwarding alive until Pocket confirms registration."""
+
+    open: Callable[[SecretStr], AbstractAsyncContextManager[None]]
+
+
+EnrollmentLauncher = Callable[[SecretStr], Awaitable[None]] | BrowserEnrollment
+
+
 class IdentitySetupError(RuntimeError):
     """Setup cannot safely continue without exposing provider or credential data."""
 
@@ -58,13 +70,29 @@ class IdentitySetupReceipt:
     secret_id: str
 
 
+@dataclass(frozen=True)
+class VerifiedOwnerEnrollment:
+    """Registered passkeys observed during setup. Fresh login is still required."""
+
+    identity: IdentitySetupReceipt
+    credential_count: int
+
+
+def pocket_bootstrap(bootstrap: ProfileBootstrap) -> ProfileBootstrap:
+    """Canonicalize setup inputs only. Persisted journals must still match exactly."""
+    validated = ProfileBootstrap.model_validate(bootstrap.model_dump())
+    return validated.model_copy(
+        update={"identity_issuer": pocket_id_issuer(validated.identity_issuer)}
+    )
+
+
 @contextmanager
 def _identity_setup_ownership(
     bootstrap: ProfileBootstrap, *, create: bool
 ) -> Generator[tuple[ProfileBootstrap, ProfileOwnership]]:
     try:
         # Model copies and constructed instances may have bypassed validation.
-        bootstrap = ProfileBootstrap.model_validate(bootstrap.model_dump())
+        bootstrap = pocket_bootstrap(bootstrap)
         selected = get_base_dir() / "profiles" / bootstrap.profile_id
         profile = canonical_profile_directory(selected)
         profile_before = profile.lstat()
@@ -96,7 +124,11 @@ def _identity_setup_ownership(
 
 @contextmanager
 def create_identity_setup(
-    *, bootstrap: ProfileBootstrap, owner_id: str, client_id: str
+    *,
+    bootstrap: ProfileBootstrap,
+    owner_id: str,
+    client_id: str,
+    preflight: Callable[[ProfileOwnership], None] | None = None,
 ) -> Generator[tuple[ProfileOwnership, PreparedIdentitySetup]]:
     """Create intentions and retain ownership until caller-owned children are reaped.
 
@@ -104,6 +136,8 @@ def create_identity_setup(
     while holding yielded ownership. This helper does not write configuration.
     """
     with _identity_setup_ownership(bootstrap, create=True) as (validated, ownership):
+        if preflight is not None:
+            preflight(ownership)
         created = SetupJournal.create(
             bootstrap=validated,
             ownership=ownership,
@@ -122,7 +156,7 @@ def create_identity_setup(
 
 @contextmanager
 def resume_identity_setup(
-    *, bootstrap: ProfileBootstrap
+    *, bootstrap: ProfileBootstrap, existing_authority: bool = False
 ) -> Generator[tuple[ProfileOwnership, PreparedIdentitySetup]]:
     """Open existing intentions, retaining ownership through caller child shutdown.
 
@@ -131,7 +165,11 @@ def resume_identity_setup(
     with _identity_setup_ownership(bootstrap, create=False) as (validated, ownership):
         yield (
             ownership,
-            PreparedIdentitySetup.open(bootstrap=validated, ownership=ownership),
+            PreparedIdentitySetup(
+                bootstrap=validated,
+                ownership=ownership,
+                existing_authority=existing_authority,
+            ),
         )
 
 
@@ -143,12 +181,22 @@ class PreparedIdentitySetup:
     _enrollment_write: threading.Semaphore = field(repr=False, compare=False)
     _ownership: ProfileOwnership = field(repr=False)
     _generation: str = field(repr=False)
+    _verify_only: bool = field(repr=False)
 
     def __init__(
-        self, *, bootstrap: ProfileBootstrap, ownership: ProfileOwnership
+        self,
+        *,
+        bootstrap: ProfileBootstrap,
+        ownership: ProfileOwnership,
+        existing_authority: bool = False,
     ) -> None:
         """Open the durable journal before retaining its exact ownership generation."""
-        journal = SetupJournal.open(bootstrap=bootstrap, ownership=ownership)
+        journal = SetupJournal.open(
+            bootstrap=bootstrap,
+            ownership=ownership,
+            existing_authority=existing_authority,
+        )
+        object.__setattr__(self, "_verify_only", existing_authority)
         object.__setattr__(self, "_enrollment_write", threading.Semaphore(0))
         object.__setattr__(self, "journal", journal)
         object.__setattr__(self, "_ownership", ownership)
@@ -207,7 +255,8 @@ class PreparedIdentitySetup:
         if (
             owner_spec.owner_id != self.journal.owner_id
             or config.resource_url != bootstrap.resource_url
-            or config.identity_issuer != bootstrap.identity_issuer
+            or config.identity_issuer is None
+            or pocket_id_issuer(config.identity_issuer) != bootstrap.identity_issuer
             or config.state_dir != bootstrap.state_dir
             or config.upstream_client_id not in (None, self.journal.client_id)
             or config.owner_subject not in (None, self.journal.owner_id)
@@ -221,10 +270,16 @@ class PreparedIdentitySetup:
         api_key: SecretStr,
         config: RemoteMCPConfig,
         store: SecretStore,
-    ) -> IdentitySetupReceipt:
-        """Persist new credentials once, or verify an existing exact binding read-only."""
+        verify_receipt: IdentitySetupReceipt | None = None,
+        enroll: EnrollmentLauncher | None = None,
+    ) -> IdentitySetupReceipt | VerifiedOwnerEnrollment:
+        """Provision once, or check passkeys read-only against a prior receipt."""
         try:
             self._assert_owned()
+            if self._verify_only and (verify_receipt is None or enroll is not None):
+                raise IdentitySetupError(_ERROR)
+            if enroll is not None and verify_receipt is None:
+                raise IdentitySetupError(_ERROR)
             self.validate_binding(owner_spec, config)
             profile = self.journal.bootstrap.profile_id
             client_id = self.journal.client_id
@@ -237,6 +292,14 @@ class PreparedIdentitySetup:
             except SecretNotFoundError:
                 credential = None
             self._assert_owned()
+            if verify_receipt is not None and (
+                credential is None
+                or verify_receipt
+                != IdentitySetupReceipt(
+                    self.journal.owner_id, client_id, credential.secret_id
+                )
+            ):
+                raise IdentitySetupError(_RECOVERY)
             callback = self.journal.bootstrap.resource_url.removesuffix("/mcp")
             callback += "/auth/callback"
             async with PocketProvisioner(
@@ -295,6 +358,34 @@ class PreparedIdentitySetup:
                 ):
                     raise IdentitySetupError(_RECOVERY)
                 self._assert_owned()
+                if verify_receipt is not None:
+                    if enroll is not None and not await provider.owner_credential_count(
+                        owner_spec
+                    ):
+                        self.require_owned_lifetime(self._ownership)
+                        token = await provider.mint_enrollment_token(owner_spec)
+                        self.require_owned_lifetime(self._ownership)
+                        issuer = self.journal.bootstrap.identity_issuer
+                        link = SecretStr(
+                            f"{issuer}/lc/{quote(token.get_secret_value(), safe='')}"
+                        )
+                        try:
+                            async with asyncio.timeout(300):
+                                if isinstance(enroll, BrowserEnrollment):
+                                    async with enroll.open(link):
+                                        while not await provider.owner_credential_count(
+                                            owner_spec
+                                        ):
+                                            self.require_owned_lifetime(self._ownership)
+                                            await asyncio.sleep(1)
+                                else:
+                                    await enroll(link)
+                        except Exception:
+                            raise IdentitySetupError(_ERROR) from None
+                        self.require_owned_lifetime(self._ownership)
+                    count = await provider.verify_owner_credentials(owner_spec)
+                    self._assert_owned()
+                    return VerifiedOwnerEnrollment(verify_receipt, count)
                 return IdentitySetupReceipt(
                     self.journal.owner_id, client_id, credential.secret_id
                 )

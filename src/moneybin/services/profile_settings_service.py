@@ -151,6 +151,21 @@ def _parse_display_currency_targets(value: str | Sequence[str]) -> tuple[str, ..
     return targets
 
 
+def suggest_home_currency() -> str | None:
+    """The currency of the machine's region, or ``None`` when it names none."""
+    import locale
+
+    previous = locale.setlocale(locale.LC_MONETARY)
+    try:
+        locale.setlocale(locale.LC_MONETARY, "")
+        code = str(locale.localeconv()["int_curr_symbol"]).strip()
+    except locale.Error:
+        return None
+    finally:
+        locale.setlocale(locale.LC_MONETARY, previous)
+    return code or None
+
+
 def suggest_reporting_timezone() -> str:
     """Suggest an available machine IANA key, or explicitly offer UTC."""
     from tzlocal import get_localzone_name

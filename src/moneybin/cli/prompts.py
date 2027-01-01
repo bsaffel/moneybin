@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Literal
 
 import typer
 
@@ -19,26 +18,20 @@ class Choice:
     label: str
 
 
-def _record_outcome(outcome: Literal["selected", "cancelled", "refused"]) -> None:
-    """Record a fixed interactive result only when a command invoked the prompt."""
-    from moneybin.cli.output import derive_cli_actor
-    from moneybin.metrics.registry import CLI_PROMPT_OUTCOMES_TOTAL
-
-    command = derive_cli_actor()
-    if command is not None:
-        CLI_PROMPT_OUTCOMES_TOTAL.labels(command=command, outcome=outcome).inc()
-
-
 def choose_required(
     provided: str | None,
     *,
     choices: Sequence[Choice],
     flag: str,
     policy: TerminalPolicy,
+    question: str = "",
     validate_choice: Callable[[str], str] | None = None,
     prompt_input: Callable[..., str] | None = None,
 ) -> str:
     """Return an explicit choice or ask for one in an interactive terminal.
+
+    The terminal lists the choices under ``question`` and takes a number or the
+    choice's text. Enter alone never picks one: it explains and asks again.
 
     The optional validator keeps prompt answers on the same validation path as
     explicit flags.  Prompt Toolkit stays lazy so help and scripted calls do
@@ -48,39 +41,53 @@ def choose_required(
     if provided is not None:
         return validate(provided)
     if not choices:
-        _record_outcome("refused")
         raise typer.BadParameter(
             f"No choices are available; pass {flag} when a target exists.",
             param_hint=flag,
         )
     if not policy.interactive:
-        _record_outcome("refused")
         raise typer.BadParameter(
             f"{flag} is required when input is not an interactive terminal.",
             param_hint=flag,
         )
 
-    labels = [choice.label for choice in choices]
+    from moneybin.cli.utils import terminal_safe_line
+
+    # A label can hold text from the imported file.
+    labels = [terminal_safe_line(choice.label) for choice in choices]
     if prompt_input is None:
         prompt_input = _prompt_input(labels)
-    try:
-        selected_label = prompt_input(f"Choose {flag}: ")
-    except (EOFError, KeyboardInterrupt):
-        _record_outcome("cancelled")
-        raise typer.Abort() from None
-    matches = [choice.value for choice in choices if choice.label == selected_label]
-    if len(matches) != 1:
-        _record_outcome("refused")
-        raise typer.BadParameter(
-            f"Choose one unique displayed value for {flag}.", param_hint=flag
+    typer.echo(f"\n{terminal_safe_line(question or f'Choose {flag}:')}")
+    for number, label in enumerate(labels, start=1):
+        typer.echo(f"  {number}. {label}")
+    while True:
+        try:
+            answer = prompt_input("Type a number or a choice: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            raise typer.Abort() from None
+        matches = _matching(answer, labels)
+        if len(matches) == 1:
+            return validate(choices[matches[0]].value)
+        if not answer:
+            problem = "Nothing chosen, because Enter alone does not pick one."
+        elif matches:
+            problem = f"More than one choice is called {answer!r}."
+        else:
+            problem = f"{answer!r} is not one of the choices."
+        typer.echo(
+            f"{problem} Type a number from 1 to {len(choices)}, or press Esc to stop."
         )
-    try:
-        value = validate(matches[0])
-    except typer.BadParameter:
-        _record_outcome("refused")
-        raise
-    _record_outcome("selected")
-    return value
+
+
+def _matching(answer: str, labels: Sequence[str]) -> list[int]:
+    """The choices an answer names, by its text first and then by its number."""
+    named = [i for i, label in enumerate(labels) if label == answer] or [
+        i for i, label in enumerate(labels) if label.casefold() == answer.casefold()
+    ]
+    if named or not answer.isdecimal():
+        return named
+    index = int(answer) - 1
+    return [index] if 0 <= index < len(labels) else []
 
 
 def _identity(value: str) -> str:
@@ -101,7 +108,9 @@ def _prompt_input(labels: Sequence[str]) -> Callable[..., str]:
 
     _ = _cancel
 
-    completer = WordCompleter(labels, match_middle=True)
+    completer = WordCompleter(
+        labels, ignore_case=True, match_middle=True, sentence=True
+    )
 
     def read(message: str) -> str:
         return prompt(

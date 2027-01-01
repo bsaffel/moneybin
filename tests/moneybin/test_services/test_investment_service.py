@@ -14,21 +14,20 @@ strongly-identified security must be referenced by its identifier).
 
 from __future__ import annotations
 
-import math
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, NamedTuple
+from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
-from prometheus_client import REGISTRY
 
 from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import UserError
-from moneybin.metrics.registry import PRICE_STALENESS_DAYS
 from moneybin.repositories.account_links_repo import AccountLinksRepo
 from moneybin.repositories.account_settings_repo import AccountSettingsRepo
+from moneybin.repositories.import_log_repo import ImportLogRepo
 from moneybin.repositories.profile_settings_repo import ProfileSettingsRepo
 from moneybin.repositories.securities_repo import SecuritiesRepo
 from moneybin.services.investment_service import (
@@ -71,7 +70,7 @@ def _add_account(db: Database, account_id: str = "acct_brokerage") -> str:
     # Recording now performs a real rebuild: the Account must have source evidence.
     db.execute(
         """INSERT INTO raw.plaid_accounts
-           (account_id, source_origin, account_type, account_subtype, name,
+           (source_account_key, source_origin, account_type, account_subtype, name,
             institution_name, source_file, extracted_at)
            VALUES (?, 'record_fixture', 'investment', 'brokerage',
                    'Synthetic Brokerage', 'Synthetic Broker', 'record_accounts', NOW())""",
@@ -170,18 +169,6 @@ def _seed_disposal_and_lots(
     )
 
 
-def _metric(name: str, labels: dict[str, str]) -> float:
-    return REGISTRY.get_sample_value(name, labels) or 0.0
-
-
-def _events_metric(type_: str) -> float:
-    return _metric("moneybin_investment_events_recorded_total", {"type": type_})
-
-
-def _resolution_metric(rung: str) -> float:
-    return _metric("moneybin_security_resolution_outcomes_total", {"rung": rung})
-
-
 def _raw_rows(db: Database, account_id: str = "acct_brokerage") -> list[Any]:
     return db.conn.execute(
         """
@@ -248,21 +235,15 @@ class TestResolveSecurity:
         target = _add_security(
             db, name="Apple Inc.", ticker="AAPL", exchange="NASDAQ", cusip="037833100"
         )
-        before = _resolution_metric("cusip")
         assert db_service(db).resolve_security("037833100") == target
-        assert _resolution_metric("cusip") - before == 1.0
 
     def test_isin_exact_resolves(self, db: Database) -> None:
         target = _add_security(db, name="Apple Inc.", isin="US0378331005")
-        before = _resolution_metric("isin")
         assert db_service(db).resolve_security("US0378331005") == target
-        assert _resolution_metric("isin") - before == 1.0
 
     def test_ticker_strips_exchange_suffix(self, db: Database) -> None:
         target = _add_security(db, name="Betashares UMAX", ticker="UMAX", exchange="AX")
-        before = _resolution_metric("ticker")
         assert db_service(db).resolve_security("UMAX.AX") == target
-        assert _resolution_metric("ticker") - before == 1.0
 
     def test_ticker_suffix_disambiguates_duplicate_tickers(self, db: Database) -> None:
         ax = _add_security(db, name="UMAX AU", ticker="UMAX", exchange="AX")
@@ -272,10 +253,8 @@ class TestResolveSecurity:
     def test_bare_ticker_collision_raises_naming_ticker(self, db: Database) -> None:
         _add_security(db, name="UMAX AU", ticker="UMAX", exchange="AX")
         _add_security(db, name="UMAX NZ", ticker="UMAX", exchange="NZ")
-        before = _resolution_metric("ambiguous")
         with pytest.raises(SecurityResolutionError, match="ticker"):
             db_service(db).resolve_security("UMAX")
-        assert _resolution_metric("ambiguous") - before == 1.0
 
     def test_cusip_collision_raises_naming_cusip(self, db: Database) -> None:
         _add_security(db, name="Dup One", cusip="037833100")
@@ -285,9 +264,7 @@ class TestResolveSecurity:
 
     def test_name_match_when_no_strong_identifier(self, db: Database) -> None:
         target = _add_security(db, name="My Private Fund", security_type="other")
-        before = _resolution_metric("name")
         assert db_service(db).resolve_security("my private fund") == target
-        assert _resolution_metric("name") - before == 1.0
 
     def test_name_contradiction_guard_rejects_strongly_identified(
         self, db: Database
@@ -295,25 +272,19 @@ class TestResolveSecurity:
         # "Apple Inc." carries a ticker; a loose name match must be rejected —
         # the user must reference it by its identifier.
         _add_security(db, name="Apple Inc.", ticker="AAPL")
-        before = _resolution_metric("unresolved")
         with pytest.raises(SecurityResolutionError, match="ticker|identifier"):
             db_service(db).resolve_security("Apple Inc.")
-        assert _resolution_metric("unresolved") - before == 1.0
 
     def test_unknown_ref_raises(self, db: Database) -> None:
-        before = _resolution_metric("unresolved")
         with pytest.raises(SecurityResolutionError):
             db_service(db).resolve_security("nothing-matches-this")
-        assert _resolution_metric("unresolved") - before == 1.0
 
     def test_dotted_ticker_resolves_by_full_ticker(self, db: Database) -> None:
         # A ticker that legitimately contains a dot (BRK.B, BF.B, RDS.A) must
         # resolve by its own stored ticker, not be mis-split into base='BRK' +
         # exchange='B' (which never matches).
         target = _add_security(db, name="Berkshire Hathaway B", ticker="BRK.B")
-        before = _resolution_metric("ticker")
         assert db_service(db).resolve_security("BRK.B") == target
-        assert _resolution_metric("ticker") - before == 1.0
 
     def test_full_ticker_match_precedes_exchange_suffix_split(
         self, db: Database
@@ -546,7 +517,6 @@ class TestRecordEventSigns:
 
     def test_buy_writes_positive_qty_negative_amount(self, db: Database) -> None:
         svc = self._svc(db)
-        before = _events_metric("buy")
         ids = svc.record_event(
             account_ref="acct_brokerage",
             security_ref="AAPL",
@@ -588,7 +558,6 @@ class TestRecordEventSigns:
         assert qty == Decimal("10.0000000000")
         assert amount == Decimal("-1504.95")
         assert cb == "cli"
-        assert _events_metric("buy") - before == 1.0
 
     def test_buy_positive_amount_rejected(self, db: Database) -> None:
         svc = self._svc(db)
@@ -950,6 +919,31 @@ class TestManualInvestmentImportFinalization:
         assert rows_imported == 2
         assert completed_at is not None
 
+    @pytest.mark.parametrize("batch", [False, True], ids=["one-event", "batch"])
+    def test_a_failed_record_keeps_its_error_when_marking_it_failed_breaks(
+        self,
+        db: Database,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        batch: bool,
+    ) -> None:
+        svc = self._svc(db)
+        mark_failed = MagicMock(side_effect=RuntimeError("log write broke on -1357.90"))
+        monkeypatch.setattr(ImportLogRepo, "finalize_import", mark_failed)
+        monkeypatch.setattr(
+            svc, "_insert_event_row", MagicMock(side_effect=ValueError("entry broke"))
+        )
+
+        with pytest.raises(ValueError, match="^entry broke$"):
+            if batch:
+                svc.record_events([self._buy()], actor="cli", created_by="cli")
+            else:
+                svc.record_event(**self._buy(), actor="cli", created_by="cli")
+
+        mark_failed.assert_called_once()
+        assert "finalize_import(failed) raised for import_id=" in caplog.text
+        assert "-1357.90" not in caplog.text
+
 
 class TestRecordRefusesAnExcludedSource:
     """A recorded trade never reaches an account whose ledger comes from Plaid."""
@@ -1053,8 +1047,6 @@ class TestReinvestPairing:
 
     def test_reinvest_writes_two_rows_sharing_group_id(self, db: Database) -> None:
         svc = self._svc(db)
-        before_reinvest = _events_metric("reinvest")
-        before_dividend = _events_metric("dividend")
         ids = svc.record_event(
             account_ref="acct_brokerage",
             security_ref="VTSAX",
@@ -1087,8 +1079,6 @@ class TestReinvestPairing:
         assert income[5] is None
         assert income[7] == Decimal("150.00")
         assert income[1] == "sec_1"
-        assert _events_metric("reinvest") - before_reinvest == 1.0
-        assert _events_metric("dividend") - before_dividend == 1.0
 
     @pytest.mark.parametrize(
         ("subtype", "expected_income_type"),
@@ -1970,7 +1960,7 @@ class TestListEvents:
 
     def test_invalid_type_filter_raises(self, db: Database) -> None:
         _seed_read_fixtures(db)
-        with pytest.raises(ValueError, match="type_filter"):
+        with pytest.raises(ValueError, match="type must be one of"):
             db_service(db).list_events(type_filter="frobnicate")
 
     def test_unknown_account_ref_raises(self, db: Database) -> None:
@@ -1982,19 +1972,6 @@ class TestListEvents:
         _seed_read_fixtures(db)
         with pytest.raises(SecurityResolutionError):
             db_service(db).list_events(security_ref="nothing-matches-this")
-
-
-def _staleness_gauge() -> float:
-    return REGISTRY.get_sample_value("moneybin_price_staleness_days") or 0.0
-
-
-def _resolution_status(status: str) -> float:
-    return (
-        REGISTRY.get_sample_value(
-            "moneybin_price_resolution_status_total", {"status": status}
-        )
-        or 0.0
-    )
 
 
 class TestHoldingsMetrics:
@@ -2019,40 +1996,10 @@ class TestHoldingsMetrics:
         ),
     ]
 
-    def test_an_unfiltered_read_publishes_the_stalest_age(self, db: Database) -> None:
-        _seed_read_fixtures(db)
-        _replace_holdings_view(db, self._ROWS)
-
-        db_service(db).holdings()
-
-        assert _staleness_gauge() == 9
-
-    def test_an_unfiltered_read_counts_every_valuation_status(
-        self, db: Database
-    ) -> None:
-        _seed_read_fixtures(db)
-        _replace_holdings_view(db, self._ROWS)
-        before = (_resolution_status("valued"), _resolution_status("carried_forward"))
-
-        db_service(db).holdings()
-
-        assert _resolution_status("valued") - before[0] == 1
-        assert _resolution_status("carried_forward") - before[1] == 1
-
     def test_a_portfolio_with_no_priced_position_does_not_read_as_fresh(
         self, db: Database
     ) -> None:
-        """Zero is the healthiest value this gauge can hold, so absence must not use it.
-
-        `days_since_observed` is 0 on a same-day close, so publishing 0 for "no
-        position carries a market value" makes a total pricing outage — an
-        expired token, every feed key broken, a fresh profile — indistinguishable
-        from a perfectly fresh portfolio. An alert of the shape
-        `moneybin_price_staleness_days > 4` then cannot fire in the one case the
-        gauge exists to expose. NaN is the Prometheus convention for no-data, and
-        it matches `max_days_since_observed`, which already reports None for the
-        identical empty set.
-        """
+        """No priced position reports None, because 0 days would read as fresh."""
         _seed_read_fixtures(db)
         _replace_holdings_view(
             db,
@@ -2067,32 +2014,10 @@ class TestHoldingsMetrics:
                 )
             ],
         )
-        PRICE_STALENESS_DAYS.set(0)
 
         result = db_service(db).holdings()
 
         assert result.max_days_since_observed is None
-        assert math.isnan(_staleness_gauge())
-
-    def test_a_filtered_read_publishes_nothing(self, db: Database) -> None:
-        """Both instruments describe the portfolio, so a filtered read must not set them.
-
-        Recording one would make the exported value depend on whichever filter
-        the last caller happened to pass: asking for one recently-priced position
-        would publish its age as the age of every number in net worth, and the
-        stale position it excluded would vanish from the status counts. The
-        adversarial partner to the two tests above — same fixture, same service,
-        only the filter differs.
-        """
-        _seed_read_fixtures(db)
-        _replace_holdings_view(db, self._ROWS)
-        PRICE_STALENESS_DAYS.set(0)
-        before = _resolution_status("valued")
-
-        db_service(db).holdings(security_ref="sec_1")
-
-        assert _staleness_gauge() == 0
-        assert _resolution_status("valued") - before == 0
 
 
 class TestHoldings:
@@ -3002,7 +2927,7 @@ def _seed_second_account(db: Database, account_id: str = _CLEAN_ACCOUNT) -> None
     db.execute(
         """
         INSERT INTO raw.plaid_accounts
-            (account_id, account_type, account_subtype, institution_name,
+            (source_account_key, account_type, account_subtype, institution_name,
              official_name, mask, source_file, source_type, source_origin,
              extracted_at, loaded_at)
         VALUES (?, 'investment', 'brokerage', 'TestBank', 'Clean Brokerage',

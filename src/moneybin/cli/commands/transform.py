@@ -12,6 +12,7 @@ from collections.abc import Sequence
 import typer
 
 from moneybin import error_codes
+from moneybin.cli.filters import required_from_option, required_to_option, to_option
 from moneybin.cli.output import (
     OutputFormat,
     emit_human_result,
@@ -31,6 +32,7 @@ from moneybin.cli.utils import (
 from moneybin.database import sqlmesh_context
 from moneybin.errors import UserError
 from moneybin.progress import ProgressEvent
+from moneybin.protocol import filters
 
 app = typer.Typer(help="Run data transformations", no_args_is_help=True)
 
@@ -366,12 +368,8 @@ def transform_validate(
 
 @app.command("audit")
 def transform_audit(
-    start: str = typer.Option(
-        ..., "--start", help="Start date for audit window (YYYY-MM-DD)"
-    ),
-    end: str = typer.Option(
-        ..., "--end", help="End date for audit window (YYYY-MM-DD)"
-    ),
+    date_from: str = required_from_option,
+    date_to: str = required_to_option,
     output: OutputFormat = output_option,
     quiet: bool = quiet_option,
     no_pager: bool = no_pager_option,
@@ -382,8 +380,8 @@ def transform_audit(
     from moneybin.protocol.envelope import build_envelope
     from moneybin.services.transform_service import TransformService
 
-    start = parse_cli_date(start, "--start").isoformat()
-    end = parse_cli_date(end, "--end").isoformat()
+    start = parse_cli_date(date_from, filters.START.option).isoformat()
+    end = parse_cli_date(date_to, filters.END.option).isoformat()
     with handle_cli_errors(), get_database(read_only=False) as db:
         result = TransformService(db).audit(start, end)
 
@@ -425,18 +423,17 @@ def transform_restate(
     model: str = typer.Option(
         ..., "--model", help="Model name (e.g., core.fct_transactions)"
     ),
-    start: str = typer.Option(
-        ..., "--start", help="Start date for restatement (YYYY-MM-DD)"
-    ),
-    end: str | None = typer.Option(
-        None, "--end", help="End date YYYY-MM-DD (defaults to today)"
-    ),
+    date_from: str = required_from_option,
+    date_to: str | None = to_option,
     yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation"),
 ) -> None:
-    """Force recompute a model for a date range."""
-    start = parse_cli_date(start, "--start").isoformat()
-    if end is not None:
-        end = parse_cli_date(end, "--end").isoformat()
+    """Force recompute a model for a date range, through today unless --to is given."""
+    start = parse_cli_date(date_from, filters.START.option).isoformat()
+    end = (
+        parse_cli_date(date_to, filters.END.option).isoformat()
+        if date_to is not None
+        else None
+    )
     if not yes and not get_terminal_policy().interactive:
         message = "Restate requires an interactive confirmation or --yes."
         typer.echo(message, err=True)

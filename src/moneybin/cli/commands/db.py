@@ -7,6 +7,7 @@ managing the encryption lifecycle of the MoneyBin DuckDB database.
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess  # noqa: S404  # subprocess used with static args for DuckDB CLI invocation and lsof/ps process inspection
 import sys
@@ -17,6 +18,7 @@ from typing import TYPE_CHECKING, Annotated, Literal, cast
 
 import typer
 
+from moneybin.cli.filters import limit_option
 from moneybin.cli.output import (
     OutputFormat,
     emit_human_result,
@@ -34,18 +36,19 @@ from moneybin.cli.render import (
     render_rows,
 )
 from moneybin.cli.utils import (
+    abort_cli_error,
     emit_cli_commentary,
     emit_cli_outcome,
     format_cli_attention,
     format_cli_failure,
     generated_cli_command,
     get_terminal_policy,
+    handle_cli_errors,
 )
-from moneybin.crypto_constants import ENCRYPTION_KEY_BYTES, KEY_NAME, SALT_NAME
+from moneybin.crypto_constants import ENCRYPTION_KEY_BYTES, KEY_NAME
 from moneybin.errors import exception_origin
 from moneybin.progress import ProgressEvent
 from moneybin.protocol.envelope import build_envelope
-from moneybin.services.remote_access.quiescence import guard_database_mutation
 
 from .migrate import app as migrate_app
 from .stubs import _not_implemented
@@ -64,7 +67,6 @@ _DB_INFO_TABLE_LIMIT = 20
 
 if TYPE_CHECKING:
     from moneybin.cli.terminal import TerminalPolicy
-    from moneybin.config import MoneyBinSettings
 
 
 # Shown in --help and emitted to stderr on every invocation of the three
@@ -100,7 +102,7 @@ def _load_encryption_key() -> Generator[str, None, None]:
 
     Exits with code 1 when the key is not in the keychain, with a hint that
     distinguishes fresh-install (db file absent → suggest ``db init``) from
-    locked (db file present → suggest ``db unlock``).
+    a missing or unreadable key (db file present → restore the key).
 
     The ``finally`` block removes this generator's own local name binding.
     Python cannot zero-fill string memory, and the caller's ``as key:``
@@ -152,6 +154,50 @@ def _check_duckdb_cli() -> str | None:
     return shutil.which("duckdb")
 
 
+_BUILT_IN_SQL_HINT = (
+    'To query this profile without the DuckDB CLI: moneybin sql query "<your SQL>"'
+)
+
+
+def _report_outdated_duckdb_cli(
+    duckdb_path: str, db_path: Path, environment: dict[str, str]
+) -> None:
+    """After a failure, say so when the CLI is too old to open the database.
+
+    DuckDB's own message names internal storage numbers, not the program to
+    update. Even a patch release can refuse a newer one's file: 2.0.0 cannot
+    open what 2.0.1 creates.
+    """
+    import duckdb
+
+    reported = subprocess.run(  # noqa: S603  # resolved CLI path and a static flag
+        [duckdb_path, "--version"], check=False, capture_output=True, text=True
+    ).stdout
+    cli = re.search(r"v(\d+)\.(\d+)\.(\d+)", reported)
+    engine = re.match(r"(\d+)\.(\d+)\.(\d+)", duckdb.__version__)
+    if cli is None or engine is None:
+        return
+    if tuple(map(int, cli.groups())) >= tuple(map(int, engine.groups())):
+        return
+    # An old CLI can still open a file no newer engine has upgraded, so a
+    # failure there is the caller's SQL, not the version.
+    attach = subprocess.run(  # noqa: S603  # same static setup the failed command ran
+        [duckdb_path, "-no-init", "-c", _attach_sql(db_path)],
+        check=False,
+        capture_output=True,
+        env=environment,
+    )
+    if attach.returncode == 0:
+        return
+    typer.echo(
+        f"{duckdb_path} is DuckDB {'.'.join(cli.groups())}, older than the "
+        f"{duckdb.__version__} MoneyBin uses, and cannot open this database.\n"
+        "Update it: https://duckdb.org/docs/installation/\n"
+        f"{_BUILT_IN_SQL_HINT}",
+        err=True,
+    )
+
+
 def _attach_sql(db_path: Path) -> str:
     """SQL that opens the encrypted database in a DuckDB CLI session.
 
@@ -190,11 +236,6 @@ def db_init(
         "-d",
         help="Path to DuckDB database file (default: profile config)",
     ),
-    passphrase: bool = typer.Option(
-        False,
-        "--passphrase",
-        help="Use passphrase-based key derivation instead of auto-generated key",
-    ),
     yes: bool = typer.Option(
         False,
         "--yes",
@@ -204,12 +245,11 @@ def db_init(
 ) -> None:
     """Create a new encrypted database with all schemas initialized.
 
-    By default, generates a random 256-bit encryption key and stores it
-    in the OS keychain (auto-key mode). Use --passphrase for passphrase-
-    based key derivation via Argon2id.
+    Generates a random 256-bit encryption key and stores it in the OS keychain.
     """
     from moneybin.config import get_settings
     from moneybin.database import init_db
+    from moneybin.migrations import MigrationRestartRequiredError
     from moneybin.secrets import SecretStore
 
     settings = get_settings()
@@ -227,29 +267,11 @@ def db_init(
         if not overwrite:
             raise typer.Exit(0)
 
-    pp: str | None = None
-    if passphrase:
-        _require_interactive_prompt(
-            action="Passphrase entry",
-            guidance="MoneyBin never reads passphrases from redirected input.",
-        )
-        pp = typer.prompt("Enter passphrase", hide_input=True)
-        pp_confirm = typer.prompt("Confirm passphrase", hide_input=True)
-        if pp != pp_confirm:
-            logger.error(format_cli_failure("Passphrases do not match"))
-            raise typer.Exit(1)
-
-    db_cfg = settings.database
     try:
-        init_db(
-            db_path,
-            passphrase=pp,
-            secret_store=SecretStore(),
-            argon2_time_cost=db_cfg.argon2_time_cost,
-            argon2_memory_cost=db_cfg.argon2_memory_cost,
-            argon2_parallelism=db_cfg.argon2_parallelism,
-            argon2_hash_len=db_cfg.argon2_hash_len,
-        )
+        init_db(db_path, secret_store=SecretStore())
+    except MigrationRestartRequiredError as e:
+        # The database is healthy; the advice below would have it deleted.
+        abort_cli_error(e, output=OutputFormat.TEXT, exit_code=1)
     except Exception as e:  # duckdb raises untyped errors on key/file issues
         logger.error(format_cli_failure(f"Failed to initialize database: {e}"))
         if db_path.exists():
@@ -265,47 +287,6 @@ def db_init(
         if existing_database
         else "Reporting timezone: UTC"
     )
-    # Record the mode in the profile's config.yaml, which `profile show` and
-    # `db info` report. A --database file elsewhere has no profile config to
-    # describe it, and an unregistered profile has no config.yaml yet — writing
-    # one would register it half-scaffolded (config.yaml is the commit marker).
-    if db_path == settings.database.path:
-        from moneybin.services.profile_service import ProfileService
-
-        profiles = ProfileService()
-        if profiles.is_registered(settings.profile):
-            key_mode = "passphrase" if passphrase else "auto"
-            try:
-                profiles.set(settings.profile, "database.encryption_key_mode", key_mode)
-            except OSError as e:
-                # The database and its key are already stored; only the record
-                # is missing, so say that and how to finish, not "init failed".
-                logger.error(
-                    format_cli_failure(
-                        f"The database was created, but its key mode ({key_mode}) "
-                        f"could not be recorded in the profile config: {e}"
-                    )
-                )
-                typer.echo(
-                    "Record it with: moneybin profile set "
-                    f"database.encryption_key_mode {key_mode}",
-                    err=True,
-                )
-                raise typer.Exit(1) from e
-            typer.echo(f"Key mode: {key_mode}")
-
-
-def _reported_key_mode(settings: "MoneyBinSettings", db_path: Path) -> str:
-    """The key mode to report: explicit setting, then the profile's record."""
-    if (
-        db_path != settings.database.path
-        or "encryption_key_mode" in settings.database.model_fields_set
-    ):
-        return settings.database.encryption_key_mode
-    from moneybin.services.profile_service import ProfileService
-
-    recorded = ProfileService().recorded_key_mode(settings.profile)
-    return recorded or settings.database.encryption_key_mode
 
 
 def _run_duckdb_cli(
@@ -340,6 +321,7 @@ def _run_duckdb_cli(
     if duckdb_path is None:
         logger.error(format_cli_failure("DuckDB CLI not found in PATH"))
         typer.echo("Install from: https://duckdb.org/docs/installation/", err=True)
+        typer.echo(_BUILT_IN_SQL_HINT, err=True)
         raise typer.Exit(1)
 
     from moneybin.database import database_key_error_hint
@@ -371,15 +353,17 @@ def _run_duckdb_cli(
         cmd = [duckdb_path, "-no-init", "-cmd", _attach_sql(db_path)]
         if extra_args:
             cmd.extend(extra_args)
-        subprocess.run(  # noqa: S603  # cmd built from static args and validated flags
-            cmd, check=True, env=child_environment
-        )
-    except subprocess.CalledProcessError as e:
-        # Never str(e): it quotes the whole command line, the caller's SQL included.
-        logger.error(
-            format_cli_failure(f"{error_noun} failed (exit status {e.returncode})")
-        )
-        raise typer.Exit(1) from e
+        try:
+            subprocess.run(  # noqa: S603  # cmd built from static args and validated flags
+                cmd, check=True, env=child_environment
+            )
+        except subprocess.CalledProcessError as e:
+            # Never str(e): it quotes the whole command line, the caller's SQL included.
+            logger.error(
+                format_cli_failure(f"{error_noun} failed (exit status {e.returncode})")
+            )
+            _report_outdated_duckdb_cli(duckdb_path, db_path, child_environment)
+            raise typer.Exit(1) from e
     except KeyboardInterrupt:
         if exit_msg:
             emit_cli_outcome(exit_msg)
@@ -501,12 +485,8 @@ def db_info(
     ),
     output: OutputFormat = output_option,
     quiet: bool = quiet_option,  # db info has no info-only chatter; only data lines
-    limit: int = typer.Option(
-        _DB_INFO_TABLE_LIMIT,
-        "--limit",
-        "-n",
-        min=0,
-        help="Tables to list in text output, largest first; 0 lists every table.",
+    limit: int = limit_option(
+        _DB_INFO_TABLE_LIMIT, min=0, detail=", largest tables first; 0 lists all"
     ),
     no_pager: bool = no_pager_option,
 ) -> None:
@@ -526,23 +506,21 @@ def db_info(
         "database": str(db_path),
         "file_size_bytes": db_path.stat().st_size,
         "encryption": "AES-256-GCM",
-        "key_mode": _reported_key_mode(settings, db_path),
     }
 
-    # Check lock state
     store = SecretStore()
     try:
         store.get_key(KEY_NAME)
-        payload["lock_state"] = "unlocked"
+        payload["key_available"] = True
     except SecretNotFoundError:
-        payload["lock_state"] = "locked"
+        payload["key_available"] = False
         if output == OutputFormat.JSON:
             # Not `render_or_json`: this is operator-territory lifecycle
             # metadata about the database FILE — its path, size, encryption
             # state, table row counts — not ledger rows. Judged by disclosure
             # rather than by column class (security.md), and it must keep
-            # answering while the database is locked, which is the one state
-            # the typed-payload path cannot read anything in.
+            # answering without the key, which is the one state the
+            # typed-payload path cannot read anything in.
             typer.echo(json.dumps(payload, indent=2, default=str))
             return
         policy = get_terminal_policy(no_pager=no_pager)
@@ -555,9 +533,8 @@ def db_info(
                         _format_bytes(cast(int, payload["file_size_bytes"])),
                     ),
                     ("Encryption", "AES-256-GCM (always on)"),
-                    ("Key mode", str(payload["key_mode"])),
-                    ("Lock state", "locked (no key in keychain or env)"),
-                    ("Tables", "unavailable while locked"),
+                    ("Key", "missing (not in keychain or env)"),
+                    ("Tables", "unavailable without the key"),
                 ],
                 terminal=policy,
             ),
@@ -637,8 +614,7 @@ def db_info(
                 ("Database", str(payload["database"])),
                 ("File size", _format_bytes(cast(int, payload["file_size_bytes"]))),
                 ("Encryption", "AES-256-GCM (always on)"),
-                ("Key mode", str(payload["key_mode"])),
-                ("Lock state", "unlocked"),
+                ("Key", "available"),
                 ("Tables", tables_summary),
             ]
             if "duckdb_version" in payload:
@@ -704,7 +680,7 @@ def _backup_failure_message(exc: Exception) -> str:
     if isinstance(
         exc, (DatabaseKeyError, SecretNotFoundError, SecretStorageUnavailableError)
     ):
-        return "Encryption key unavailable: unlock the profile with its original key, then retry."
+        return "Encryption key unavailable: restore access to the profile's original key, then retry."
     if isinstance(exc, duckdb.Error):
         return "Encrypted database validation failed: verify the original encryption key and source integrity; preserve the source."
     if isinstance(exc, OSError):
@@ -790,6 +766,9 @@ def db_restore(
 ) -> None:
     """Restore database from a backup file.
 
+    A backup made with a different key (before a key rotation, or on another
+    machine) prompts for that key and is re-encrypted with the current one.
+
     Before validation, stop other processes and close connections using either
     the source or destination database. Keep them closed through replacement
     and any recovery. This offline prerequisite means no other database users,
@@ -798,7 +777,7 @@ def db_restore(
     from datetime import datetime
 
     from moneybin.config import get_settings
-    from moneybin.database import DatabaseKeyError
+    from moneybin.database import DatabaseKeyError, database_key_error_hint
     from moneybin.secrets import SecretStore
 
     if recover and (from_path is not None or latest):
@@ -874,17 +853,37 @@ def db_restore(
 
     store = SecretStore()
 
-    from moneybin.services.database_restore_service import restore_encrypted_database
+    from moneybin.services.database_restore_service import (
+        BackupKeyMismatchError,
+        restore_encrypted_database,
+    )
 
     timestamp = datetime.now().strftime("%Y-%m-%d_%H%M%S_%f")
     auto_backup = backup_dir / f"moneybin_{timestamp}_pre_restore.duckdb"
     try:
-        restore_encrypted_database(
-            selected_path,
-            db_path,
-            secret_store=store,
-            backup_path=auto_backup,
-        )
+        try:
+            restore_encrypted_database(
+                selected_path,
+                db_path,
+                secret_store=store,
+                backup_path=auto_backup,
+            )
+        except BackupKeyMismatchError:
+            typer.echo("This backup was made with a different key.")
+            _require_interactive_prompt(
+                action="Entering that key",
+                guidance="Run this command again in a terminal.",
+            )
+            backup_key = typer.prompt("Key this backup was made with", hide_input=True)
+            restore_encrypted_database(
+                selected_path,
+                db_path,
+                secret_store=store,
+                backup_path=auto_backup,
+                backup_key=backup_key.strip(),
+            )
+    except (typer.Exit, typer.Abort):
+        raise
     except KeyboardInterrupt:
         if auto_backup.exists():
             typer.echo(f"Pre-restore backup saved at {auto_backup}.")
@@ -893,9 +892,14 @@ def db_restore(
             "the database path; retained recovery files must be reconciled before retrying."
         )
         raise typer.Exit(130) from None
-    except DatabaseKeyError:
+    except BackupKeyMismatchError:
         typer.echo(
-            "Restore refused before replacement: the backup requires its original encryption key."
+            "That key does not open this backup. Your current database is unchanged."
+        )
+        raise typer.Exit(1) from None
+    except DatabaseKeyError as exc:
+        typer.echo(
+            f"Restore refused before replacement: {exc}\n{database_key_error_hint()}"
         )
         raise typer.Exit(1) from None
     except Exception as exc:
@@ -915,238 +919,6 @@ def db_restore(
             )
         raise typer.Exit(1) from None
     typer.echo(f"Database restored from {selected_path.name}")
-
-
-@app.command("reissue-account-ids")
-def db_reissue_account_ids(
-    yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation prompt"),
-) -> None:
-    """Replace account ids that may be account numbers with random ones.
-
-    Older versions could store a source's account number as an account id, which
-    is shown unmasked. This gives each such account a new id and updates
-    everything that refers to it: balances, settings, investments, transactions,
-    links and history. It cannot be undone, so a backup is made first.
-    """
-    from moneybin.cli.utils import handle_cli_errors
-    from moneybin.database import get_database
-    from moneybin.services.account_id_reissue import AccountIdReissueService
-
-    with handle_cli_errors():
-        with get_database(read_only=True) as db:
-            plan = AccountIdReissueService(db).plan()
-        if plan.held:
-            typer.echo(
-                format_cli_attention(
-                    f"{len(plan.held)} id(s) will stay: MoneyBin cannot tell which "
-                    "account they belong to. Import those accounts again to link "
-                    "them, then run this command again."
-                ),
-                err=True,
-            )
-        if not plan.replaceable:
-            typer.echo("No account ids to replace.")
-            return
-        typer.echo(
-            f"{plan.replaceable:,} account id(s) will be replaced with new random "
-            "ids, everywhere they are used."
-        )
-        typer.echo(
-            "This cannot be undone. A backup is made first; it still holds the old ids."
-        )
-        if plan.reports:
-            typer.echo(
-                format_cli_attention(
-                    "These saved reports name an old id in their SQL and will need "
-                    f"editing: {', '.join(plan.reports)}"
-                ),
-                err=True,
-            )
-        if not yes:
-            _require_interactive_prompt(
-                action="Account id replacement confirmation",
-                guidance="Use --yes only after reviewing the counts above.",
-            )
-            if not typer.confirm("Replace them now?"):
-                raise typer.Exit(0)
-
-        db_backup(output=None)
-        with (
-            operation_progress(get_terminal_policy()) as report,
-            get_database(read_only=False) as db,
-        ):
-            report(ProgressEvent("Replacing account ids"))
-            result = AccountIdReissueService(db).apply()
-
-            from moneybin.orchestration.refresh import refresh  # loads SQLMesh
-
-            report(ProgressEvent("Rebuilding accounts and reports"))
-            rebuilt = refresh(db, steps=["transform"], actor="cli").applied
-
-    typer.echo(f"Replaced {result.replaced:,} account id(s).")
-    if result.assertions_dropped:
-        typer.echo(
-            f"Left out {result.assertions_dropped:,} recorded balance(s): the account "
-            "already had one for the same date."
-        )
-    typer.echo(
-        "Delete the backup, and any older ones, once you have checked your accounts."
-    )
-    if not rebuilt:
-        typer.echo(
-            format_cli_failure(
-                "The ids were replaced, but accounts and reports were not rebuilt. "
-                "Run 'moneybin transform apply'."
-            ),
-            err=True,
-        )
-        raise typer.Exit(1)
-
-
-@app.command("lock")
-@guard_database_mutation
-def db_lock() -> None:
-    """Clear the cached encryption key from OS keychain."""
-    from moneybin.database import (  # defer to avoid cold-start cost
-        invalidate_encryption_key_cache,
-    )
-    from moneybin.secrets import (
-        SecretNotFoundError,
-        SecretStore,
-        SecretUnavailableError,
-    )
-
-    store = SecretStore()
-    try:
-        store.delete_key(KEY_NAME)
-    except SecretUnavailableError as e:
-        logger.error(format_cli_failure(f"Failed to lock: {e}"))
-        raise typer.Exit(1) from e
-    except SecretNotFoundError:
-        typer.echo("Database is already locked (no key in keychain)")
-    except Exception as e:  # keyring backends may raise non-specific errors
-        logger.error(format_cli_failure(f"Failed to lock: {e}"))
-        raise typer.Exit(1) from e
-    else:
-        typer.echo("Database locked — key cleared from keychain")
-    invalidate_encryption_key_cache()
-
-
-@app.command("unlock")
-@guard_database_mutation
-def db_unlock() -> None:
-    """Derive key from passphrase and cache in OS keychain."""
-    import base64
-    import binascii
-
-    from moneybin.config import get_settings
-    from moneybin.database import Database, derive_key_from_passphrase
-    from moneybin.secrets import SecretNotFoundError, SecretStore
-
-    settings = get_settings()
-    store = SecretStore()
-
-    # Retrieve the stored salt. Deliberately not split into a separate
-    # SecretUnavailableError branch like the other two call sites: even a
-    # confirmed denial doesn't resolve the ambiguity here, since the salt
-    # could equally be absent because auto-key mode (not --passphrase) was
-    # used — the hedge below covers both regardless of which was raised.
-    try:
-        salt_b64 = store.get_key(SALT_NAME)
-    except SecretNotFoundError:
-        if not settings.database.path.exists():
-            logger.error(
-                format_cli_failure(
-                    "No passphrase salt found - no database exists yet. "
-                    "Run 'moneybin db init --passphrase' to create one."
-                )
-            )
-        else:
-            # The database exists but the salt couldn't be read — genuinely
-            # ambiguous (see #419): could mean --passphrase mode was never
-            # used, or that this environment (sandboxed, headless, or CI)
-            # denies keychain access outright, which looks identical.
-            logger.error(
-                format_cli_failure(
-                    "No passphrase salt found in keychain or env var, but "
-                    "the database already exists. This can mean it wasn't "
-                    "created with --passphrase mode, or that this environment "
-                    "denies keychain access. If you know the raw encryption "
-                    f"key, set {store.env_var_name(KEY_NAME)} to open the "
-                    "database directly, bypassing the salt entirely."
-                )
-            )
-        raise typer.Exit(1) from None
-
-    try:
-        salt = base64.b64decode(salt_b64)
-    except binascii.Error as e:
-        logger.error(
-            format_cli_failure(
-                f"Stored passphrase salt is corrupted: {e}. "
-                "Run 'moneybin db init --passphrase' to reinitialize."
-            )
-        )
-        raise typer.Exit(1) from e
-    _require_interactive_prompt(
-        action="Passphrase entry",
-        guidance="MoneyBin never reads passphrases from redirected input.",
-    )
-    pp = typer.prompt("Enter passphrase", hide_input=True)
-
-    # Re-derive key using same params and stored salt via shared helper.
-    db_cfg = settings.database
-    encryption_key = derive_key_from_passphrase(
-        pp,
-        salt,
-        time_cost=db_cfg.argon2_time_cost,
-        memory_cost=db_cfg.argon2_memory_cost,
-        parallelism=db_cfg.argon2_parallelism,
-        hash_len=db_cfg.argon2_hash_len,
-    )
-
-    store.set_key(KEY_NAME, encryption_key)
-
-    if not settings.database.path.exists():
-        store.delete_key(KEY_NAME)
-        logger.error(
-            format_cli_failure(f"Database file not found: {settings.database.path}")
-        )
-        typer.echo(
-            "Run 'moneybin db init --passphrase' to create a new database.", err=True
-        )
-        raise typer.Exit(1)
-    try:
-        with Database(settings.database.path, secret_store=store, read_only=True):
-            pass
-        from moneybin.database import (  # defer to avoid cold-start cost
-            invalidate_encryption_key_cache,
-        )
-
-        invalidate_encryption_key_cache()
-        typer.echo("Database unlocked")
-    except (
-        Exception
-    ):  # duckdb raises untyped errors on bad ENCRYPTION_KEY at ATTACH time
-        cleanup_confirmed = True
-        try:
-            store.delete_key(KEY_NAME)
-        except Exception:  # keyring backends may raise beyond SecretNotFoundError
-            cleanup_confirmed = False
-            logger.debug(
-                "Could not remove key from keychain during unlock failure",
-                exc_info=True,
-            )
-        if cleanup_confirmed:
-            typer.echo(
-                "Wrong passphrase; the derived key was removed from the keychain"
-            )
-        else:
-            typer.echo(
-                "Wrong passphrase; MoneyBin could not confirm removal of the derived "
-                "key from the keychain. Run 'moneybin db lock' before retrying."
-            )
-        raise typer.Exit(1) from None
 
 
 @key_app.command("show")
@@ -1207,21 +979,22 @@ def db_key_rotate(
         if not confirm:
             raise typer.Exit(0)
 
-    with quiesce_remote_mutation(settings=settings, database_path=db_path):
+    with (
+        handle_cli_errors(),
+        quiesce_remote_mutation(settings=settings, database_path=db_path),
+    ):
         _rotate_database_key(db_path)
 
 
 def _rotate_database_key(db_path: Path) -> None:
     import secrets as secrets_mod
 
-    import duckdb as duckdb_mod
-
     from moneybin.secrets import SecretStore
 
     store = SecretStore()
     new_key = secrets_mod.token_hex(ENCRYPTION_KEY_BYTES)
 
-    from moneybin.database import build_attach_sql, scrub_key_material
+    from moneybin.database import copy_database_with_new_key
 
     rotated_path = db_path.with_suffix(".rotated.duckdb")
     old_backup = db_path.with_suffix(".old.duckdb")
@@ -1233,24 +1006,13 @@ def _rotate_database_key(db_path: Path) -> None:
     try:
         with operation_progress(get_terminal_policy()) as report:
             with _load_encryption_key() as old_key:
-                # Direct duckdb.connect() required here: COPY FROM DATABASE needs two
-                # simultaneous open connections; the Database class wraps a single one.
-                conn = duckdb_mod.connect()
                 try:
                     report(ProgressEvent("Copying encrypted database"))
-                    conn.execute("LOAD httpfs;")
-                    conn.execute(build_attach_sql(db_path, old_key, alias="old_db"))
-                    conn.execute(
-                        build_attach_sql(rotated_path, new_key, alias="new_db")
-                    )
-                    conn.execute("COPY FROM DATABASE old_db TO new_db")
+                    copy_database_with_new_key(db_path, old_key, rotated_path, new_key)
                 except KeyboardInterrupt:
                     rotated_path.unlink(missing_ok=True)
                     raise
-                except (
-                    Exception
-                ) as e:  # duckdb raises untyped errors on ATTACH/COPY failure
-                    scrub_key_material(e, old_key, new_key)
+                except Exception as e:  # duckdb raises untyped errors
                     # The copy error can quote row values, and this line is logged.
                     logger.error(
                         format_cli_failure(
@@ -1260,8 +1022,6 @@ def _rotate_database_key(db_path: Path) -> None:
                     )
                     rotated_path.unlink(missing_ok=True)
                     raise typer.Exit(1) from e
-                finally:
-                    conn.close()
 
             report(ProgressEvent("Swapping encrypted database files"))
             original_move_started = True
@@ -1411,7 +1171,7 @@ def db_key_verify(
     quiet: bool = quiet_option,  # only result and required recovery output
 ) -> None:
     """Verify the effective credential can open the existing database read-only."""
-    from moneybin.cli.utils import handle_cli_errors, resolve_profile
+    from moneybin.cli.utils import resolve_profile
     from moneybin.config import get_settings, register_profile_resolver
     from moneybin.database import verify_database_key
     from moneybin.secrets import SecretStore

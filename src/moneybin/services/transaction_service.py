@@ -13,7 +13,6 @@ import logging
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from dataclasses import field as dataclass_field
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Literal, Protocol, cast
@@ -26,13 +25,14 @@ from moneybin.matching.aliasing import (
     resolve_curation_transaction_ids,
 )
 from moneybin.matching.hashing import gold_key_unmatched
+from moneybin.privacy.payloads.transactions import NotePayload, TransactionRow
 from moneybin.protocol.pagination import (
     KeysetPosition,
     KeysetScalar,
     SortDirection,
     build_keyset_page,
     canonical_iso_date,
-    decode_keyset_cursor,
+    read_cursor,
     reject_inverted_keyset,
     validate_keyset_shape,
 )
@@ -58,9 +58,15 @@ from moneybin.services._validators import (
 )
 from moneybin.services.account_service import AccountService
 from moneybin.services.audit_service import AuditService
-from moneybin.services.categorization._shared import require_category_id
+from moneybin.services.categorization._shared import (
+    require_category_id,
+    require_known_category_names,
+)
+from moneybin.services.categorization.queries import CategorizationQueries
+from moneybin.services.entity_reference import EntityCandidate, resolve_or_raise
 from moneybin.services.mutation_context import operation
 from moneybin.tables import (
+    CATEGORIES,
     FCT_TRANSACTIONS,
     MANUAL_TRANSACTIONS,
     TRANSACTION_NOTES,
@@ -71,10 +77,8 @@ from moneybin.temporal import format_utc
 
 logger = logging.getLogger(__name__)
 
-# Namespace for cursors minted by TransactionService.get(). Distinct from the
-# MCP `transactions` tool's namespace: same table, different public filter set,
-# so a cursor from one must not decode against the other.
-_TRANSACTION_LIST_CURSOR = "transactions_list"
+# Namespace for cursors minted by TransactionService.get().
+TRANSACTION_CURSOR = "transactions"
 
 # Display order of the keyset: `ORDER BY transaction_date DESC, transaction_id`.
 TRANSACTION_KEY_DIRECTIONS: tuple[SortDirection, ...] = ("desc", "asc")
@@ -85,10 +89,8 @@ def transaction_keyset_bounds(
 ) -> tuple[tuple[str, str], tuple[str, str]]:
     """Validate a decoded transaction cursor and narrow it to date/id pairs.
 
-    Shared with the MCP ``transactions`` tool: both surfaces page the same
-    ``ORDER BY transaction_date DESC, transaction_id`` walk, so a key one
-    rejects the other must reject. Key shape and continuation order come from
-    ``validate_keyset_position``; what remains is what this key *means*. A
+    Key shape and continuation order come from ``validate_keyset_shape`` and
+    ``reject_inverted_keyset``; what remains is what this key *means*. A
     well-typed but non-ISO date reaches DuckDB and raises a ConversionException,
     which ``classify_user_error`` does not recognize — the caller gets a
     traceback instead of an envelope. An empty transaction_id is worse than
@@ -122,6 +124,20 @@ def _canonical_transaction_key(
     return canonical_iso_date(day), transaction_id
 
 
+def _canonical_transaction_position(position: KeysetPosition) -> KeysetPosition:
+    snapshot, after = transaction_keyset_bounds(position)
+    return KeysetPosition(snapshot=snapshot, after=after, total=position.total)
+
+
+def _transaction_key(row: TransactionRow) -> tuple[str, str]:
+    return row.transaction_date, row.transaction_id
+
+
+def _fold_cursor_text(value: str) -> str:
+    """Fold a filter that matches in any letter case, so a cursor does too."""
+    return value.casefold().strip()
+
+
 # Audit target prefixes (schema, table) for the audit events still emitted
 # directly by this service: the cross-row tag.rename parent marker and manual
 # entry (raw.*). Notes/tags/splits row mutations go through their repos.
@@ -141,53 +157,6 @@ def _state_digest(value: object) -> str:
     return hashlib.sha256(encoded.encode()).hexdigest()
 
 
-@dataclass(frozen=True, slots=True)
-class Transaction:
-    """Single transaction record."""
-
-    transaction_id: str
-    account_id: str
-    transaction_date: str
-    amount: Decimal
-    description: str
-    memo: str | None
-    source_type: str
-    category: str | None
-    subcategory: str | None
-    # Null only for rows the source never denominated; a mixed-currency result
-    # reports display_currency=None, so this is the only per-row answer.
-    currency_code: str | None = None
-    notes: list[dict[str, Any]] | None = None
-    tags: list[str] | None = None
-    splits: list[dict[str, Any]] | None = None
-
-    def to_dict(self) -> dict[str, Any]:
-        """Convert to a plain dict for JSON serialization."""
-        d: dict[str, Any] = {
-            "transaction_id": self.transaction_id,
-            "account_id": self.account_id,
-            "transaction_date": self.transaction_date,
-            "amount": self.amount,
-            "description": self.description,
-            "source_type": self.source_type,
-        }
-        if self.memo is not None:
-            d["memo"] = self.memo
-        if self.currency_code is not None:
-            d["currency_code"] = self.currency_code
-        if self.category is not None:
-            d["category"] = self.category
-        if self.subcategory is not None:
-            d["subcategory"] = self.subcategory
-        if self.notes is not None:
-            d["notes"] = self.notes
-        if self.tags is not None:
-            d["tags"] = self.tags
-        if self.splits is not None:
-            d["splits"] = self.splits
-        return d
-
-
 @dataclass(slots=True)
 class TransactionGetResult:
     """Result of TransactionService.get().
@@ -198,20 +167,9 @@ class TransactionGetResult:
     page cannot present its own size as the match count.
     """
 
-    transactions: list[Transaction]
+    transactions: list[TransactionRow]
     next_cursor: str | None
     total_count: int
-
-
-@dataclass(slots=True)
-class OperationalTransactionResult:
-    """Resolved operational query page with an exact filtered total."""
-
-    transactions: list[Transaction]
-    total_count: int
-    verified_snapshot: tuple[str, str] | None = dataclass_field(
-        default=None, repr=False
-    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -421,17 +379,6 @@ class SplitsClearResult:
     cleared_count: int
 
 
-@dataclass(frozen=True, slots=True)
-class Note:
-    """One row of ``app.transaction_notes`` (multi-note shape)."""
-
-    note_id: str
-    transaction_id: str
-    text: str
-    author: str
-    created_at: str
-
-
 class TransactionService:
     """Transaction search, notes, and tag operations.
 
@@ -463,8 +410,7 @@ class TransactionService:
     ) -> AnnotationBatchResult:
         """Apply one atomic annotation batch after full preflight."""
         with operation(operation_id):
-            self._db.begin()
-            try:
+            with self._db.transaction():
                 plan = self.preview_annotations(requests)
                 if verify is not None:
                     verify(plan)
@@ -472,10 +418,6 @@ class TransactionService:
                     self._apply_prepared_annotation(item, actor=actor)
                     for item in plan.items
                 )
-                self._db.commit()
-            except BaseException:
-                self._db.rollback()
-                raise
         return AnnotationBatchResult(operation_id=operation_id, outcomes=outcomes)
 
     def preview_annotations(
@@ -752,7 +694,7 @@ class TransactionService:
         amount = row[0]
         return amount if isinstance(amount, Decimal) else Decimal(str(amount))
 
-    def _annotation_note(self, note_id: str) -> Note:
+    def _annotation_note(self, note_id: str) -> NotePayload:
         """Resolve one note for a coarse lifecycle mutation."""
         row = self._db.conn.execute(
             f"""
@@ -857,12 +799,29 @@ class TransactionService:
         service = AccountService(self._db)
         return [service.resolve_account(account) for account in accounts]
 
+    def _resolve_merchant_id(self, merchant: str) -> str:
+        """Resolve a merchant name, raw pattern or id to its one id."""
+        return resolve_or_raise(
+            merchant,
+            [
+                EntityCandidate(
+                    entity_id=row.merchant_id,
+                    display_name=row.canonical_name,
+                    aliases=(row.raw_pattern,) if row.raw_pattern is not None else (),
+                )
+                for row in CategorizationQueries(self._db).list_merchants().merchants
+            ],
+            singular="merchant",
+            plural="merchants",
+        )
+
     def get(
         self,
         *,
         accounts: list[str] | None = None,
         date_from: str | None = None,
         date_to: str | None = None,
+        merchant: str | None = None,
         categories: list[str] | None = None,
         amount_min: Decimal | None = None,
         amount_max: Decimal | None = None,
@@ -873,10 +832,15 @@ class TransactionService:
     ) -> TransactionGetResult:
         """Fetch transactions with optional filtering and cursor-based pagination.
 
+        The one listing behind both the CLI and the MCP ``transactions`` tool,
+        so a filter added here reaches both.
+
         Reads from core.fct_transactions, which already joins curation columns
         (notes, tags, splits) from the app schema. `accounts` takes account
-        names, handles or ids. Any unresolved entry rejects the whole filter
-        instead of returning a partial result.
+        names, handles or ids; `merchant` takes a merchant name or id;
+        `categories` takes exact top-level names; dates are ``YYYY-MM-DD``. Any
+        unresolved entry rejects the whole filter instead of returning a partial
+        result.
 
         Pagination is keyset, not offset: the cursor carries the immutable
         ``(transaction_date, transaction_id)`` key the last served row had,
@@ -886,37 +850,54 @@ class TransactionService:
         """
         if limit < 1:
             raise ValueError(f"limit must be >= 1, got {limit}")
+        if date_from is not None and date_to is not None and date_from > date_to:
+            raise UserError(
+                "The start date must not be after the end date.",
+                code=error_codes.TRANSACTION_DATE_RANGE_INVALID,
+            )
+        if (
+            amount_min is not None
+            and amount_max is not None
+            and amount_min > amount_max
+        ):
+            raise UserError(
+                "The minimum amount must not exceed the maximum amount.",
+                code=error_codes.TRANSACTION_AMOUNT_RANGE_INVALID,
+            )
         scope = self._get_cursor_scope(
             accounts=accounts,
             date_from=date_from,
             date_to=date_to,
+            merchant=merchant,
             categories=categories,
             amount_min=amount_min,
             amount_max=amount_max,
             description=description,
             uncategorized_only=uncategorized_only,
         )
-        position: KeysetPosition | None = None
-        snapshot: tuple[str, str] | None = None
-        after: tuple[str, str] | None = None
-        if cursor is not None:
-            try:
-                position = decode_keyset_cursor(
-                    cursor, namespace=_TRANSACTION_LIST_CURSOR, scope=scope
-                )
-                snapshot, after = transaction_keyset_bounds(position)
-            except ValueError as e:
-                raise ValueError("invalid cursor") from e
+        position = read_cursor(
+            cursor,
+            namespace=TRANSACTION_CURSOR,
+            scope=scope,
+            invalid=UserError(
+                "Invalid pagination cursor.",
+                code=error_codes.TRANSACTION_CURSOR_INVALID,
+            ),
+            check=_canonical_transaction_position,
+        )
+        snapshot = cast("tuple[str, str]", position.snapshot) if position else None
+        after = cast("tuple[str, str]", position.after) if position else None
 
-        account_ids: list[str] | None = None
-        if accounts:
-            account_ids = self._resolve_account_ids(accounts)
-        page = self._query_transactions(
+        account_ids = self._resolve_account_ids(accounts or [])
+        merchant_id = (
+            self._resolve_merchant_id(merchant) if merchant is not None else None
+        )
+        rows, matching = self._query_transactions(
             account_ids=account_ids,
             date_from=date_from,
             date_to=date_to,
             categories=categories,
-            merchant_id=None,
+            merchant_id=merchant_id,
             amount_min=amount_min,
             amount_max=amount_max,
             text=description,
@@ -924,20 +905,16 @@ class TransactionService:
             # Over-fetch by one: how build_keyset_page learns there is a next
             # page without a second count query.
             limit=limit + 1,
-            offset=0,
             snapshot=snapshot,
             after=after,
         )
-        total_count = position.total if position is not None else page.total_count
+        total_count = position.total if position is not None else matching
         transactions, next_cursor = build_keyset_page(
-            page.transactions,
+            rows,
             limit=limit,
-            key_of=lambda t: (t.transaction_date, t.transaction_id),
-            namespace=_TRANSACTION_LIST_CURSOR,
+            key_of=_transaction_key,
+            namespace=TRANSACTION_CURSOR,
             scope=scope,
-            # The canonical local, not position.snapshot: minting from the raw
-            # decoded value would carry a caller's non-canonical spelling into
-            # every later cursor instead of converging on one form.
             snapshot=snapshot,
             total=total_count,
         )
@@ -955,14 +932,15 @@ class TransactionService:
     @staticmethod
     def _get_cursor_scope(
         *,
-        accounts: list[str] | None,
-        date_from: str | None,
-        date_to: str | None,
-        categories: list[str] | None,
-        amount_min: Decimal | None,
-        amount_max: Decimal | None,
-        description: str | None,
-        uncategorized_only: bool,
+        accounts: list[str] | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
+        merchant: str | None = None,
+        categories: list[str] | None = None,
+        amount_min: Decimal | None = None,
+        amount_max: Decimal | None = None,
+        description: str | None = None,
+        uncategorized_only: bool = False,
     ) -> dict[str, object]:
         """Canonicalize the public filters a ``get()`` cursor is bound to.
 
@@ -971,58 +949,21 @@ class TransactionService:
         name that later resolves elsewhere is a changed request.
         """
         return {
-            "accounts": sorted(accounts) if accounts else None,
+            "accounts": sorted(map(_fold_cursor_text, accounts)) if accounts else None,
             "amount_max": str(amount_max) if amount_max is not None else None,
             "amount_min": str(amount_min) if amount_min is not None else None,
             "categories": sorted(categories) if categories else None,
             "date_from": date_from,
             "date_to": date_to,
             "description": description,
+            "merchant": _fold_cursor_text(merchant) if merchant is not None else None,
             "uncategorized_only": uncategorized_only,
         }
-
-    def query_operational(
-        self,
-        *,
-        account_id: str | None = None,
-        date_from: str | None = None,
-        date_to: str | None = None,
-        merchant_id: str | None = None,
-        category: str | None = None,
-        amount_min: Decimal | None = None,
-        amount_max: Decimal | None = None,
-        text: str | None = None,
-        limit: int = 100,
-        offset: int = 0,
-        snapshot: tuple[str, str] | None = None,
-        after: tuple[str, str] | None = None,
-    ) -> OperationalTransactionResult:
-        """Query the cutover operational surface with already-resolved IDs."""
-        if limit < 1:
-            raise ValueError(f"limit must be >= 1, got {limit}")
-        if offset < 0:
-            raise ValueError(f"offset must be >= 0, got {offset}")
-        return self._query_transactions(
-            account_ids=[account_id] if account_id is not None else None,
-            date_from=date_from,
-            date_to=date_to,
-            categories=[category] if category is not None else None,
-            merchant_id=merchant_id,
-            amount_min=amount_min,
-            amount_max=amount_max,
-            text=text,
-            uncategorized_only=False,
-            limit=limit,
-            offset=offset,
-            snapshot=snapshot,
-            after=after,
-            verify_snapshot=True,
-        )
 
     def _query_transactions(
         self,
         *,
-        account_ids: list[str] | None,
+        account_ids: list[str],
         date_from: str | None,
         date_to: str | None,
         categories: list[str] | None,
@@ -1032,12 +973,10 @@ class TransactionService:
         text: str | None,
         uncategorized_only: bool,
         limit: int,
-        offset: int,
-        snapshot: tuple[str, str] | None = None,
-        after: tuple[str, str] | None = None,
-        verify_snapshot: bool = False,
-    ) -> OperationalTransactionResult:
-        """Run the shared parameterized transaction filter and page query."""
+        snapshot: tuple[str, str] | None,
+        after: tuple[str, str] | None,
+    ) -> tuple[list[TransactionRow], int]:
+        """Return one page and the matching total."""
         conditions: list[str] = []
         params: list[object] = []
 
@@ -1052,6 +991,7 @@ class TransactionService:
             conditions.append("transaction_date <= ?")
             params.append(date_to)
         if categories:
+            require_known_category_names(self._db, categories)
             placeholders = ", ".join("?" * len(categories))
             conditions.append(f"category IN ({placeholders})")
             params.extend(categories)
@@ -1075,26 +1015,6 @@ class TransactionService:
             # The categorization queue's own predicate, so this listing, the
             # queue and every coverage figure count the same rows.
             conditions.append("is_categorizable AND category IS NULL")
-
-        verified_snapshot: tuple[str, str] | None = None
-        if verify_snapshot and snapshot is not None:
-            # The unsigned cursor cannot attest that its key came from this scope.
-            witness_where = " AND ".join([
-                *conditions,
-                "transaction_date = ?",
-                "transaction_id = ?",
-            ])
-            witness = self._db.execute(
-                f"""
-                SELECT transaction_date, transaction_id
-                FROM {FCT_TRANSACTIONS.full_name}
-                WHERE {witness_where}
-                LIMIT 1
-                """,  # TableRef constant and fixed parameterized predicates
-                [*params, snapshot[0], snapshot[1]],
-            ).fetchone()
-            if witness is not None:
-                verified_snapshot = (str(witness[0]), str(witness[1]))
 
         if snapshot is not None:
             conditions.append(
@@ -1125,13 +1045,13 @@ class TransactionService:
             FROM {FCT_TRANSACTIONS.full_name}
             {where}
             ORDER BY transaction_date DESC, transaction_id
-            LIMIT ? OFFSET ?
+            LIMIT ?
             """,  # TableRef + fixed predicates
-            [*params, limit, offset],
+            [*params, limit],
         ).fetchall()
-        return OperationalTransactionResult(
-            transactions=[
-                Transaction(
+        return (
+            [
+                TransactionRow(
                     transaction_id=str(row[0]),
                     account_id=str(row[1]),
                     transaction_date=str(row[2]),
@@ -1148,8 +1068,7 @@ class TransactionService:
                 )
                 for row in rows
             ],
-            total_count=total_count,
-            verified_snapshot=verified_snapshot,
+            total_count,
         )
 
     # ------------------------------------------------------------------
@@ -1202,91 +1121,85 @@ class TransactionService:
         )
 
         results: list[ManualEntryRawResult] = []
-        self._db.begin()
         try:
-            for entry in prepared:
-                source_transaction_id = "manual_" + uuid.uuid4().hex[:12]
-                transaction_id = gold_key_unmatched(
-                    _MANUAL_SOURCE_TYPE,
-                    _MANUAL_SOURCE_ORIGIN,
-                    entry["account_id"],
-                    source_transaction_id,
-                )
-                # Persist the predicted ``transaction_id`` alongside the source
-                # id so the doctor ``orphan_app_state`` audit can join on it to
-                # suppress false-positives for notes/tags written against this
-                # row in the window between ``transactions_create`` and the
-                # next ``refresh_run`` (which materializes the row in
-                # ``core.fct_transactions``). Migration V026 added the column;
-                # The canonical helper mirrors the SQLMesh unmatched-row hash.
-                committed = self._db.conn.execute(
-                    f"""
-                    INSERT INTO {MANUAL_TRANSACTIONS.full_name} (
-                        source_transaction_id, import_id, account_id,
-                        transaction_date, amount, description, merchant_name,
-                        memo, category, subcategory, payment_channel,
-                        transaction_type, check_number, currency_code,
-                        created_by, transaction_id
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    RETURNING amount, currency_code
-                    """,
-                    [
-                        source_transaction_id,
-                        import_id,
+            with self._db.transaction():
+                for entry in prepared:
+                    source_transaction_id = "manual_" + uuid.uuid4().hex[:12]
+                    transaction_id = gold_key_unmatched(
+                        _MANUAL_SOURCE_TYPE,
+                        _MANUAL_SOURCE_ORIGIN,
                         entry["account_id"],
-                        entry["transaction_date"],
-                        entry["amount"],
-                        entry["description"],
-                        entry.get("merchant_name"),
-                        entry.get("memo"),
-                        # The ``category`` / ``subcategory`` columns on
-                        # ``raw.manual_transactions`` are intentionally NULL —
-                        # user-supplied categories live in
-                        # ``app.transaction_categories`` (written below) so
-                        # they're treated identically to categories on rows
-                        # imported from any other source.
-                        None,
-                        None,
-                        entry.get("payment_channel"),
-                        entry.get("transaction_type"),
-                        entry.get("check_number"),
-                        entry.get("currency_code"),
-                        actor,
-                        transaction_id,
-                    ],
-                ).fetchone()
-                if committed is None:
-                    raise RuntimeError("manual entry insert returned no committed row")
-                results.append(
-                    ManualEntryRawResult(
-                        source_transaction_id=source_transaction_id,
-                        transaction_id=transaction_id,
-                        amount=cast("Decimal", committed[0]),
-                        currency_code=cast("str | None", committed[1]),
+                        source_transaction_id,
                     )
-                )
+                    # Persist the predicted ``transaction_id`` alongside the source
+                    # id so the doctor ``orphan_app_state`` audit can join on it to
+                    # suppress false-positives for notes/tags written against this
+                    # row in the window between ``transactions_create`` and the
+                    # next ``refresh_run`` (which materializes the row in
+                    # ``core.fct_transactions``). Migration V026 added the column;
+                    # The canonical helper mirrors the SQLMesh unmatched-row hash.
+                    committed = self._db.conn.execute(
+                        f"""
+                        INSERT INTO {MANUAL_TRANSACTIONS.full_name} (
+                            source_transaction_id, import_id, account_id,
+                            transaction_date, amount, description, merchant_name,
+                            memo, category, subcategory, payment_channel,
+                            transaction_type, check_number, currency_code,
+                            created_by, transaction_id
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        RETURNING amount, currency_code
+                        """,
+                        [
+                            source_transaction_id,
+                            import_id,
+                            entry["account_id"],
+                            entry["transaction_date"],
+                            entry["amount"],
+                            entry["description"],
+                            entry.get("merchant_name"),
+                            entry.get("memo"),
+                            # The ``category`` / ``subcategory`` columns on
+                            # ``raw.manual_transactions`` are intentionally NULL —
+                            # user-supplied categories live in
+                            # ``app.transaction_categories`` (written below) so
+                            # they're treated identically to categories on rows
+                            # imported from any other source.
+                            None,
+                            None,
+                            entry.get("payment_channel"),
+                            entry.get("transaction_type"),
+                            entry.get("check_number"),
+                            entry.get("currency_code"),
+                            actor,
+                            transaction_id,
+                        ],
+                    ).fetchone()
+                    if committed is None:
+                        raise RuntimeError(
+                            "manual entry insert returned no committed row"
+                        )
+                    results.append(
+                        ManualEntryRawResult(
+                            source_transaction_id=source_transaction_id,
+                            transaction_id=transaction_id,
+                            amount=cast("Decimal", committed[0]),
+                            currency_code=cast("str | None", committed[1]),
+                        )
+                    )
 
-            self._audit.record_audit_event(
-                action="manual.create",
-                target=(*_AUDIT_TARGET_MANUAL, import_id),
-                before=None,
-                after={"row_count": len(results)},
-                actor=actor,
-            )
-            self._db.commit()
+                self._audit.record_audit_event(
+                    action="manual.create",
+                    target=(*_AUDIT_TARGET_MANUAL, import_id),
+                    before=None,
+                    after={"row_count": len(results)},
+                    actor=actor,
+                )
         except BaseException:
             # Any failure between allocate_import_log() and the commit leaves
             # an orphaned ``importing``-status row in app.import_log that
             # blocks re-imports and shows up in `moneybin import history`.
             # Mirror the OFX path: mark the batch as failed before re-raising.
-            self._db.rollback()
-            self._import_log.finalize_import(
-                import_id,
-                status="failed",
-                rows_total=0,
-                rows_imported=0,
-                outcome="needs_help",
-            )
+            self._import_log.mark_failed(import_id)
             raise
 
         # Close the batch this path opened. Without it the row stays 'importing'
@@ -1317,27 +1230,19 @@ class TransactionService:
             if isinstance(entry.get("category"), str) and entry["category"].strip()
         ]
         if cat_entries:
-            self._db.begin()
-            try:
+            with self._db.transaction():
                 for entry, raw_result in cat_entries:
                     # resolve_transaction_id=False: raw_result.transaction_id
                     # was minted by this same call, moments earlier, and
                     # cannot possibly be aliased yet — resolving each one in
                     # this loop would cost up to _MANUAL_BATCH_MAX individual
                     # catalog+liveness round trips for zero benefit.
-                    cat_service.set_category_in_active_txn(
+                    cat_service.applier.set_category_in_active_txn(
                         raw_result.transaction_id,
-                        category=entry["category"],
-                        subcategory=entry.get("subcategory"),
-                        categorized_by="user",
+                        category_id=entry["category_id"],
                         actor=actor,
                         resolve_transaction_id=False,
-                        category_id=entry["category_id"],
                     )
-                self._db.commit()
-            except BaseException:
-                self._db.rollback()
-                raise
 
         # Function-local: the restate stack imports SQLMesh.
         from moneybin.services.restate import restate_after_write
@@ -1457,7 +1362,7 @@ class TransactionService:
     # Notes (multi-note threads on a transaction; spec Req 9–12)
     # ------------------------------------------------------------------
 
-    def add_note(self, transaction_id: str, text: str, *, actor: str) -> Note:
+    def add_note(self, transaction_id: str, text: str, *, actor: str) -> NotePayload:
         """Append a note to a transaction; emit ``note.add`` audit event.
 
         Generates a 12-hex truncated UUID4 for ``note_id``. The mutation and
@@ -1485,7 +1390,7 @@ class TransactionService:
         logger.info(f"note.add note_id={note_id} actor={actor}")
         return _row_to_note(row)
 
-    def edit_note(self, note_id: str, text: str, *, actor: str) -> Note:
+    def edit_note(self, note_id: str, text: str, *, actor: str) -> NotePayload:
         """Update note text; emit ``note.edit`` audit event.
 
         Raises ``LookupError`` if ``note_id`` is unknown.
@@ -1533,8 +1438,7 @@ class TransactionService:
             validate_slug(t)
         transaction_id = resolve_curation_transaction_id(self._db, transaction_id)
         added: list[str] = []
-        self._db.begin()
-        try:
+        with self._db.transaction():
             for tag in tags:
                 existed = self._db.conn.execute(
                     f"SELECT 1 FROM {TRANSACTION_TAGS.full_name} "  # TableRef constant
@@ -1550,10 +1454,6 @@ class TransactionService:
                     in_outer_txn=True,
                 )
                 added.append(tag)
-            self._db.commit()
-        except BaseException:
-            self._db.rollback()
-            raise
         logger.info(
             f"tag.add transaction_id={transaction_id} added={len(added)} "
             f"requested={len(tags)} actor={actor}"
@@ -1576,8 +1476,7 @@ class TransactionService:
             self._db, transaction_id, required=False
         )
         removed: list[str] = []
-        self._db.begin()
-        try:
+        with self._db.transaction():
             for tag in tags:
                 existed = self._db.conn.execute(
                     f"SELECT 1 FROM {TRANSACTION_TAGS.full_name} "  # TableRef constant
@@ -1593,10 +1492,6 @@ class TransactionService:
                     in_outer_txn=True,
                 )
                 removed.append(tag)
-            self._db.commit()
-        except BaseException:
-            self._db.rollback()
-            raise
         logger.info(
             f"tag.remove transaction_id={transaction_id} removed={len(removed)} "
             f"requested={len(tags)} actor={actor}"
@@ -1622,13 +1517,8 @@ class TransactionService:
             self._db, transaction_id, required=bool(tags)
         )
         prepared = self._prepare_tags_set(transaction_id, tags)
-        self._db.begin()
-        try:
+        with self._db.transaction():
             self._apply_tags_set(prepared, actor=actor, in_outer_txn=True)
-            self._db.commit()
-        except BaseException:
-            self._db.rollback()
-            raise
         logger.info(
             f"tag.set transaction_id={transaction_id} added={len(prepared.to_add)} "
             f"removed={len(prepared.to_remove)} actor={actor}"
@@ -1683,18 +1573,13 @@ class TransactionService:
         ``parent_audit_id`` chains back to the parent (Req 15).
         """
         prepared = self._prepare_tag_rename(old_tag, new_tag)
-        self._db.begin()
-        try:
+        with self._db.transaction():
             parent_audit_id = self._apply_tag_rename(
                 prepared,
                 actor=actor,
                 in_outer_txn=True,
                 record_noop=True,
             )
-            self._db.commit()
-        except BaseException:
-            self._db.rollback()
-            raise
         logger.info(
             f"tag.rename old={old_tag} new={new_tag} "
             f"row_count={len(prepared.target_ids)} "
@@ -1807,7 +1692,7 @@ class TransactionService:
         ).fetchall()
         return [(str(r[0]), int(r[1])) for r in rows]
 
-    def list_notes(self, transaction_id: str) -> list[Note]:
+    def list_notes(self, transaction_id: str) -> list[NotePayload]:
         """Return all notes for a transaction in chronological order."""
         rows = self._db.conn.execute(
             f"""
@@ -1860,8 +1745,7 @@ class TransactionService:
             if category is not None
             else None
         )
-        self._db.begin()
-        try:
+        with self._db.transaction():
             ord_row = self._db.conn.execute(
                 f"""
                 SELECT COALESCE(MAX(ord) + 1, 0)
@@ -1875,25 +1759,17 @@ class TransactionService:
                 split_id=split_id,
                 transaction_id=transaction_id,
                 amount=amount,
-                category=category,
-                subcategory=subcategory,
                 category_id=category_id,
                 note=note,
                 ord=next_ord,
                 actor=actor,
                 in_outer_txn=True,
             )
-            self._db.commit()
-        except BaseException:
-            self._db.rollback()
-            raise
         row = self._db.conn.execute(
             f"""
-            SELECT split_id, transaction_id, amount, category, subcategory,
-                   note, ord, created_at, created_by
-              FROM {TRANSACTION_SPLITS.full_name}
-             WHERE split_id = ?
-            """,  # TRANSACTION_SPLITS is a TableRef constant
+            {_SELECT_SPLITS}
+             WHERE s.split_id = ?
+            """,  # TableRef constants
             [split_id],
         ).fetchone()
         if row is None:  # defensive — insert just succeeded
@@ -1993,13 +1869,8 @@ class TransactionService:
             expected_total=None,
             force_replace=True,
         )
-        self._db.begin()
-        try:
+        with self._db.transaction():
             self._apply_splits_set(prepared, actor=actor, in_outer_txn=True)
-            self._db.commit()
-        except BaseException:
-            self._db.rollback()
-            raise
         logger.info(
             f"split.set transaction_id={transaction_id} "
             f"count={len(prepared.desired)} "
@@ -2062,11 +1933,13 @@ class TransactionService:
             )
         rows = self._db.conn.execute(
             f"""
-            SELECT amount, category, subcategory, category_id, note
-              FROM {TRANSACTION_SPLITS.full_name}
-             WHERE transaction_id = ?
-             ORDER BY ord, split_id
-            """,  # TRANSACTION_SPLITS is a TableRef constant
+            SELECT s.amount, dc.category, dc.subcategory, s.category_id, s.note
+              FROM {TRANSACTION_SPLITS.full_name} AS s
+              LEFT JOIN {CATEGORIES.full_name} AS dc
+                ON dc.category_id = s.category_id
+             WHERE s.transaction_id = ?
+             ORDER BY s.ord, s.split_id
+            """,  # TableRef constants
             [transaction_id],
         ).fetchall()
         current = tuple(
@@ -2110,8 +1983,6 @@ class TransactionService:
                 split_id=uuid.uuid4().hex[:12],
                 transaction_id=prepared.transaction_id,
                 amount=split.amount,
-                category=split.category,
-                subcategory=split.subcategory,
                 category_id=split.category_id,
                 note=split.note,
                 ord=ord_idx,
@@ -2123,33 +1994,21 @@ class TransactionService:
         """Return all splits for a transaction ordered by ``ord, split_id``."""
         rows = self._db.conn.execute(
             f"""
-            SELECT split_id, transaction_id, amount, category, subcategory,
-                   note, ord, created_at, created_by
-              FROM {TRANSACTION_SPLITS.full_name}
-             WHERE transaction_id = ?
-             ORDER BY ord, split_id
-            """,  # TRANSACTION_SPLITS is a TableRef constant
+            {_SELECT_SPLITS}
+             WHERE s.transaction_id = ?
+             ORDER BY s.ord, s.split_id
+            """,  # TableRef constants
             [transaction_id],
         ).fetchall()
         return [_row_to_split(r) for r in rows]
 
     def get_split(self, split_id: str) -> Split | None:
         """Return one split by id, or None if not found."""
-        row = self._splits_repo.get(split_id)
-        if row is None:
-            return None
-        amount = row["amount"]
-        return Split(
-            split_id=row["split_id"],
-            transaction_id=row["transaction_id"],
-            amount=amount if isinstance(amount, Decimal) else Decimal(str(amount)),
-            category=row["category"],
-            subcategory=row["subcategory"],
-            note=row["note"],
-            ord=row["ord"],
-            created_at=format_utc(row["created_at"]),
-            created_by=str(row["created_by"]),
-        )
+        row = self._db.conn.execute(
+            f"{_SELECT_SPLITS} WHERE s.split_id = ?",  # TableRef constants
+            [split_id],
+        ).fetchone()
+        return _row_to_split(row) if row is not None else None
 
     def splits_balance(self, transaction_id: str) -> Decimal:
         """Return signed residual ``parent.amount - SUM(children.amount)``.
@@ -2178,6 +2037,15 @@ class TransactionService:
         return residual if isinstance(residual, Decimal) else Decimal(str(residual))
 
 
+_SELECT_SPLITS = f"""
+            SELECT s.split_id, s.transaction_id, s.amount, dc.category,
+                   dc.subcategory, s.note, s.ord, s.created_at, s.created_by
+              FROM {TRANSACTION_SPLITS.full_name} AS s
+              LEFT JOIN {CATEGORIES.full_name} AS dc
+                ON dc.category_id = s.category_id
+"""  # TableRef constants
+
+
 def _row_to_split(row: tuple[Any, ...]) -> Split:
     return Split(
         split_id=str(row[0]),
@@ -2192,8 +2060,8 @@ def _row_to_split(row: tuple[Any, ...]) -> Split:
     )
 
 
-def _row_to_note(row: tuple[Any, ...]) -> Note:
-    return Note(
+def _row_to_note(row: tuple[Any, ...]) -> NotePayload:
+    return NotePayload(
         note_id=str(row[0]),
         transaction_id=str(row[1]),
         text=str(row[2]),

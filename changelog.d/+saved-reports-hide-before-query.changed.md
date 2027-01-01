@@ -1,0 +1,1 @@
+Saved reports now hide account and routing numbers before their query runs, the way ad-hoc SQL already does, so counts, sums and scores show the real answer instead of `*****`. A saved report can no longer filter on a full account or routing number; `moneybin accounts resolve` finds the account instead.

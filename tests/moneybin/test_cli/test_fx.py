@@ -583,7 +583,7 @@ class TestFxList:
                 "list",
                 "USD",
                 "EUR",
-                "--since",
+                "--from",
                 "2026-03-01",
                 *(["--quiet"] if quiet else []),
             ],
@@ -595,7 +595,7 @@ class TestFxList:
             assert "fx rate" not in result.output
         else:
             assert "No stored rates" in result.output
-            assert "since 2026-03-01" in result.output
+            assert "from 2026-03-01" in result.output
             assert "moneybin fx rate USD EUR" in result.output
 
     @patch("moneybin.cli.commands.fx.get_database")
@@ -623,14 +623,17 @@ class TestFxList:
         "moneybin.services.currency_service.CurrencyService.list_rates",
         return_value=[],
     )
-    def test_list_passes_since_through_as_a_date(
+    def test_list_passes_each_bound_through_as_a_date(
         self, rates: MagicMock, _db: MagicMock
     ) -> None:
-        """--since is a bound on the query, not a filter applied afterwards."""
-        result = runner.invoke(app, ["list", "USD", "EUR", "--since", "2026-03-01"])
+        """Each date bounds the query rather than filtering its result."""
+        result = runner.invoke(
+            app, ["list", "USD", "EUR", "--from", "2026-03-01", "--to", "2026-03-31"]
+        )
 
         assert result.exit_code == 0
-        assert rates.call_args.kwargs["since"] == date(2026, 3, 1)
+        assert rates.call_args.kwargs["date_from"] == date(2026, 3, 1)
+        assert rates.call_args.kwargs["date_to"] == date(2026, 3, 31)
 
 
 class TestFxSet:

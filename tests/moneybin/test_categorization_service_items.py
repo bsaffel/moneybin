@@ -125,12 +125,18 @@ class TestValidateItems:
 
 @pytest.fixture
 def db_mock_categorize_friendly() -> MagicMock:
-    """Mock Database returning plausible empty results for categorize_items."""
+    """Mock Database that holds one category, "Food", and nothing else."""
+
+    def execute(query: str, *_args: object) -> MagicMock:
+        cursor = MagicMock()
+        cursor.fetchall.return_value = (
+            [("cat_food", "Food", None)] if "core.dim_categories" in query else []
+        )
+        cursor.fetchone.return_value = None
+        return cursor
+
     db = MagicMock()
-    cursor = MagicMock()
-    cursor.fetchall.return_value = []
-    cursor.fetchone.return_value = None
-    db.execute.return_value = cursor
+    db.execute.side_effect = execute
     return db
 
 
@@ -148,7 +154,7 @@ class TestCategorizeQueryCount:
             for i in range(5)
         ]
         svc = CategorizationService(db_mock_categorize_friendly)
-        result = svc.categorize_items(items)
+        result = svc.orchestrator.categorize_items(items)
         assert result.applied + result.errors + result.skipped == len(items)
 
         rule_queries = sum(

@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -17,8 +18,10 @@ import pytest_asyncio
 
 from tests.e2e.conftest import (
     _MONEYBIN_BIN,  # pyright: ignore[reportPrivateUsage]  # resolved E2E entrypoint
-    FAST_ARGON2_ENV,
+    SUBPROCESS_ENV,
+    base_env,
     make_workflow_env,
+    run_cli,
     seed_pending_match,
 )
 
@@ -34,7 +37,7 @@ def mcp_env(tmp_path_factory: pytest.TempPathFactory) -> dict[str, str]:
 
 def _server_env(mcp_env: dict[str, str]) -> dict[str, str]:
     """Build the full environment for the MCP server subprocess."""
-    return {**os.environ, **FAST_ARGON2_ENV, **mcp_env}
+    return {**os.environ, **SUBPROCESS_ENV, **mcp_env}
 
 
 def _server_params(env: dict[str, str]) -> Any:
@@ -182,6 +185,55 @@ class TestMCPServerBoot:
                 # Fresh DB has no assertions — payload shape is {"assertions": []}
                 assert isinstance(envelope["data"], dict)
                 assert isinstance(envelope["data"]["assertions"], list)
+
+
+class TestProfileBinding:
+    """A running server stays on the profile it started with, and says so."""
+
+    async def test_cli_switch_leaves_a_running_server_visibly_pinned(
+        self, tmp_path: Path
+    ) -> None:
+        """After `profile switch`, the CLI and a live client name different profiles."""
+        from mcp import ClientSession
+        from mcp.client.stdio import stdio_client
+        from mcp.types import TextContent
+
+        # Each subprocess has a fresh keyring, so the env carries both keys.
+        env = {
+            **base_env(tmp_path, "second"),
+            **make_workflow_env(tmp_path, "first"),
+        }
+        created = run_cli("profile", "create", "second", env=env)
+        assert created.exit_code == 0, created.stderr
+        # Both sides follow the saved default, as an unpinned client would.
+        del env["MONEYBIN_PROFILE"]
+        switched = run_cli("profile", "switch", "first", env=env)
+        assert switched.exit_code == 0, switched.stderr
+        server_env = _server_env(env)
+        server_env.pop("MONEYBIN_PROFILE", None)
+
+        async with stdio_client(_server_params(server_env)) as (read, write):
+            async with ClientSession(read, write) as session:
+                await session.initialize()
+
+                async def bound_profile() -> str:
+                    result = await session.call_tool(
+                        "system_status", {"sections": ["overview"]}
+                    )
+                    content = result.content[0]
+                    assert isinstance(content, TextContent)
+                    overview = json.loads(content.text)["data"]["sections"][0]
+                    return overview["overview"]["profile"]["name"]
+
+                assert await bound_profile() == "first"
+                switched = run_cli("profile", "switch", "second", env=env)
+                assert switched.exit_code == 0, switched.stderr
+                assert await bound_profile() == "first"
+
+                status = run_cli("system", "status", "--output", "json", env=env)
+                assert status.exit_code == 0, status.stderr
+                cli_overview = json.loads(status.stdout)["data"]["sections"][0]
+                assert cli_overview["overview"]["profile"]["name"] == "second"
 
 
 class TestReportsTool:
@@ -492,7 +544,7 @@ class TestMCPServeTransportGate:
             "serve",
             "--transport",
             "streamable-http",
-            env={**os.environ, **FAST_ARGON2_ENV},
+            env={**os.environ, **SUBPROCESS_ENV},
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
@@ -522,7 +574,7 @@ class TestMCPFirstRunSetup:
     ) -> dict[str, str]:
         """Server env pointing at an empty MONEYBIN_HOME, no profile set."""
         home = tmp_path_factory.mktemp("e2e_first_run")
-        env = {**os.environ, **FAST_ARGON2_ENV, "MONEYBIN_HOME": str(home)}
+        env = {**os.environ, **SUBPROCESS_ENV, "MONEYBIN_HOME": str(home)}
         env.pop("MONEYBIN_PROFILE", None)
         # Remove any inherited encryption key — ProfileService generates one
         # in-process and stores it in the MemoryKeyring. A conflicting env-var

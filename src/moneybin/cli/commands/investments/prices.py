@@ -27,6 +27,12 @@ from typing import TYPE_CHECKING
 
 import typer
 
+from moneybin.cli.filters import (
+    from_option,
+    parse_date_range,
+    securities_option,
+    to_option,
+)
 from moneybin.cli.output import (
     OutputFormat,
     emit_human_result,
@@ -45,11 +51,9 @@ from moneybin.cli.utils import (
 )
 from moneybin.database import get_database
 from moneybin.privacy.payloads.investments import (
-    InvestmentFailedSourceEntry,
     InvestmentPriceMarkPayload,
     InvestmentPricePullPayload,
     InvestmentPricesPayload,
-    InvestmentUnpricedEntry,
 )
 from moneybin.protocol.envelope import build_envelope
 
@@ -122,16 +126,8 @@ def _emit_receipt(
 
 @app.command("pull")
 def investments_prices_pull(
-    securities: list[str] = typer.Option(  # typer declares defaults in the signature
-        [],
-        "--security",
-        help="Limit to these securities (ticker, CUSIP, ISIN, name, or id). Repeatable.",
-    ),
-    since: str | None = typer.Option(
-        None,
-        "--since",
-        help="Fetch closes from this ISO date forward. Default: the last few days.",
-    ),
+    securities: list[str] = securities_option,
+    from_date: str | None = from_option,
     refresh: bool = typer.Option(
         False,
         "--refresh",
@@ -144,6 +140,7 @@ def investments_prices_pull(
 
     Fetch scope comes from open positions: a closed position's price answers no
     question, and fetching the whole catalog exhausts a provider's rate limit.
+    Without --from, a pull covers the last few days.
 
     A security whose feed key cannot be derived with confidence is queued for
     review rather than bound to a guess — a ticker is not an identifier, so the
@@ -168,11 +165,11 @@ def investments_prices_pull(
         from moneybin.orchestration import refresh as refresh_module
         from moneybin.services.price_service import build_price_service
 
-        start = parse_cli_date(since, "--since") if since else None
+        start, _ = parse_date_range(from_date, None)
         with get_database(read_only=False) as db:
             service = build_price_service(db, actor="investments_prices_pull")
             security_ids = [service.resolve_security(ref) for ref in securities] or None
-            result = service.pull(security_ids=security_ids, since=start)
+            result = service.pull(security_ids=security_ids, date_from=start)
             # Unconditional when asked for, unlike sync's rows_changed gate: that
             # gate exists because sync refreshes on its own, so a no-op apply is
             # pure cost. Here the user named the flag, and a pull writing nothing
@@ -202,14 +199,8 @@ def investments_prices_pull(
         observations=result.observations,
         securities_priced=result.securities_priced,
         queued_for_review=result.queued_for_review,
-        unpriced=[
-            InvestmentUnpricedEntry(security_id=u.security_id, reason=u.reason)
-            for u in result.unpriced
-        ],
-        failed_sources=[
-            InvestmentFailedSourceEntry(source_type=f.source_type, message=f.message)
-            for f in result.failed_sources
-        ],
+        unpriced=list(result.unpriced),
+        failed_sources=list(result.failed_sources),
         refreshed=bool(refreshed and refreshed.applied),
         refresh_error=refreshed.error if refreshed else None,
         **refresh_steps_fields(steps),
@@ -238,7 +229,7 @@ def investments_prices_pull(
                 disclosures.append(f"Retry with 'moneybin refresh --step {step}'.")
     if result.queued_for_review:
         disclosures.append(
-            "Next: review feed keys with moneybin investments securities links pending."
+            "Next: review feed keys with moneybin review list --type security-links"
         )
     if result.rows_written and refreshed is None and not quiet:
         disclosures.append("Prices will value holdings after moneybin refresh.")
@@ -449,9 +440,8 @@ def investments_prices_list(
     security: str = typer.Argument(
         ..., help="Security reference: ticker, CUSIP, ISIN, name, or id"
     ),
-    since: str | None = typer.Option(
-        None, "--since", help="Only show prices from this ISO date forward"
-    ),
+    from_date: str | None = from_option,
+    to_date: str | None = to_option,
     source: PriceSourceChoice | None = typer.Option(
         None,
         "--source",
@@ -466,7 +456,7 @@ def investments_prices_list(
     Reads the resolved winner per date, not every observation that competed for
     it, so 'source' names which feed or mark actually supplied each close.
     """
-    start = parse_cli_date(since, "--since") if since else None
+    start, end = parse_date_range(from_date, to_date)
     with handle_cli_errors(
         cli_actor="investments_prices_list",
         payload_type=InvestmentPricesPayload,
@@ -478,14 +468,15 @@ def investments_prices_list(
             security_id = service.resolve_security(security)
             result = service.list_prices(
                 security_id,
-                since=start,
+                date_from=start,
+                date_to=end,
                 # StrEnum members compare equal to their string values, but the
                 # service takes ``str | None`` and binds it as a query parameter.
                 source_type=source.value if source is not None else None,
             )
 
     render_or_json(
-        build_envelope(data=InvestmentPricesPayload.from_result(result)),
+        build_envelope(data=result),
         output,
         cli_actor="investments_prices_list",
     )

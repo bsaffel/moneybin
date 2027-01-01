@@ -20,6 +20,11 @@ from unittest.mock import patch
 import pytest
 
 from moneybin.database import Database
+from moneybin.reports._framework.catalog import (
+    get_report_catalog,
+    profile_home_currency,
+)
+from moneybin.reports._framework.execute import CatalogReportResult
 from moneybin.reports.definitions.net_worth import net_worth
 from moneybin.reports.definitions.net_worth_accounts import net_worth_accounts
 from moneybin.reports.definitions.net_worth_currencies import net_worth_currencies
@@ -54,7 +59,7 @@ def _plaid_account(
     db.execute(
         """
         INSERT INTO raw.plaid_accounts
-            (account_id, account_type, name, source_file, source_type,
+            (source_account_key, account_type, name, source_file, source_type,
              source_origin, extracted_at)
         VALUES (?, ?, ?, 'sync_m2b3', 'plaid', ?, CURRENT_TIMESTAMP)
         """,
@@ -102,7 +107,7 @@ def _plaid_txn(db: Database, account_id: str, origin: str, day: str) -> None:
     db.execute(
         """
         INSERT INTO raw.plaid_transactions
-            (transaction_id, account_id, transaction_date, amount, description,
+            (transaction_id, source_account_key, transaction_date, amount, description,
              iso_currency_code, source_file, source_type, source_origin, extracted_at)
         VALUES (?, ?, ?, 25.00, 'Fixture purchase', 'USD', 'sync_m2b3', 'plaid', ?,
                 CURRENT_TIMESTAMP)
@@ -129,7 +134,7 @@ def _plaid_inv_txn(
     db.execute(
         """
         INSERT INTO raw.plaid_investment_transactions (
-            investment_transaction_id, account_id, security_id,
+            investment_transaction_id, source_account_key, security_id,
             investment_transaction_type, investment_transaction_subtype,
             transaction_date, quantity, price, amount, fees, iso_currency_code,
             observation_version, source_type, source_origin
@@ -178,7 +183,7 @@ def _snapshot(
         db.execute(
             """
             INSERT INTO raw.plaid_investment_holdings (
-                account_id, security_id, holdings_date, institution_price,
+                source_account_key, security_id, holdings_date, institution_price,
                 institution_price_as_of, institution_value, cost_basis, quantity,
                 iso_currency_code, transactions_window_start, source_file,
                 source_type, source_origin, extracted_at, loaded_at
@@ -213,6 +218,16 @@ def _restate(db: Database) -> None:
 def _invariant(db: Database, name: str) -> InvariantResult:
     report = DoctorService(db).run_all()
     return next(r for r in report.invariants if r.name == name)
+
+
+def _headline(db: Database) -> CatalogReportResult:
+    return get_report_catalog().execute(
+        db,
+        report_id="core:net_worth",
+        parameters={},
+        limit=1,
+        home_currency=profile_home_currency(db),
+    )
 
 
 def test_mixed_profile_guard() -> None:
@@ -412,6 +427,37 @@ def test_mixed_profile_guard() -> None:
         assert set(_invariant(db, "net_worth_unanchored_accounts").account_ids) == set(
             candidates - {"m2b3_cash"}
         )
+
+        # The headline names the two left, and settling them the way its next
+        # steps say brings the total back in the same report. USD holds
+        # checking 4900 + savings 6020 = 10920; the two assertions add 300 and 80.
+        remaining = {"m2b3_broker": "300.00", "m2b3_dividend": "80.00"}
+        before = _headline(db)
+        assert before.records[0]["net_worth"] is None
+        assert before.withheld_total is not None
+        assert before.withheld_total.causes == ("missing_balance", "unknown_currency")
+        for named in (
+            before.withheld_total.accounts_without_balance,
+            before.withheld_total.accounts_without_currency,
+        ):
+            assert {account.account_id for account in named} == set(remaining)
+        assert [
+            (s.currency_code, s.known_balance)
+            for s in before.withheld_total.known_subtotals
+        ] == [("USD", Decimal("10920.00"))]
+
+        for account_id, balance in remaining.items():
+            db.execute(
+                "INSERT INTO app.balance_assertions "
+                "(account_id, assertion_date, balance) VALUES (?, ?, ?)",
+                [account_id, spine_max, balance],
+            )
+            svc.settings_update(account_id, currency_code="USD", actor="system")
+        _restate(db)
+        after = _headline(db)
+        assert after.records[0]["net_worth"] == Decimal("11300.00")
+        assert after.withheld_total is None
+        assert after.degraded_reason is None or "net worth" not in after.degraded_reason
 
 
 def test_wholly_unanchored_profile_guard() -> None:

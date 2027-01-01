@@ -196,7 +196,7 @@ def _seed_raw_ofx_account(db: Database, extracted_at: datetime, import_id: str) 
     db.conn.execute(
         """
         INSERT INTO raw.ofx_accounts
-        (account_id, source_file, extracted_at, loaded_at, import_id)
+        (source_account_key, source_file, extracted_at, loaded_at, import_id)
         VALUES ('ACC001', 'test.qfx', ?, ?, ?)
         """,
         [extracted_at, extracted_at, import_id],
@@ -295,6 +295,6 @@ def test_system_inventory_includes_rejected_categorization_attempts(
             actor="test",
         )
     categorization = CategorizationService(system_db)
-    assert categorization.count_pending_review() == 0
-    assert categorization.count_uncategorized() == 2
+    assert categorization.queries.count_pending_review() == 0
+    assert categorization.queries.count_uncategorized() == 2
     assert SystemService(system_db).status().categorize_pending == 2

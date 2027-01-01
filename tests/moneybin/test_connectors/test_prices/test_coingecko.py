@@ -187,7 +187,7 @@ def test_it_refuses_a_window_deeper_than_the_keyless_tier_serves() -> None:
     """Silently narrowing an explicit window returns a partial backfill as a whole one.
 
     Replaces a test that asserted the clamp. The free tier serves 365 days, and
-    quietly substituting that for a five-year ``--since`` wrote the recent rows and
+    quietly substituting that for a five-year ``--from`` wrote the recent rows and
     reported an ordinary success, so nothing anywhere told the user the older four
     years were never requested. Refusing names the window CoinGecko can actually
     serve, and ``pull``'s per-source containment keeps every other feed's rows.

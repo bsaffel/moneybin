@@ -20,7 +20,6 @@ from datetime import date
 from decimal import Decimal
 
 import pytest
-from prometheus_client import REGISTRY
 
 from moneybin import error_codes
 from moneybin.connectors.rates.errors import (
@@ -179,15 +178,6 @@ def _cache(
         VALUES (?, ?, ?, ?, ?)
         """,
         [from_currency, to_currency, rate_date, Decimal(rate), source_type],
-    )
-
-
-def _outcome(outcome: str) -> float:
-    return (
-        REGISTRY.get_sample_value(
-            "moneybin_fx_rate_resolution_total", {"outcome": outcome}
-        )
-        or 0.0
     )
 
 
@@ -1145,34 +1135,18 @@ def test_list_rates_shows_the_override_that_won_each_date(db: Database) -> None:
     ]
 
 
-def test_list_rates_honours_a_since_bound(db: Database) -> None:
+def test_list_rates_honours_each_date_bound(db: Database) -> None:
     service = CurrencyService(db, adapter=_StubAdapter(None), actor="test")
     _cache(db, rate_date=_FRI, rate="0.92010000")
     _cache(db, rate_date=_MON, rate="0.92000000")
 
-    series = service.list_rates("USD", "EUR", since=_MON)
+    series = service.list_rates("USD", "EUR", date_from=_MON)
 
     assert [r.rate_date for r in series] == [_MON]
 
+    series = service.list_rates("USD", "EUR", date_to=_FRI)
 
-def test_each_resolution_records_which_layer_answered(db: Database) -> None:
-    """A rising 'fetched' share against flat 'cached' means the cache is not reused."""
-    before = {
-        outcome: _outcome(outcome) for outcome in ("override", "cached", "fetched")
-    }
-    adapter = _StubAdapter(
-        RateObservation("USD", "GBP", _MON, Decimal("0.79"), "frankfurter")
-    )
-    service = CurrencyService(db, adapter=adapter, actor="test")
-
-    service.resolve_rate("USD", "GBP", _MON)  # fetched
-    service.resolve_rate("USD", "GBP", _MON)  # cached
-    service.set_override("USD", "EUR", _MON, Decimal("0.95"), note=None)
-    service.resolve_rate("USD", "EUR", _MON)  # override
-
-    assert _outcome("fetched") == before["fetched"] + 1
-    assert _outcome("cached") == before["cached"] + 1
-    assert _outcome("override") == before["override"] + 1
+    assert [r.rate_date for r in series] == [_FRI]
 
 
 # ----------------------------- bulk cache writes -----------------------------

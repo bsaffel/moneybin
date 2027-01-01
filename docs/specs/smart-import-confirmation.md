@@ -121,8 +121,9 @@ first, implementing this shared shape rather than a PDF-only one.
    (subject to the replay/validation guard, Requirement 9).
 7. **`import_confirm` is the confirm step.** It consumes an unchanged
    `preview_id` and accepts only the staged-preview inputs: `account_bindings`,
-   `account_id`, `account_metadata`, `account_name`, `bridge_response`,
-   `confirmation_token`, `approved_sign_convention`, and `save_format`. It validates, saves the format when
+   `account`, `account_metadata`, `new_account`, `bridge_response`,
+   `confirmation_token`, `approved_sign_convention`, `force`, `refresh`, and
+   `save_format`. It validates, saves the format when
    requested, and loads. The CLI additionally accepts an explicit human-owned
    tabular `--sign` override. `--confirm-sign` approves the inferred
    `negative_is_income` inversion; `--sign negative_is_expense` rejects that
@@ -139,6 +140,9 @@ first, implementing this shared shape rather than a PDF-only one.
    sign and account metadata are derived; required destinations and conflicting
    overrides are refused. The resolved mapping persists through the existing
    reviewed plan and saved format, without adding a mapping sentinel or schema.
+   `sheet`, `date_format`, and `number_format` follow the same rule: they are given to
+   `import_preview`, stored in the reviewed plan, and replayed by `import_confirm`.
+   Every `import_preview` call MoneyBin suggests repeats the options already given.
 9. **A known format can still fail validation and re-surface.** Reuse, not just first
    contact, is guarded: tabular's running-balance / sign checks and PDF's balance
    reconciliation can fail on a recognized layout. On failure the import does not load
@@ -196,15 +200,11 @@ The seam is deliberate: a channel produces `score` from whatever signal it has, 
 agent autonomy — branches on a channel; it branches on the `Confidence` contract. This
 is what "coherent confidence story" means concretely.
 
-**Structural red flags override the tier, not the score.** A channel can also detect
-a structural signal outside content-matching — the tabular channel's
-`header_row_looks_like_data` (the row consumed as the header also parses as a
-transaction, from either auto-detection or an explicit `skip_rows` override) is the
-first instance. `MappingResult.structural_red_flag=True` forces `tier="low"`
-regardless of `score`, while `score` is still reported honestly for diagnostics. This
-keeps `score` meaning "how well did content matching go" and `tier` meaning "should
-this self-accept" — a structural red flag answers the second question directly
-without corrupting the first.
+**A pinned header that is a transaction is an error, not a tier.** A saved format's
+`skip_rows` can land on a transaction in a file that no longer has the preamble it was
+saved with. Reading on would lose that row as column names, so the reader refuses with
+`import_saved_format_mismatch` and the caller imports without naming the format. There
+is nothing to confirm, so this never reaches the confidence gate.
 
 ## Architecture
 
@@ -287,6 +287,20 @@ flowchart TD
   with `account_bindings`, keyed by each proposal's `proposal_ref` (`@0` is the
   file's first source account) or its raw `source_account_key` — one vocabulary
   across all three channels, and the ref is the half that survives MCP masking.
+  For multiple files, MCP `import_files` accepts `account_bindings_by_path`,
+  a map from each pending file's path to its own `proposal_ref` answers.
+  Before any import it rejects mixing the path map with `account_bindings`
+  or `account_metadata`, unknown paths, duplicate resolved paths and aliases.
+  Only the path selects a file. Each
+  file resolves its answers independently, including when two proposals
+  share the same last four digits or position. A batch reference must name
+  a position in that file, even if a raw source key has the same spelling.
+  An accepted native link remains in effect on a `"new"` answer.
+  A missing answer leaves the usual gate in
+  place and an invalid target fails that file. One refresh follows the
+  batch when enabled and needed. Sign approval and PDF disclosure remain
+  separate decisions.
+
   `gsheet` is absent from that list deliberately: it
   runs no account resolution at all, so its `Channel` value carries only the
   column-mapping facet. The column-mapping and account-binding facets ride
@@ -303,7 +317,7 @@ shapes or verbs.** The confirm flow uses the existing import tools plus
 | Tool / command | Shape | Role |
 |---|---|---|
 | `import_files(paths=[...], ...)` | Shape 3 (discrete event) | Entry + fast-path. Known layout → load. Unknown → `confirmation_required` (no data loaded) with `actions[]` → `import_confirm`. |
-| `import_preview(file_path=..., mapping=...)` | Shape 3 (staged preview) | Persists encrypted preview state while returning the proposed mapping, `Confidence`, samples, and unmapped columns. `mapping` is an optional tabular-only partial-merge override (Requirement 8); a validated override reports `confidence="high"` only when the plan is actually confirmable, and otherwise keeps the detector's own tier — a structural red flag pins it to `low`, and an unparseable date column leaves it wherever the score bands it, because neither is a question the override answers. Its live annotation is `readOnlyHint=false` and `idempotentHint=false`. For PDF, it also emits the bridge payload (IR / page image + extraction request). |
+| `import_preview(file_path=..., mapping=..., sheet=..., date_format=..., number_format=...)` | Shape 3 (staged preview) | Persists encrypted preview state while returning the proposed mapping, `Confidence`, samples, and unmapped columns. `mapping` is an optional tabular-only partial-merge override (Requirement 8); a validated override reports `confidence="high"` only when the plan is actually confirmable, and otherwise keeps the detector's own tier — a structural red flag pins it to `low`, and an unparseable date column leaves it wherever the score bands it, because neither is a question the override answers. Its live annotation is `readOnlyHint=false` and `idempotentHint=false`. For PDF, it also emits the bridge payload (IR / page image + extraction request). |
 | `import_confirm(preview_id=..., ...)` | Shape 3, `_confirm` | Atomically consume an unchanged staged preview, import its file, then refresh derived tables (`refresh=False` defers). A person approves a proposed sign change through a native form or, when forms are unavailable, through an agent relaying the decision. |
 | `import_status(sections=["formats"])` | Shape 5 | List learned formats (tabular + pdf). |
 | `gsheet_connect` | `_connect` lifecycle | Its `connection_id` mode re-detects and reconnects a binding; its `url` mode creates one. Both retain inline `confirm_mapping` / `column_mapping` and share the confidence bands + `resolve_or_confirm` primitive underneath. |
@@ -352,7 +366,6 @@ only — no PII):
 | `import_self_accept_total{channel}` | counter | Agent self-accepts at `high` (zero until the calibration gate opens). |
 | `import_override_total{channel}` | counter | Confirms that supplied a mapping override — high values flag weak detection on a layout. |
 | `import_known_format_reuse_total{channel}` | counter | Silent reuses of a confirmed layout. The mastery-curve KPI. |
-| `import_revalidation_failure_total{channel}` | counter | Known layout that failed the replay/validation guard and re-surfaced (Req 9). |
 
 (PDF's own extraction metrics — `pdf_recipe_hit_total`, `pdf_bridge_escalation_total`,
 etc. — stay in `smart-import-pdf.md`; the table above is the cross-channel confirm layer.)

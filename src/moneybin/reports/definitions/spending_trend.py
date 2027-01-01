@@ -72,20 +72,6 @@ def _default_columns(parameters: Mapping[str, object]) -> tuple[str, ...]:
     report_id="core:spending_trend",
     name="spending_trend",
     view=REPORTS_SPENDING_TREND,
-    classes={
-        "year_month": DataClass.TXN_DATE,
-        "category": DataClass.CATEGORY,
-        "currency_code": DataClass.CURRENCY,
-        "total_spend": DataClass.TXN_AMOUNT,
-        "txn_count": DataClass.AGGREGATE,
-        "prev_month_spend": DataClass.TXN_AMOUNT,
-        "mom_delta": DataClass.TXN_AMOUNT,
-        "mom_pct": DataClass.AGGREGATE,
-        "prev_year_spend": DataClass.TXN_AMOUNT,
-        "yoy_delta": DataClass.TXN_AMOUNT,
-        "yoy_pct": DataClass.AGGREGATE,
-        "trailing_3mo_avg": DataClass.TXN_AMOUNT,
-    },
     parameter_classes={
         "from_month": DataClass.TXN_DATE,
         "to_month": DataClass.TXN_DATE,
@@ -225,13 +211,14 @@ def spending_trend(
         db: Open read-only database connection.
         from_month: Lower bound (inclusive) as 'YYYY-MM'.
         to_month: Upper bound (inclusive) as 'YYYY-MM'.
-        category: Filter to a specific category text. None returns all.
+        category: Exact top-level category name. An unknown name is refused
+            with close matches. None returns all.
         compare: yoy | mom | trailing — selects which comparison the text
             table shows by default. The view returns all three columns
             regardless, so JSON, MCP, and --wide are unaffected.
 
     Examples:
-        reports(report_id="core:spending_trend", parameters={"category": "Groceries"})
+        reports(report_id="core:spending_trend", parameters={"category": "Food & Drink"})
         reports(report_id="core:spending_trend", parameters={"from_month": "2023-01", "to_month": "2023-12"})
     """
     # Validate so agents see the allowed values and can't pass arbitrary strings;
@@ -276,6 +263,13 @@ def spending_trend(
         ranked += " AND year_month <= substr(?, 1, 7)"
         params.append(Binding(to_month, DataClass.TXN_DATE))
     if category:
+        # Deferred: the categorization package is heavy and every CLI start
+        # registers this module.
+        from moneybin.services.categorization._shared import (
+            require_known_category_names,
+        )
+
+        require_known_category_names(db, [category])
         ranked += " AND category = ?"
         params.append(Binding(category, DataClass.CATEGORY))
 

@@ -12,9 +12,9 @@ import logging
 import os
 import re
 import shutil
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from pathlib import Path
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 import yaml
 
@@ -27,6 +27,9 @@ from moneybin.utils.user_config import (
     normalize_profile_name,
     set_default_profile,
 )
+
+if TYPE_CHECKING:
+    from moneybin.repositories.profile_settings_repo import ProfileSettingsRepo
 
 logger = logging.getLogger(__name__)
 
@@ -188,6 +191,7 @@ class ProfileService:
         *,
         init_inbox: bool = False,
         reporting_timezone: str | None = None,
+        home_currency: str | None = None,
     ) -> Path:
         """Create a profile, or complete an unregistered one, in place.
 
@@ -206,6 +210,8 @@ class ProfileService:
             name: Profile name (will be normalized to lowercase with hyphens).
             reporting_timezone: IANA calendar for fresh profiles; defaults to UTC.
                 Adoption retains the existing database policy.
+            home_currency: ISO 4217 home currency for fresh profiles; ``None``
+                leaves it unset. Adoption retains the existing database's.
             init_inbox: When True, also create the import-inbox layout at
                 ``<inbox_root>/<normalized_name>/{inbox,processed,failed,pending}/``.
 
@@ -220,9 +226,12 @@ class ProfileService:
         from moneybin.repositories.profile_settings_repo import (
             validate_reporting_timezone,
         )
+        from moneybin.services.currency_service import require_currency
 
         if reporting_timezone is not None:
             validate_reporting_timezone(reporting_timezone)
+        if home_currency is not None:
+            home_currency = require_currency(home_currency)
         normalized = normalize_profile_name(name)
         profile_dir = self._profile_dir(name)
         # 0o700: profile dir holds the encrypted DB, privacy.log.jsonl, and
@@ -264,6 +273,7 @@ class ProfileService:
                     profile_dir,
                     normalized,
                     reporting_timezone=reporting_timezone or "UTC",
+                    home_currency=home_currency,
                 )
             else:
                 # Adoption is read-only: retain both database bytes and its policy.
@@ -301,28 +311,20 @@ class ProfileService:
         service.ensure_layout()
         return service.root
 
-    def recorded_key_mode(self, name: str) -> str | None:
-        """The ``database.encryption_key_mode`` the profile's config.yaml records."""
-        try:
-            config = _read_yaml(self._profile_dir(name) / "config.yaml")
-        except ValueError:
-            return None
-        database = config.get("database")
-        if not isinstance(database, dict):
-            return None
-        mode = cast(dict[str, object], database).get("encryption_key_mode")
-        return (
-            mode if isinstance(mode, str) and mode in ("auto", "passphrase") else None
-        )
-
     def _init_database(
-        self, profile_dir: Path, profile: str, *, reporting_timezone: str = "UTC"
+        self,
+        profile_dir: Path,
+        profile: str,
+        *,
+        reporting_timezone: str = "UTC",
+        home_currency: str | None = None,
     ) -> None:
         """Initialize an encrypted database for the profile.
 
         Args:
             profile_dir: Path to the profile directory.
             reporting_timezone: IANA calendar to persist before registration.
+            home_currency: ISO 4217 home currency to persist, if chosen.
             profile: Normalized profile name. Scopes the keychain entry so
                 profiles never share encryption keys.
         """
@@ -332,10 +334,21 @@ class ProfileService:
             profile_dir / "moneybin.duckdb",
             profile=profile,
             reporting_timezone=reporting_timezone,
+            home_currency=home_currency,
         )
 
     def reporting_timezone(self, name: str) -> str:
         """Read an existing profile's calendar without adopting or mutating it."""
+        return self._read_setting(name, lambda s: s.get_reporting_timezone())
+
+    def home_currency(self, name: str) -> str | None:
+        """Read an existing profile's home currency; ``None`` when never chosen."""
+        return self._read_setting(name, lambda s: s.get_home_currency())
+
+    def _read_setting[T](
+        self, name: str, read: Callable[[ProfileSettingsRepo], T]
+    ) -> T:
+        """Read one database-held setting of a profile that need not be active."""
         from moneybin.database import Database
         from moneybin.repositories.profile_settings_repo import ProfileSettingsRepo
         from moneybin.secrets import SecretStore
@@ -345,7 +358,7 @@ class ProfileService:
             read_only=True,
             secret_store=SecretStore(profile=normalize_profile_name(name)),
         ) as db:
-            return ProfileSettingsRepo(db).get_reporting_timezone()
+            return read(ProfileSettingsRepo(db))
 
     def list(self) -> list[dict[str, str | bool]]:
         """List all profiles with their active status.
@@ -448,15 +461,13 @@ class ProfileService:
                     shutil.rmtree(entry)
                 else:
                     entry.unlink()
-            from moneybin.crypto_constants import KEY_NAME, SALT_NAME
+            from moneybin.crypto_constants import KEY_NAME
             from moneybin.secrets import SecretNotFoundError, SecretStore
 
-            store = SecretStore(profile=normalized)
-            for key_name in (KEY_NAME, SALT_NAME):
-                try:
-                    store.delete_key(key_name)
-                except SecretNotFoundError:
-                    pass
+            try:
+                SecretStore(profile=normalized).delete_key(KEY_NAME)
+            except SecretNotFoundError:
+                pass
             target.rmdir()
         logger.debug(f"Deleted profile directory: {normalized}")
 

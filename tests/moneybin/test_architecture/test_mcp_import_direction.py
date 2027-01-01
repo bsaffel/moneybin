@@ -75,6 +75,9 @@ MCP_IMPORT_EXEMPTIONS: frozenset[tuple[str, str, str]] = frozenset({
         "moneybin.mcp.server",
         "purge_expired_import_previews_at_boot",
     ),
+    # The two server entry points defer the remote runtime until launch.
+    ("cli/commands/mcp.py", "moneybin.mcp.remote.caller", "run_with_stdio"),
+    ("cli/commands/mcp_remote.py", "moneybin.mcp.remote.caller", "foreground"),
     # why: the first-run middleware is installed on the server the command
     # just built; it configures that server and nothing else.
     ("cli/commands/mcp.py", "moneybin.mcp.first_run", "FirstRunSetupMiddleware"),

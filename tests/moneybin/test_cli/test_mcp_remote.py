@@ -15,7 +15,12 @@ from moneybin.cli.commands.mcp import app
 from moneybin.cli.terminal import TerminalPolicy, TerminalSymbols
 from moneybin.config import MCPConfig, MoneyBinSettings, RemoteMCPConfig
 from moneybin.services.remote_access.control import ControlReply, LocalControlError
+from moneybin.services.remote_access.disable import (
+    RemoteDisableError,
+    RemoteDisableReceipt,
+)
 from moneybin.services.remote_access.models import ProfileDeployment
+from tests.moneybin.test_mcp.remote import SOCKET_ROOT
 
 runner = CliRunner()
 
@@ -203,6 +208,25 @@ def _interactive(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
+def test_session_resume_needs_local_confirmation(
+    operator: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _interactive(monkeypatch)
+    operator["result"] = {
+        "locked": False,
+        "available": True,
+        "session_bound": True,
+        "expires_at": None,
+    }
+    result = runner.invoke(app, ["remote", "unlock"], input="n\n")
+    assert result.exit_code == 0 and not operator["requests"]
+    result = runner.invoke(app, ["remote", "unlock"], input="y\n")
+    assert result.exit_code == 0, result.output
+    assert "Mac locks" in result.output
+    assert operator["requests"][0]["command"] == "resume"
+    assert "duration_seconds" not in operator["requests"][0]
+
+
 def test_unlock_confirmation_converts_duration_and_binds_profile(
     operator: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -387,7 +411,7 @@ async def test_status_over_real_private_control_socket(
     from moneybin.services.remote_access.supervisor import ProfileOwnership
 
     monkeypatch.setattr(control_client, "_exchange", operator["real_exchange"])
-    with tempfile.TemporaryDirectory(prefix="mb32-cli-", dir="/private/tmp") as root:
+    with tempfile.TemporaryDirectory(prefix="mb32-cli-", dir=SOCKET_ROOT) as root:
         deployment = operator["deployment"].model_copy(
             update={"state_dir": Path(root) / "state"}
         )
@@ -452,4 +476,25 @@ def test_unavailable_text_error_never_calls_profile_resolver(
     result = runner.invoke(app, ["remote", "status"])
     assert result.exit_code == 1
     assert "unavailable" in caplog.text
+    assert not operator["requests"]
+
+
+def test_disable_text_error_shows_hint_without_resolving_profile(
+    operator: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def fail(profile: str) -> None:
+        raise RemoteDisableError(
+            stage="preflight", receipt=RemoteDisableReceipt(profile=profile)
+        )
+
+    def forbidden_settings() -> MoneyBinSettings:
+        raise AssertionError("Profile resolver must not run")
+
+    monkeypatch.setattr("moneybin.config.get_settings", forbidden_settings)
+    monkeypatch.setattr(
+        "moneybin.services.remote_access.disable.disable_remote_access", fail
+    )
+    result = runner.invoke(app, ["remote", "disable"])
+    assert result.exit_code == 1
+    assert "retry disable before restarting remote access" in result.stderr
     assert not operator["requests"]

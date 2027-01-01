@@ -1,0 +1,1 @@
+A finished `import files` or `import confirm` now shows each file's account, currency, dates and skipped rows, and ends with commands to see its cash flow and undo it. A profile with no home currency also gets the command to set one.

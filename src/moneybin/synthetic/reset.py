@@ -7,7 +7,7 @@ duplicating the DELETE statements.
 
 import json
 import logging
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import duckdb
 from sqlglot import exp
@@ -19,8 +19,12 @@ from moneybin.tables import (
     ACCOUNT_NAME_REVIEWS,
     ACCOUNT_NAMES,
     AUDIT_LOG,
+    EXCHANGE_RATE_COVERAGE,
+    EXCHANGE_RATE_CURRENCIES,
+    EXCHANGE_RATES,
     GROUND_TRUTH,
     IMPORT_LOG,
+    IMPORT_PREVIEW_SNAPSHOTS,
     MATCH_DECISIONS,
     METRICS,
     OFX_ACCOUNTS,
@@ -28,6 +32,7 @@ from moneybin.tables import (
     OFX_TRANSACTIONS,
     PROFILE_SETTINGS,
     SCHEMA_MIGRATIONS,
+    SECURITY_PRICES,
     SEED_SOURCE_PRIORITY,
     TABULAR_ACCOUNTS,
     TABULAR_TRANSACTIONS,
@@ -328,6 +333,48 @@ def has_non_synthetic_data(db: Database) -> bool:
         if row:
             return True
     return False
+
+
+# Raw tables that hold no records of the user's: published quotes a refresh
+# fetches, and previews of files that were never imported.
+_NOT_USER_RECORDS = frozenset(
+    _quote(table.schema, table.name)
+    for table in (
+        EXCHANGE_RATES,
+        EXCHANGE_RATE_CURRENCIES,
+        EXCHANGE_RATE_COVERAGE,
+        SECURITY_PRICES,
+        IMPORT_PREVIEW_SNAPSHOTS,
+    )
+)
+
+
+def profile_kind(db: Database) -> Literal["sample", "mixed", "personal"]:
+    """Say whether a profile's records are generated, the user's own, or both.
+
+    Only ``raw.*`` counts, so a note or a setting saved in the demo leaves it a
+    sample. Not based on ``synthetic.ground_truth``, which outlives a reset. An
+    empty profile is personal.
+    """
+
+    def holds_rows(table: str, where: str) -> bool:
+        query = f"SELECT 1 FROM {table} {where} LIMIT 1"  # noqa: S608  # catalog-sourced or TableRef identifiers + literal WHERE clauses
+        return db.execute(query).fetchone() is not None
+
+    checks = _real_row_checks(db)
+    present = {table for table, _ in checks}
+    generated = any(
+        table in present and holds_rows(table, f"WHERE {_SYNTHETIC_ROWS}")
+        for table in (_quote(*name.split(".")) for name in GENERATOR_WRITTEN_TABLES)
+    )
+    if not generated:
+        return "personal"
+    others = any(
+        holds_rows(table, where)
+        for table, where in checks
+        if table.startswith('"raw".') and table not in _NOT_USER_RECORDS
+    )
+    return "mixed" if others else "sample"
 
 
 def reset_synthetic_rows(db: Database) -> None:

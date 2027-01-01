@@ -9,7 +9,7 @@ import pytest
 from typer.testing import CliRunner
 
 from moneybin.cli.main import app
-from moneybin.mcp.tools.system import system_status_coarse
+from moneybin.mcp.tools.system import system_status
 
 
 @pytest.mark.unit
@@ -30,9 +30,7 @@ async def test_cli_json_matches_mcp_overview_and_exports_sections(
         no_blockers,
     )
 
-    mcp_envelope = (
-        await system_status_coarse(sections=["overview", "exports"])
-    ).to_dict()
+    mcp_envelope = (await system_status(sections=["overview", "exports"])).to_dict()
     result = CliRunner().invoke(app, ["system", "status", "--output", "json"])
     assert result.exit_code == 0, result.output
     cli_envelope = json.loads(result.stdout)
@@ -75,7 +73,7 @@ async def test_rejected_attempt_keeps_system_uncategorized_inventory_on_both_sur
             decided_by="user",
             actor="test",
         )
-    mcp = (await system_status_coarse(sections=["overview", "exports"])).to_dict()
+    mcp = (await system_status(sections=["overview", "exports"])).to_dict()
     overview = mcp["data"]["sections"][0]["overview"]
     assert overview["categorization"]["uncategorized"] == 1
     result = CliRunner().invoke(app, ["system", "status", "--output", "json"])

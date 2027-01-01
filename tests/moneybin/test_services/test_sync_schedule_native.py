@@ -564,6 +564,39 @@ def test_installed_launcher_binds_current_persistent_tool_console(
             native.resolve_schedule_launcher()
 
 
+@pytest.mark.parametrize("linked", [True, False])
+def test_homebrew_launcher_binds_the_link_that_survives_an_upgrade(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, linked: bool
+) -> None:
+    from moneybin.errors import UserError
+    from moneybin.services import sync_schedule_native as native
+
+    keg = tmp_path / "Cellar/moneybin/0.1.0"
+    (keg / "libexec/bin").mkdir(parents=True)
+    (keg / "libexec/bin/moneybin").touch()
+    (keg / "bin").mkdir()
+    (keg / "bin/moneybin").symlink_to("../libexec/bin/moneybin")
+    if linked:
+        (tmp_path / "opt").mkdir()
+        (tmp_path / "opt/moneybin").symlink_to("../Cellar/moneybin/0.1.0")
+    monkeypatch.setattr(native.sys, "prefix", str(keg / "libexec"))
+    monkeypatch.setattr(native, "running_checkout_root", lambda: None)
+    # A brewed install has no uv; tmp_path sits under the refused temporary root.
+    monkeypatch.setattr(native.shutil, "which", Mock(return_value=None))
+
+    def durable(args: tuple[str, ...], *_paths: Path) -> tuple[str, ...]:
+        return args
+
+    monkeypatch.setattr(native, "_durable", durable)
+
+    if linked:
+        console = tmp_path.resolve() / "opt/moneybin/bin/moneybin"
+        assert native.resolve_schedule_launcher() == (str(console),)
+    else:
+        with pytest.raises(UserError):
+            native.resolve_schedule_launcher()
+
+
 def test_checkout_launcher_keeps_canonical_offline_resolution(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

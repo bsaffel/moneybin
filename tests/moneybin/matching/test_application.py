@@ -6,12 +6,10 @@ import pytest
 
 from moneybin.database import Database
 from moneybin.matching.application import (
-    MatchApplicationEffects,
     MatchDecisionApplication,
     MatchDecisionNotFoundError,
     MatchDecisionStateError,
     MatchStatusChange,
-    record_committed_match_effects,
 )
 from moneybin.repositories.match_decisions_repo import MatchDecisionsRepo
 
@@ -168,61 +166,3 @@ def test_application_cannot_be_used_after_finalization(db: Database) -> None:
     with pytest.raises(RuntimeError, match="finalized"):
         app.finalize()
     db.rollback()
-
-
-def test_accept_ids_preserves_preview_order_and_reconciles_once(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A bounded confirmation retains the reviewed order through finalize."""
-    _seed_match(db, match_id="first", status="pending")
-    _seed_match(db, match_id="second", status="pending")
-    reconciliation_calls = 0
-
-    def _reconcile(*args: object, **kwargs: object) -> int:
-        nonlocal reconciliation_calls
-        reconciliation_calls += 1
-        return 0
-
-    monkeypatch.setattr(
-        "moneybin.matching.application.retire_transfers_invalidated_by_dedup",
-        _reconcile,
-    )
-    db.begin()
-    app = MatchDecisionApplication(db, decisions=MatchDecisionsRepo(db), actor="test")
-    app.accept_ids(("second", "first"))
-    effects = app.finalize()
-    db.rollback()
-
-    assert [change.match_id for change in effects.changes] == ["second", "first"]
-    assert reconciliation_calls == 1
-
-
-def test_bulk_and_explicit_requests_cannot_overlap(db: Database) -> None:
-    """Mixing modes would make the request set ambiguous, so it is rejected."""
-    _seed_match(db, match_id="pending-4", status="pending")
-    db.begin()
-    app = MatchDecisionApplication(db, decisions=MatchDecisionsRepo(db), actor="test")
-    app.set_status("pending-4", status="rejected")
-
-    with pytest.raises(ValueError, match="explicit"):
-        app.accept_ids(("pending-4",))
-    db.rollback()
-
-
-def test_metric_failure_does_not_escape(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    """Committed metrics are best-effort and never expose backend messages."""
-    effects = MatchApplicationEffects(changes=(), reconciliation_reversals=1)
-
-    def _fail(_: int) -> None:
-        raise RuntimeError("metric backend unavailable")
-
-    monkeypatch.setattr(
-        "moneybin.matching.application.record_dedup_retirements",
-        _fail,
-    )
-    record_committed_match_effects(effects)
-
-    assert "committed matching metric" in caplog.text
-    assert "metric backend unavailable" not in caplog.text

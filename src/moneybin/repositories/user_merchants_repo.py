@@ -14,42 +14,30 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Sequence
-from typing import Any
 
 from moneybin.repositories.base import BaseRepo
 from moneybin.services.audit_service import AuditEvent
 from moneybin.tables import USER_MERCHANTS
 
-_USER_MERCHANTS_COLUMNS = (
-    "merchant_id",
-    "raw_pattern",
-    "match_type",
-    "canonical_name",
-    "category",
-    "subcategory",
-    "category_id",
-    "created_by",
-    "exemplars",
-    "created_at",
-    "updated_at",
-)
-
 
 class UserMerchantsRepo(BaseRepo):
     """Audited CRUD over ``app.user_merchants`` (merchant mappings)."""
 
-    repository = "user_merchants"
-
     table_ref = USER_MERCHANTS
     pk_columns = ("merchant_id",)
-    # #517's blank-text rule; restore-path enforcement lives in
-    # BaseRepo._require_admissible (#547).
-    _CATEGORY_TEXT_COLUMNS = ("category", "subcategory")
-
-    def _fetch_row(self, merchant_id: str) -> dict[str, Any] | None:
-        return self._fetch_one(
-            USER_MERCHANTS, _USER_MERCHANTS_COLUMNS, "merchant_id", merchant_id
-        )
+    columns = (
+        "merchant_id",
+        "raw_pattern",
+        "match_type",
+        "canonical_name",
+        "category_id",
+        "created_by",
+        "exemplars",
+        "created_at",
+        "updated_at",
+    )
+    dropped_columns = frozenset({"category", "subcategory"})
+    references_category = True
 
     def insert(
         self,
@@ -57,8 +45,6 @@ class UserMerchantsRepo(BaseRepo):
         raw_pattern: str | None,
         match_type: str,
         canonical_name: str,
-        category: str | None,
-        subcategory: str | None,
         category_id: str | None,
         created_by: str,
         exemplars: Sequence[str] | None,
@@ -72,13 +58,12 @@ class UserMerchantsRepo(BaseRepo):
         # default semantics intact for non-exemplar merchants.
         exemplars_param: list[str] = list(exemplars) if exemplars else []
         with self._transaction(in_outer_txn=in_outer_txn):
-            self._db.execute(
+            return self._audited_write(
                 f"""
                 INSERT INTO {USER_MERCHANTS.full_name}
                     (merchant_id, raw_pattern, match_type, canonical_name,
-                     category, subcategory, category_id, created_by, exemplars,
-                     created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?,
+                     category_id, created_by, exemplars, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?,
                         CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
                 """,  # noqa: S608  # TableRef + parameterized values
                 [
@@ -86,19 +71,45 @@ class UserMerchantsRepo(BaseRepo):
                     raw_pattern,
                     match_type,
                     canonical_name,
-                    category,
-                    subcategory,
                     category_id,
                     created_by,
                     exemplars_param,
                 ],
-            )
-            after = self._fetch_row(merchant_id)
-            return self._emit_audit(
-                action="user_merchant.insert",
-                target=(*self._audit_target, merchant_id),
+                key=merchant_id,
                 before=None,
-                after=self._serialize_for_audit(after),
+                action="user_merchant.insert",
+                actor=actor,
+                parent_audit_id=parent_audit_id,
+            )
+
+    def update(
+        self,
+        merchant_id: str,
+        *,
+        raw_pattern: str | None,
+        match_type: str,
+        canonical_name: str,
+        category_id: str | None,
+        actor: str,
+        parent_audit_id: str | None = None,
+        in_outer_txn: bool = False,
+    ) -> AuditEvent:
+        """Replace one mapping's editable fields; its id, author and exemplars stay."""
+        with self._transaction(in_outer_txn=in_outer_txn):
+            return self._audited_write(
+                f"""
+                UPDATE {USER_MERCHANTS.full_name}
+                SET raw_pattern = ?,
+                    match_type = ?,
+                    canonical_name = ?,
+                    category_id = ?,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE merchant_id = ?
+                """,  # noqa: S608  # TableRef + parameterized values
+                [raw_pattern, match_type, canonical_name, category_id, merchant_id],
+                key=merchant_id,
+                before=self._require_row(merchant_id),
+                action="user_merchant.update",
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )
@@ -113,20 +124,9 @@ class UserMerchantsRepo(BaseRepo):
     ) -> AuditEvent:
         """Hard-delete one merchant mapping with its full audit before-image."""
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._require(
-                self._fetch_row(merchant_id),
-                "merchant_id",
-                merchant_id,
-            )
-            self._db.execute(
-                f"DELETE FROM {USER_MERCHANTS.full_name} WHERE merchant_id = ?",  # noqa: S608  # TableRef + parameterized value
-                [merchant_id],
-            )
-            return self._emit_audit(
+            return self._audited_delete(
+                self._require_row(merchant_id),
                 action="user_merchant.delete",
-                target=(*self._audit_target, merchant_id),
-                before=self._serialize_for_audit(before),
-                after=None,
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )
@@ -174,10 +174,7 @@ class UserMerchantsRepo(BaseRepo):
         matching every other repo method's emit-on-call posture.
         """
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._require(
-                self._fetch_row(merchant_id), "merchant_id", merchant_id
-            )
-            self._db.execute(
+            return self._audited_write(
                 f"""
                 UPDATE {USER_MERCHANTS.full_name}
                 SET exemplars = CASE
@@ -191,13 +188,9 @@ class UserMerchantsRepo(BaseRepo):
                 WHERE merchant_id = ?
                 """,  # noqa: S608  # TableRef + parameterized values
                 [match_text, match_text, match_text, merchant_id],
-            )
-            after = self._fetch_row(merchant_id)
-            return self._emit_audit(
+                key=merchant_id,
+                before=self._require_row(merchant_id),
                 action="user_merchant.append_exemplar",
-                target=(*self._audit_target, merchant_id),
-                before=self._serialize_for_audit(before),
-                after=self._serialize_for_audit(after),
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )

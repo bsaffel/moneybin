@@ -26,7 +26,6 @@ from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 from moneybin import error_codes
 from moneybin.config import get_settings
 from moneybin.errors import UserError
-from moneybin.metrics.registry import MCP_ELICITATIONS_TOTAL
 
 if TYPE_CHECKING:
     from fastmcp import Context
@@ -43,7 +42,6 @@ class DirectInputRequiredError(Exception):
 
 @dataclass(frozen=True)
 class _Prompt:
-    site: str
     input_id: str
     profile: str
     digest: bytes
@@ -116,7 +114,6 @@ def direct_input_scope() -> Generator[None]:
                 code=error_codes.MUTATION_CONFIRMATION_REPLAYED,
             )
         if monotonic() >= prompt.deadline:
-            MCP_ELICITATIONS_TOTAL.labels(site=prompt.site, outcome="timeout").inc()
             raise UserError(
                 "The prompt expired. Request fresh approval.",
                 code=error_codes.MUTATION_CONFIRMATION_EXPIRED,
@@ -124,9 +121,6 @@ def direct_input_scope() -> Generator[None]:
         if not supports_direct_input(ctx) or prompt.profile != get_settings().profile:
             raise _mismatch()
         if not ctx.input_responses or set(ctx.input_responses) != {prompt.input_id}:
-            MCP_ELICITATIONS_TOTAL.labels(
-                site=prompt.site, outcome="invalid_response"
-            ).inc()
             raise _mismatch()
     token = _pending.set(prompt)
     try:
@@ -140,7 +134,6 @@ def direct_form(
     message: str,
     *,
     response_type: type[Any],
-    site: str,
     binding: bytes,
     wait_seconds: float,
 ) -> AcceptedElicitation[Any] | DeclinedElicitation:
@@ -160,7 +153,6 @@ def direct_form(
         nonce = secrets.token_urlsafe(32)
         now = monotonic()
         prompt = _Prompt(
-            site,
             secrets.token_hex(16),
             get_settings().profile,
             digest,
@@ -173,28 +165,24 @@ def direct_form(
             if len(_prompts) >= _MAX_PROMPTS:
                 del _prompts[next(iter(_prompts))]
             _prompts[nonce] = prompt
-        MCP_ELICITATIONS_TOTAL.labels(site=site, outcome="requested").inc()
         raise DirectInputRequiredError(
             InputRequiredResult(
                 input_requests={prompt.input_id: request}, request_state=nonce
             )
         )
-    if prompt.site != site or prompt.digest != digest:
+    if prompt.digest != digest:
         raise _mismatch()
     _pending.set(None)
     reply = (ctx.input_responses or {}).get(prompt.input_id)
     if isinstance(reply, ElicitResult):
         if reply.action != "accept":
-            MCP_ELICITATIONS_TOTAL.labels(site=site, outcome="answered").inc()
             return DeclinedElicitation()
         try:
             result = handle_elicit_accept(config, reply.content)
         except ValueError:
             pass
         else:
-            MCP_ELICITATIONS_TOTAL.labels(site=site, outcome="answered").inc()
             return result
-    MCP_ELICITATIONS_TOTAL.labels(site=site, outcome="invalid_response").inc()
     raise UserError(
         "The prompt returned no valid answer.",
         code=error_codes.MUTATION_CONFIRMATION_DECLINED,

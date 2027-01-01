@@ -3,7 +3,7 @@
 The orchestrator owns every multi-row "drive transactions through matching
 to produce category writes" flow. It composes :class:`CategorizationMatcher`
 (read-only) and :class:`MatchApplier` (writes); the facade constructs all
-three and exposes the orchestration methods as thin delegates.
+three, and callers reach this one as ``service.orchestrator``.
 
 Flow inventory:
 
@@ -44,7 +44,6 @@ from __future__ import annotations
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
-from time import perf_counter
 from typing import TYPE_CHECKING, Any, Literal
 
 import duckdb
@@ -53,15 +52,7 @@ from moneybin.database import Database
 from moneybin.errors import exception_origin
 from moneybin.matching.aliasing import resolve_curation_transaction_ids
 from moneybin.metrics.registry import (
-    CATEGORIZE_APPLY_POST_COMMIT_DURATION_SECONDS,
-    CATEGORIZE_APPLY_POST_COMMIT_ROWS_AFFECTED,
-    CATEGORIZE_DURATION_SECONDS,
     CATEGORIZE_ERRORS_TOTAL,
-    CATEGORIZE_ITEMS_TOTAL,
-    CATEGORIZE_MATCH_OUTCOME_TOTAL,
-    CATEGORIZE_PROVIDER_NATIVE_TOTAL,
-    CATEGORIZE_SKIPPED_CONFIDENCE_TOTAL,
-    MERCHANT_RESOLUTION_OUTCOME_TOTAL,
 )
 from moneybin.privacy.payloads.categorize import CategorizeCommitPayload
 from moneybin.services._text import build_match_inputs
@@ -69,7 +60,6 @@ from moneybin.services.categorization._shared import (
     PLAID_MIN_CONFIDENCE,
     CategorizationItem,
     CategorizedBy,
-    CategoryIdCache,
     Merchant,
     did_you_mean,
     plaid_bridge_match_predicate,
@@ -180,38 +170,17 @@ class CategorizationOrchestrator:
         Returns:
             CategorizationResult with applied/skipped/error counts.
         """
-        _start = perf_counter()
         try:
             result = self._categorize_items_inner(items)
-            # Refresh the review-queue gauge once per batch, not once per
-            # proposal (moved off MerchantResolver._propose's per-call site,
-            # mirrors the apply_merchant_categories tail call). Runs
-            # unconditionally — even a precedence-skipped row's rung-3
-            # proposal must not leave the gauge stale until the next batch op.
-            # deferred: module-scope import would cycle
-            from moneybin.services.merchant_resolver import (
-                refresh_merchant_link_pending_gauge,
-            )
-
-            refresh_merchant_link_pending_gauge(self._db)
             # Snowball: fan newly-created merchants/exemplars out to remaining
             # uncategorized rows. Skipped on no-op batches so we don't churn a
             # pending sweep when nothing committed.
             if result.applied > 0 or result.merchants_created > 0:
-                snowball_start = perf_counter()
-                try:
-                    counts = self.categorize_pending()
-                    CATEGORIZE_APPLY_POST_COMMIT_ROWS_AFFECTED.observe(counts["total"])
-                finally:
-                    CATEGORIZE_APPLY_POST_COMMIT_DURATION_SECONDS.observe(
-                        perf_counter() - snowball_start
-                    )
+                self.categorize_pending()
             return result
         except Exception:
             CATEGORIZE_ERRORS_TOTAL.inc()
             raise
-        finally:
-            CATEGORIZE_DURATION_SECONDS.observe(perf_counter() - _start)
 
     def _categorize_items_inner(
         self, items: Sequence[CategorizationItem]
@@ -231,53 +200,65 @@ class CategorizationOrchestrator:
                 merchants_created=merchants_created,
             )
 
-        # Phase 1 — validate categories against the active taxonomy.
+        # Phase 1 — resolve each category against the active taxonomy.
         # Fetch once for the whole batch so cost is O(1) in batch size.
-        try:
-            valid_category_set = {
-                row[0]
-                for row in self._db.execute(
-                    f"SELECT DISTINCT category FROM {CATEGORIES.full_name} WHERE is_active"  # CATEGORIES is a TableRef constant
-                ).fetchall()
-            }
-        except duckdb.CatalogException:
-            # View not yet materialized (e.g., seed categories not loaded); skip validation.
-            valid_category_set = None
+        category_ids: dict[tuple[str, str | None], str] = {}
+        for category_id, category, subcategory in self._db.execute(
+            f"""
+            SELECT category_id, category, subcategory
+            FROM {CATEGORIES.full_name}
+            WHERE is_active
+            ORDER BY category_id
+            """  # TableRef constant
+        ).fetchall():
+            category_ids.setdefault((category, subcategory), category_id)
 
-        if valid_category_set:
-            valid_sorted = sorted(valid_category_set)
-            validated_items: list[CategorizationItem] = []
-            for item in items:
-                if item.category not in valid_category_set:
-                    errors += 1
-                    suggestions = did_you_mean(item.category, valid_sorted)
-                    reason = (
-                        f"Invalid category {item.category!r}; "
-                        f"did you mean: {', '.join(suggestions)}"
-                        if suggestions
-                        else f"Invalid category {item.category!r}"
-                    )
-                    error_details.append({
-                        "transaction_id": item.transaction_id,
-                        "reason": reason,
-                        "error": "invalid_category",
-                        "invalid_value": item.category,
-                        "valid_categories": valid_sorted,
-                        "did_you_mean": suggestions,
-                    })
-                else:
-                    validated_items.append(item)
-            items = validated_items
-
-            if not items:
-                CATEGORIZE_ITEMS_TOTAL.labels(outcome="error").inc(errors)
-                return CategorizationResult(
-                    applied=applied,
-                    skipped=skipped,
-                    errors=errors,
-                    error_details=error_details,
-                    merchants_created=merchants_created,
+        valid_categories = sorted({category for category, _ in category_ids})
+        validated_items: list[CategorizationItem] = []
+        for item in items:
+            if (item.category, item.subcategory) in category_ids:
+                validated_items.append(item)
+                continue
+            errors += 1
+            if item.category in valid_categories:
+                # A category can exist only through its subcategories.
+                field, given = "subcategory", item.subcategory
+                valid_names = sorted(
+                    child
+                    for category, child in category_ids
+                    if category == item.category and child is not None
                 )
+            else:
+                field, given = "category", item.category
+                valid_names = valid_categories
+            suggestions = did_you_mean(given, valid_names) if given else []
+            reason = (
+                f"Invalid {field} {given!r}"
+                if given
+                else f"Category {item.category!r} needs a subcategory"
+            )
+            if suggestions:
+                reason += f"; did you mean: {', '.join(suggestions)}"
+            error_details.append({
+                "transaction_id": item.transaction_id,
+                "reason": reason,
+                "error": f"invalid_{field}",
+                "invalid_value": given,
+                "valid_categories"
+                if field == "category"
+                else "valid_subcategories": valid_names,
+                "did_you_mean": suggestions,
+            })
+        items = validated_items
+
+        if not items:
+            return CategorizationResult(
+                applied=applied,
+                skipped=skipped,
+                errors=errors,
+                error_details=error_details,
+                merchants_created=merchants_created,
+            )
 
         # Phase 2 — batch-fetch txn rows (description + amount + account_id)
         txn_ids = [item.transaction_id for item in items]
@@ -382,12 +363,10 @@ class CategorizationOrchestrator:
             )
             cached_rules = []
 
-        category_ids = CategoryIdCache(self._db)
         ctx = RecordingContext(
             txn_rows=txn_rows,
             active_rules=cached_rules,
             merchant_mappings=cached_merchants,
-            category_ids=category_ids,
         )
         auto_rule_svc = AutoRuleService(self._db)
 
@@ -402,8 +381,7 @@ class CategorizationOrchestrator:
         # Phase 4 — per-item categorization (writes only)
         for item in items:
             txn_id = item.transaction_id
-            category = item.category
-            subcategory = item.subcategory
+            category_id = category_ids[item.category, item.subcategory]
             if txn_id not in resolved_txn_ids:
                 # Neither txn_id nor anything it forwards to names a live
                 # transaction (issue #538) — reported per-item, same as any
@@ -516,12 +494,10 @@ class CategorizationOrchestrator:
 
                 outcome = self._applier.write_categorization(
                     transaction_id=resolved_txn_id,
-                    category=category,
-                    subcategory=subcategory,
+                    category_id=category_id,
                     categorized_by="ai",
                     merchant_id=merchant_id,
                     resolve_transaction_id=False,
-                    category_ids=category_ids,
                 )
                 if not outcome.written:
                     # Higher-priority source already categorized this row;
@@ -547,8 +523,7 @@ class CategorizationOrchestrator:
                 try:
                     auto_rule_svc.record_categorization(
                         resolved_txn_id,
-                        category,
-                        subcategory=subcategory,
+                        category_id,
                         merchant_id=merchant_id,
                         context=ctx,
                     )
@@ -570,8 +545,7 @@ class CategorizationOrchestrator:
                         canonical_name = item.canonical_merchant_name or match_text
                         existing_id = self._applier.find_merchant_by_canonical_name(
                             canonical_name,
-                            category=category,
-                            subcategory=subcategory,
+                            category_id=category_id,
                         )
                         if existing_id is not None:
                             self._applier.append_exemplar(existing_id, match_text)
@@ -580,11 +554,9 @@ class CategorizationOrchestrator:
                                 None,
                                 canonical_name,
                                 match_type="oneOf",
-                                category=category,
-                                subcategory=subcategory,
+                                category_id=category_id,
                                 created_by="ai",
                                 exemplars=[match_text],
-                                category_ids=category_ids,
                             )
                             merchants_created += 1
                             # Register into context so subsequent items in this
@@ -596,8 +568,9 @@ class CategorizationOrchestrator:
                                 raw_pattern=None,
                                 match_type="oneOf",
                                 canonical_name=canonical_name,
-                                category=category,
-                                subcategory=subcategory,
+                                category_id=category_id,
+                                category=item.category,
+                                subcategory=item.subcategory,
                                 exemplars=[match_text],
                             )
                             ctx.register_new_merchant(new_row)
@@ -630,9 +603,6 @@ class CategorizationOrchestrator:
                     f"at {exception_origin(e.__cause__ or e)}"
                 )
 
-        CATEGORIZE_ITEMS_TOTAL.labels(outcome="applied").inc(applied)
-        CATEGORIZE_ITEMS_TOTAL.labels(outcome="skipped").inc(skipped)
-        CATEGORIZE_ITEMS_TOTAL.labels(outcome="error").inc(errors)
         return CategorizationResult(
             applied=applied,
             skipped=skipped,
@@ -697,8 +667,7 @@ class CategorizationOrchestrator:
 
         Returns ``(current_merchant_id, False)`` when the resolver is absent or
         produces no id (no entity id, empty source_type, or degraded). On an
-        adopt/auto-bind/mint outcome, records the entity-id match metric and
-        returns the resolved id. ``created`` is ``True`` only for a rung-4 mint
+        adopt/auto-bind/mint outcome, returns the resolved id. ``created`` is ``True`` only for a rung-4 mint
         (``MerchantResolution.created``); adopt/auto-bind/proposed are ``False``.
         """
         if resolver is None or not merchant_entity_id or not source_type:
@@ -722,12 +691,6 @@ class CategorizationOrchestrator:
             return current_merchant_id, False
         if res.merchant_id is None:
             return current_merchant_id, False
-        # Spec-mandated ladder-outcome counter (one per resolved transaction).
-        MERCHANT_RESOLUTION_OUTCOME_TOTAL.labels(outcome=res.outcome).inc()
-        if res.outcome in ("adopted", "auto_bound", "minted"):
-            CATEGORIZE_MATCH_OUTCOME_TOTAL.labels(
-                outcome="entity_id", shape="both"
-            ).inc()
         return res.merchant_id, res.created
 
     def apply_rules(
@@ -783,14 +746,13 @@ class CategorizationOrchestrator:
             )
             if match is None:
                 continue
-            rule_id, category, subcategory, created_by = match
+            rule_id, category_id, created_by = match
             categorized_by: CategorizedBy = (
                 "auto_rule" if created_by == "auto_rule" else "rule"
             )
             categorizations.append({
                 "transaction_id": row.transaction_id,
-                "category": category,
-                "subcategory": subcategory,
+                "category_id": category_id,
                 "categorized_by": categorized_by,
                 "merchant_id": None,
                 "rule_id": rule_id,
@@ -873,9 +835,7 @@ class CategorizationOrchestrator:
         # resolver returns a merchant_id without a name-matched category, read the
         # merchant's default category from this map. Built once from the
         # already-fetched merchant list — no additional query.
-        merchant_cat: dict[str, tuple[str | None, str | None]] = {
-            m.merchant_id: (m.category, m.subcategory) for m in merchants
-        }
+        merchant_categories = {m.merchant_id: m.category_id for m in merchants}
 
         categorizations: list[dict[str, object]] = []
         for row in uncategorized:
@@ -900,9 +860,6 @@ class CategorizationOrchestrator:
             # write and so gates on outcome.written), identity is
             # precedence-independent. Guarded by
             # test_novel_entity_mints_merchant_even_when_write_precedence_skipped.
-            # apply_merchant_categories returns a categorized-row count, not a
-            # merchants_created tally; a rung-4 mint here is still observable via
-            # the MERCHANT_RESOLUTION_OUTCOME_TOTAL{outcome="minted"} counter.
             merchant_id, _entity_created = self._resolve_entity_merchant(
                 resolver,
                 bindings,
@@ -937,30 +894,16 @@ class CategorizationOrchestrator:
             # is the identity source of truth.  Fall back to the name match's
             # category only when the resolved merchant has no default category
             # (e.g. a Plaid-minted merchant) or no entity resolution occurred.
-            category: str | None = None
-            subcategory: str | None = None
-            if merchant_id is not None:
-                # Rung-1 "skip name matching": the adopted/bound merchant's own category wins
-                # over a disagreeing name match — the entity binding is the identity source of truth.
-                cat, subcat = merchant_cat.get(merchant_id, (None, None))
-                if cat is not None:
-                    category, subcategory = cat, subcat
-            if category is None and merchant and merchant.get("category"):
-                # Resolved merchant has no default category (fresh plaid mint) or no entity
-                # resolution occurred → fall back to the name match's category.
-                category, subcategory = (
-                    str(merchant["category"]),
-                    merchant["subcategory"],
-                )
-            # app.transaction_categories.category is NOT NULL — skip the write
-            # when category is None (identity captured by binding; category
-            # deferred to rules / LLM / Tier-2b).
-            if category is None:
+            category_id = merchant_categories.get(merchant_id) if merchant_id else None
+            if category_id is None and merchant:
+                category_id = merchant["category_id"]
+            # Skip the write when there is no category (identity captured by
+            # binding; category deferred to rules / LLM / Tier-2b).
+            if category_id is None:
                 continue
             categorizations.append({
                 "transaction_id": txn_id,
-                "category": category,
-                "subcategory": subcategory,
+                "category_id": category_id,
                 "categorized_by": categorized_by,
                 "merchant_id": merchant_id,
                 "rule_id": None,
@@ -974,17 +917,6 @@ class CategorizationOrchestrator:
             _engine_counts_logger.info(
                 f"Merchant matching categorized {categorized_count} transactions"
             )
-        # Refresh the review-queue gauge once per batch, not once per proposal
-        # (moved off MerchantResolver._propose's per-call site). Cheap even
-        # when nothing changed — a single COUNT(*) that degrades to 0 when the
-        # decisions table is absent.
-        if resolver is not None:
-            # deferred: module-scope import would cycle
-            from moneybin.services.merchant_resolver import (
-                refresh_merchant_link_pending_gauge,
-            )
-
-            refresh_merchant_link_pending_gauge(self._db)
         return categorized_count
 
     def apply_plaid_categories(self) -> int:
@@ -1028,7 +960,7 @@ class CategorizationOrchestrator:
             Number of transactions categorized.
         """
         rows = self._plaid_bridge_candidates("uncategorized")
-        return self._write_plaid_rows(rows, trigger="sweep")
+        return self._write_plaid_rows(rows)
 
     def improve_ai_categories(self) -> int:
         """Re-categorize AI-guessed rows to confident Plaid provider_native.
@@ -1043,15 +975,15 @@ class CategorizationOrchestrator:
             Number of transactions upgraded.
         """
         rows = self._plaid_bridge_candidates("ai")
-        count = self._write_plaid_rows(rows, trigger="backfill")
+        count = self._write_plaid_rows(rows)
         if count:
             logger.info(f"improve-ai upgraded {count} transactions to provider_native")
         return count
 
     def _plaid_bridge_candidates(
         self, selector: Literal["uncategorized", "ai"]
-    ) -> list[tuple[str, str, str | None, str | None, str | None]]:
-        """Bridge reverse-lookup rows: (transaction_id, category, subcategory, confidence_level, merchant_id).
+    ) -> list[tuple[str, str, str | None, str | None]]:
+        """Bridge reverse-lookup rows: (transaction_id, category_id, confidence_level, merchant_id).
 
         Reverse-looks-up Plaid transactions in prep.int_transactions__merged
         against core.bridge_category_source_map, filtered by the predicate
@@ -1091,8 +1023,8 @@ class CategorizationOrchestrator:
         try:
             return self._db.execute(
                 f"""
-                SELECT m.transaction_id, dc.category, dc.subcategory,
-                    m.category_confidence, tc.merchant_id
+                SELECT m.transaction_id, dc.category_id, m.category_confidence,
+                    tc.merchant_id
                 FROM {INT_TRANSACTIONS_MERGED.full_name} AS m
                 JOIN {BRIDGE_CATEGORY_SOURCE_MAP.full_name} AS b
                     ON {plaid_bridge_match_predicate("m.category_detailed", "m.plaid_category")}
@@ -1115,40 +1047,21 @@ class CategorizationOrchestrator:
 
     def _write_plaid_rows(
         self,
-        rows: list[tuple[str, str, str | None, str | None, str | None]],
-        *,
-        trigger: Literal["sweep", "backfill"],
+        rows: list[tuple[str, str, str | None, str | None]],
     ) -> int:
         """Apply the >=MEDIUM confidence gate + guarded provider_native write.
-
-        ``trigger`` distinguishes the automatic sweep (``apply_plaid_categories``)
-        from the explicit backfill (``improve_ai_categories``) on the shared
-        counters below, so a dashboard can attribute volume to the pass that
-        produced it.
 
         Returns the number of rows actually written (post-gate, post-priority
         guard).
         """
         categorizations: list[dict[str, object]] = []
-        for txn_id, category, subcategory, level, merchant_id in rows:
+        for txn_id, category_id, level, merchant_id in rows:
             confidence = plaid_confidence_to_numeric(level)
-            if confidence is None:
-                # No usable confidence level (absent / UNKNOWN / unmapped) — a
-                # data-quality signal, counted apart from a genuine low-confidence
-                # rejection so a dashboard can't misread the two as one.
-                CATEGORIZE_SKIPPED_CONFIDENCE_TOTAL.labels(
-                    source_type="plaid", reason="unknown", trigger=trigger
-                ).inc()
-                continue
-            if confidence < PLAID_MIN_CONFIDENCE:
-                CATEGORIZE_SKIPPED_CONFIDENCE_TOTAL.labels(
-                    source_type="plaid", reason="below_gate", trigger=trigger
-                ).inc()
+            if confidence is None or confidence < PLAID_MIN_CONFIDENCE:
                 continue
             categorizations.append({
                 "transaction_id": txn_id,
-                "category": category,
-                "subcategory": subcategory,
+                "category_id": category_id,
                 "categorized_by": "provider_native",
                 "merchant_id": merchant_id,
                 "rule_id": None,
@@ -1157,10 +1070,6 @@ class CategorizationOrchestrator:
             })
 
         count = len(self._applier.write_categorizations(categorizations))
-        for _ in range(count):
-            CATEGORIZE_PROVIDER_NATIVE_TOTAL.labels(
-                source_type="plaid", trigger=trigger
-            ).inc()
 
         if count:
             _engine_counts_logger.info(
@@ -1200,33 +1109,16 @@ class CategorizationOrchestrator:
         categorizations: list[dict[str, object]] = [
             {
                 "transaction_id": transaction_id,
-                "category": category,
-                "subcategory": subcategory,
+                "category_id": category_id,
                 "categorized_by": "provider_native",
                 "merchant_id": None,
                 "rule_id": None,
                 "confidence": 1.0,
                 "source_type": source_type,
             }
-            for transaction_id, category, subcategory, source_type in rows
+            for transaction_id, category_id, source_type in rows
         ]
-        # Label per row's own source_type (tabular/manual/...), not a single
-        # fixed value like Plaid's 'plaid' — this leg's candidates can mix
-        # sources.
-        source_type_by_id = {
-            transaction_id: source_type
-            for transaction_id, _category, _subcategory, source_type in rows
-        }
-        written_ids = self._applier.write_categorizations(categorizations)
-        # Only a landed write counts: a row can lose the write-time precedence
-        # guard when a higher-priority write arrives between the read above
-        # and this write, and write_categorizations omits it from written_ids.
-        for transaction_id in written_ids:
-            CATEGORIZE_PROVIDER_NATIVE_TOTAL.labels(
-                source_type=source_type_by_id[transaction_id], trigger="sweep"
-            ).inc()
-
-        count = len(written_ids)
+        count = len(self._applier.write_categorizations(categorizations))
         if count:
             _engine_counts_logger.info(
                 f"Source category map categorized {count} transactions"
@@ -1235,8 +1127,8 @@ class CategorizationOrchestrator:
 
     def _source_category_bridge_candidates(
         self,
-    ) -> list[tuple[str, str, str | None, str]]:
-        """Bridge reverse-lookup rows: (transaction_id, category, subcategory, source_type).
+    ) -> list[tuple[str, str, str]]:
+        """Bridge reverse-lookup rows: (transaction_id, category_id, source_type).
 
         Reads ``prep.int_transactions__matched`` — the row-grain, pre-merge
         layer — rather than ``prep.int_transactions__merged`` (the layer
@@ -1266,7 +1158,7 @@ class CategorizationOrchestrator:
         try:
             return self._db.execute(
                 f"""
-                SELECT m.transaction_id, dc.category, dc.subcategory, m.source_type
+                SELECT m.transaction_id, dc.category_id, m.source_type
                 FROM {INT_TRANSACTIONS_MATCHED.full_name} AS m
                 JOIN {BRIDGE_CATEGORY_SOURCE_MAP.full_name} AS b
                     ON {

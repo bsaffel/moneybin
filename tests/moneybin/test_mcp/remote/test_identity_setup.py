@@ -32,6 +32,7 @@ from moneybin.services.remote_access.setup_journal import (
     SetupJournalError,
 )
 from moneybin.services.remote_access.supervisor import ProfileOwnership
+from tests.moneybin.test_mcp.remote import SOCKET_ROOT
 from tests.moneybin.test_mcp.remote.test_pocket import (
     CLIENT,
     ISSUER,
@@ -185,7 +186,7 @@ async def _provision(
 
 @pytest.fixture
 async def prepared() -> AsyncIterator[tuple[Any, SetupBackend, MemorySecrets]]:
-    with tempfile.TemporaryDirectory(prefix="mb-setup-", dir="/private/tmp") as root:
+    with tempfile.TemporaryDirectory(prefix="mb-setup-", dir=SOCKET_ROOT) as root:
         bootstrap = _bootstrap(Path(root) / "profile")
         with ProfileOwnership(bootstrap.state_dir) as ownership:
             _journal(bootstrap, ownership)
@@ -261,6 +262,45 @@ def _existing(backend: SetupBackend, store: MemorySecrets) -> None:
         ),
     )
     store.events.clear()
+
+
+@pytest.mark.parametrize(
+    "case", ["registered", "empty", "missing", "changed", "inactive"]
+)
+async def test_passkey_check_requires_existing_exact_identity(
+    prepared: Any, case: str
+) -> None:
+    from moneybin.services.remote_access import identity_setup
+
+    setup, backend, store = prepared
+    _existing(backend, store)
+    receipt = await _provision(setup, backend, store)
+    path = f"/api/admin/users/{OWNER}/webauthn-credentials"
+    if case == "empty":
+        backend.overrides["GET", path] = 200, []
+    elif case == "missing":
+        store = MemorySecrets()
+    elif case == "changed":
+        receipt = identity_setup.IdentitySetupReceipt(OWNER, CLIENT, "different")
+    elif case == "inactive":
+        backend.secrets[0]["isActive"] = False
+    backend.requests.clear()
+    store.events.clear()
+    operation = _provision(setup, backend, store, verify_receipt=receipt)
+    if case == "registered":
+        proof = await operation
+        assert proof == identity_setup.VerifiedOwnerEnrollment(receipt, 1)
+        assert "synthetic-credential" not in repr(proof)
+    else:
+        with pytest.raises(identity_setup.IdentitySetupError):
+            await operation
+    assert "write" not in store.events
+    assert all(method == "GET" for method, *_ in backend.requests)
+    if case in {"missing", "changed"}:
+        assert not backend.requests
+    assert (path in [request[1] for request in backend.requests]) == (
+        case in {"registered", "empty"}
+    )
 
 
 async def test_existing_binding_is_verified_with_only_reads(prepared: Any) -> None:

@@ -23,9 +23,6 @@ from moneybin.database import Database
 from moneybin.repositories.securities_repo import SecuritiesRepo
 from moneybin.services.audit_service import AuditEvent
 from tests.moneybin.test_repositories.conftest import audit_rows_for as _audit_rows_for
-from tests.moneybin.test_repositories.conftest import metric_for
-
-_metric = metric_for("securities")
 
 
 def _upsert(repo: SecuritiesRepo, **overrides: Any) -> AuditEvent:
@@ -43,7 +40,6 @@ def _upsert(repo: SecuritiesRepo, **overrides: Any) -> AuditEvent:
 
 def test_upsert_inserts_row_and_mints_12_hex_id(db: Database) -> None:
     repo = SecuritiesRepo(db)
-    before_metric = _metric("securities.upsert")
 
     event = _upsert(
         repo,
@@ -88,8 +84,6 @@ def test_upsert_inserts_row_and_mints_12_hex_id(db: Database) -> None:
     assert before is None
     assert json.loads(after)["name"] == "Apple Inc."
     assert actor == "cli"
-
-    assert _metric("securities.upsert") - before_metric == 1.0
 
 
 def test_upsert_with_explicit_id_inserts_that_row(db: Database) -> None:
@@ -255,7 +249,6 @@ def test_upsert_conflict_does_not_flip_provenance(db: Database) -> None:
 
 def test_refresh_updates_plaid_minted_row_and_audits(db: Database) -> None:
     repo = SecuritiesRepo(db)
-    before_metric = _metric("securities.refresh")
     minted = _upsert(
         repo,
         name="Vangard Total",
@@ -291,8 +284,6 @@ def test_refresh_updates_plaid_minted_row_and_audits(db: Database) -> None:
     assert json.loads(after)["name"] == "Vanguard Total Stock Market ETF"
     assert actor == "system"
 
-    assert _metric("securities.refresh") - before_metric == 1.0
-
 
 def test_refresh_is_noop_when_values_already_match(db: Database) -> None:
     """A sync that resubmits identical provider attributes must not write or audit.
@@ -303,7 +294,6 @@ def test_refresh_is_noop_when_values_already_match(db: Database) -> None:
     security, forever.
     """
     repo = SecuritiesRepo(db)
-    before_metric = _metric("securities.refresh")
     minted = _upsert(
         repo,
         name="Vanguard Total Stock Market ETF",
@@ -339,13 +329,11 @@ def test_refresh_is_noop_when_values_already_match(db: Database) -> None:
     assert after_row == before_row
 
     assert len(_audit_rows_for(db, minted)) == before_audit_count
-    assert _metric("securities.refresh") - before_metric == 0.0
 
 
 def test_refresh_writes_when_one_field_genuinely_differs(db: Database) -> None:
     """A single-field diff (not all three) must still write and audit."""
     repo = SecuritiesRepo(db)
-    before_metric = _metric("securities.refresh")
     minted = _upsert(
         repo,
         name="Vanguard Total Stock Market ETF",
@@ -371,7 +359,6 @@ def test_refresh_writes_when_one_field_genuinely_differs(db: Database) -> None:
         [minted],
     ).fetchone()
     assert row == ("VTI2",)
-    assert _metric("securities.refresh") - before_metric == 1.0
 
 
 def test_refresh_leaves_other_columns_untouched(db: Database) -> None:
@@ -582,7 +569,6 @@ def test_refresh_returns_none_for_missing_row(db: Database) -> None:
 
 def test_delete_removes_plaid_minted_row_and_audits(db: Database) -> None:
     repo = SecuritiesRepo(db)
-    before_metric = _metric("securities.delete")
     minted = _upsert(
         repo, name="Dup", security_type="equity", created_by="plaid", actor="system"
     ).target_id
@@ -604,8 +590,6 @@ def test_delete_removes_plaid_minted_row_and_audits(db: Database) -> None:
     assert after is None
     assert actor == "user"
     assert event.target_id == minted
-
-    assert _metric("securities.delete") - before_metric == 1.0
 
 
 def test_delete_refuses_user_authored(db: Database) -> None:

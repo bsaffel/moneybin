@@ -5,9 +5,9 @@ MODEL (
   grain source_transaction_id
 );
 
-/* A row stored under an id that is no longer an account's (db
-   reissue-account-ids) starts from the account its link names; the link is
-   reversed when that account was merged away, and the walk then follows the
+/* A row stored under an id that is no longer an account's (a one-time repair,
+   since removed, replaced some) starts from the account its link names; the link
+   is reversed when that account was merged away, and the walk then follows the
    merge. That link's own audit row is not an identity change: the account is the
    same one. */
 WITH RECURSIVE aliases AS (

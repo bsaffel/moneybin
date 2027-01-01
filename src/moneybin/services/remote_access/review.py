@@ -4,6 +4,7 @@ import asyncio
 import secrets
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Self
 
 from moneybin.config import (
     MoneyBinSettings,
@@ -21,10 +22,20 @@ from moneybin.privacy.disclosure import (
 from moneybin.privacy.taxonomy import DataClass
 from moneybin.services.consent_service import SHARING_CATEGORY, ConsentService
 from moneybin.services.profile_config import async_profile_config_transaction
-from moneybin.services.remote_access.control import CONTROL_DEADLINE_SECONDS
+from moneybin.services.remote_access.control import (
+    CONTROL_DEADLINE_SECONDS,
+    LocalControlError,
+    valid_pairing_value,
+)
 from moneybin.services.remote_access.control_client import RemoteOperatorClient
 from moneybin.services.remote_access.launch_gate import persisted_disabled
-from moneybin.services.remote_access.models import GrantApproval, ProfileDeployment
+from moneybin.services.remote_access.models import (
+    REPORT_CLASSES,
+    REPORT_OPERATIONS,
+    ConnectionSummary,
+    GrantApproval,
+    ProfileDeployment,
+)
 
 
 class ReviewUnavailableError(RuntimeError):
@@ -40,6 +51,14 @@ def _now() -> datetime:
 
 
 @dataclass(frozen=True)
+class DecisionStatus:
+    """Current observations only. They never authorize a retry or unlock."""
+
+    connection_approved: bool
+    standing_consent: bool
+
+
+@dataclass(frozen=True)
 class ReviewTerms:
     """Browser-visible terms. No OAuth identity, authority or credentials."""
 
@@ -51,12 +70,50 @@ class ReviewTerms:
     classes: tuple[DataClass, ...]
     disclosure: str
     standing_consent: bool
-    expires_at: datetime
+    expires_at: datetime | None
     review_expires_at: datetime
+    decline_expires_at: datetime | None = None
 
 
 class ConnectionReview:
     """Keep one server-side instance per correlated OAuth result, never per POST."""
+
+    @classmethod
+    async def from_pairing(
+        cls,
+        *,
+        deployment: ProfileDeployment,
+        attempt: str,
+        generation: str,
+        expected_host: str,
+        expires_at: datetime,
+    ) -> Self | None:
+        """Consume the launcher's one-use receipt. Only a pending login returns None."""
+        if (
+            not valid_pairing_value(attempt)
+            or expected_host not in ("claude-ai", "chatgpt")
+            or expires_at.tzinfo is None
+            or expires_at <= _now()
+        ):
+            raise ReviewUnavailableError
+        try:
+            connection = await RemoteOperatorClient(deployment).take_review_connection(
+                attempt=attempt, generation=generation
+            )
+        except (LocalControlError, ValueError):
+            raise ReviewUnavailableError from None
+        if connection is None:
+            if expires_at <= _now():
+                raise ReviewUnavailableError
+            return None
+        return cls(
+            deployment=deployment,
+            attempt=attempt,
+            generation=generation,
+            expected_host=expected_host,
+            expires_at=expires_at,
+            connection=connection,
+        )
 
     def __init__(
         self,
@@ -72,7 +129,7 @@ class ConnectionReview:
         if (
             not attempt.strip()
             or not generation
-            or expected_host != "claude-ai"
+            or expected_host not in ("claude-ai", "chatgpt")
             or connection.issuer != deployment.identity_issuer
             or connection.subject != deployment.owner_subject
             or connection.resource != deployment.resource_url
@@ -92,10 +149,12 @@ class ConnectionReview:
         self._standing: str | None = None
         self._closed = False
         self._busy = False
+        self._uncertain: GrantApproval | None = None
 
     def close(self) -> None:
         """Cancel without changing profile, connection or standing consent."""
         self._closed = True
+        self._uncertain = None
 
     def _check(self) -> None:
         if self._closed or _now() >= self._expires_at:
@@ -126,9 +185,7 @@ class ConnectionReview:
             ):
                 raise ReviewUnavailableError
 
-    async def _verify(
-        self, *, grant_id: str | None = None, approval: GrantApproval | None = None
-    ) -> None:
+    async def _current_connection(self) -> ConnectionSummary:
         self._check_settings()
         cursor = None
         while True:
@@ -145,13 +202,7 @@ class ConnectionReview:
                 raise ReviewUnavailableError
             cursor = page.next_cursor
             self._check()
-        if (
-            match.verified_host != self._expected_host
-            or match.grant_id != grant_id
-            or match.approval != approval
-            or match.revoked
-            or match.expired
-        ):
+        if match.verified_host != self._expected_host or match.revoked or match.expired:
             raise ReviewUnavailableError
         status = await self._operator.status()
         if (
@@ -161,6 +212,35 @@ class ConnectionReview:
         ):
             raise ReviewUnavailableError
         self._check_settings()
+        return match
+
+    async def _verify(
+        self, *, grant_id: str | None = None, approval: GrantApproval | None = None
+    ) -> None:
+        match = await self._current_connection()
+        if match.grant_id != grant_id or match.approval != approval:
+            raise ReviewUnavailableError
+
+    async def inspect_decision(self) -> DecisionStatus:
+        """Read both stores after an uncertain write without repeating the choice."""
+        self._check()
+        expected = self._uncertain
+        if self._busy or expected is None:
+            raise ReviewUnavailableError
+        async with async_profile_config_transaction(
+            self._settings.profile_dir
+        ) as transaction:
+            if persisted_disabled(transaction.read()):
+                raise ReviewUnavailableError
+            match = await self._current_connection()
+            if (match.grant_id is None) != (match.approval is None) or (
+                match.approval is not None and match.approval != expected
+            ):
+                raise ReviewUnavailableError
+            standing = await self._ledger()
+            if await self._current_connection() != match:
+                raise ReviewUnavailableError
+            return DecisionStatus(match.approval is not None, standing is not None)
 
     async def _ledger(self, *, record: bool = False) -> str | None:
         """Do not release profile serialization while a cancelled write can finish."""
@@ -211,7 +291,7 @@ class ConnectionReview:
     async def review(self) -> ReviewTerms:
         """Read the current terms without holding a lock across human interaction."""
         self._check()
-        if self._busy:
+        if self._busy or self._uncertain is not None:
             raise ReviewUnavailableError
         if self._terms is not None:
             return self._terms
@@ -232,16 +312,12 @@ class ConnectionReview:
                 recipient=host.display_name,
                 profile=self._deployment.profile_id,
                 purpose="Read financial reports",
-                operations=("reports.read",),
-                classes=(
-                    DataClass.AGGREGATE,
-                    DataClass.BALANCE,
-                    DataClass.TXN_AMOUNT,
-                    DataClass.INCOME_AMOUNT,
-                ),
+                operations=REPORT_OPERATIONS,
+                classes=REPORT_CLASSES,
                 disclosure=ConsentService.host_statement(host, SHARING_CATEGORY),
                 standing_consent=self._standing is not None,
-                expires_at=_now()
+                expires_at=None,
+                decline_expires_at=_now()
                 + timedelta(seconds=self._settings.mcp.remote.grant_seconds),
                 review_expires_at=self._expires_at,
             )
@@ -255,6 +331,7 @@ class ConnectionReview:
         terms = self._terms
         if (
             self._busy
+            or self._uncertain is not None
             or terms is None
             or attempt != self._attempt
             or revision != terms.revision
@@ -281,7 +358,16 @@ class ConnectionReview:
                     or ConsentService.host_statement(host, SHARING_CATEGORY)
                     != terms.disclosure
                     or await self._ledger() != self._standing
-                    or _now() >= terms.expires_at
+                    or _now() >= self._expires_at
+                ):
+                    raise ReviewUnavailableError
+                expires_at = (
+                    terms.expires_at
+                    if choice == "allow"
+                    else terms.decline_expires_at or terms.expires_at
+                )
+                if (expires_at is None and choice != "allow") or (
+                    expires_at is not None and _now() >= expires_at
                 ):
                     raise ReviewUnavailableError
                 approval = GrantApproval(
@@ -291,7 +377,8 @@ class ConnectionReview:
                         terms.classes if choice == "allow" else (DataClass.AGGREGATE,)
                     ),
                     purpose=terms.purpose,
-                    expires_at=terms.expires_at,
+                    expires_at=expires_at,
+                    remembered=expires_at is None,
                     policy_version=DISCLOSURE_POLICY_VERSION,
                 )
                 try:
@@ -311,8 +398,11 @@ class ConnectionReview:
                         elif await self._ledger() != self._standing:
                             raise ReviewUnavailableError
                 except (Exception, asyncio.CancelledError):
+                    self._uncertain = approval
                     raise DecisionUnconfirmedError(
                         "Check connection and sharing status before retrying."
                     ) from None
         finally:
-            self.close()
+            self._busy = False
+            if self._uncertain is None:
+                self.close()

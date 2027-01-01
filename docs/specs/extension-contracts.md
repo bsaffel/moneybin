@@ -23,7 +23,7 @@ future extension-owned tool follows the standard admission record before it
 can be named or enter the bounded registry. Package discovery does not reserve
 MCP identifiers or register MCP handlers by itself.
 
-This spec is not a feature spec. It defines contracts that future feature specs cite. The pre-launch surgical work it implies — provider `Protocol` definition, package framework implementation, scaffolder templates, validator CLI — is enumerated in [§Pre-launch surgical work](#pre-launch-surgical-work) and tracked separately as implementation plans.
+This spec is not a feature spec. It defines contracts that future feature specs cite. The pre-launch surgical work it implies — package framework implementation, scaffolder templates, validator CLI — is enumerated in [§Pre-launch surgical work](#pre-launch-surgical-work) and tracked separately as implementation plans.
 
 This is intentionally narrower than a general plugin SDK. The 1.0 contract is
 for warehouse-coherent extensions — Reports, Analysis Packages, and Providers —
@@ -388,7 +388,7 @@ short alias only when it resolves to exactly one stable ID.
 The `user:` namespace is reserved and `register_extension_reports` refuses it.
 `report_tier` reads the namespace to identify the one tier whose class map is
 *derived* from stored SQL rather than declared by an author, so an extension
-holding a `user:` ID would present its own declared `classes={...}` as a derived
+holding a `user:` ID would present its own declared column classes as a derived
 masking floor.
 
 ### Report semantic metadata
@@ -419,23 +419,24 @@ Worked example — the shipped `cash_flow` runner (`src/moneybin/reports/definit
 
 ```python
 @report(
+    report_id="core:cash_flow",
     name="cash_flow",
     view=REPORTS_CASH_FLOW,
-    classes={  # declared output-column privacy contract (ADR-013)
-        "year_month": DataClass.TXN_DATE,
-        "account_id": DataClass.ACCOUNT_IDENTIFIER,
-        "account_name": DataClass.USER_NOTE,
-        "category": DataClass.CATEGORY,
-        "inflow": DataClass.TXN_AMOUNT,
-        "outflow": DataClass.TXN_AMOUNT,
-        "net": DataClass.TXN_AMOUNT,
-        "txn_count": DataClass.AGGREGATE,
-    },
     parameter_classes={
         "from_month": DataClass.TXN_DATE,
         "to_month": DataClass.TXN_DATE,
         "by": DataClass.TXN_TYPE,
     },
+    # Each column is declared once: name, description, privacy class (ADR-013).
+    columns=(
+        OutputColumn("account_id", "Owning account identifier.", DataClass.RECORD_ID),
+        OutputColumn("account_name", "Account display name.", DataClass.USER_NOTE),
+        ...,  # category, currency_code, year_month, txn_count, inflow, outflow
+        OutputColumn(
+            "net", "Inflow plus outflow.", DataClass.TXN_AMOUNT, money_kind="flow"
+        ),
+    ),
+    semantics=ReportSemantics(...),
 )
 def cash_flow(
     db: Database,
@@ -635,7 +636,7 @@ From the `ReportSpec`, the framework generates:
 
 At call time the framework validates parameters, executes the runner's
 `ReportQuery`, classifies each output column from the report's **declared
-`classes` map** (`src/moneybin/reports/_framework/classify.py`; an undeclared
+`columns`** (`src/moneybin/reports/_framework/classify.py`; an undeclared
 column fails closed), masks CRITICAL columns through the shared `redact_records`
 path — the **same redaction bottleneck `sql_query` uses** — and builds the
 standard response envelope (`src/moneybin/reports/_framework/execute.py`).
@@ -649,7 +650,7 @@ values; low-tier mappings retain their recursively frozen JSON shape. Exact
 mapping keys and values remain local to executor dispatch. Both surfaces build
 identical envelopes via the shared `ReportResult`.
 
-Report column classification is **declared, not lineage-derived** ([ADR-013](../decisions/013-report-classification-declared.md)). SQLMesh deploys each report view as a `SELECT * FROM <internal physical table>` pointer, so lineage on the deployed view body classifies the pointer (not the logic) and would leak; and provenance ≠ sensitivity for derived columns (a z-score of an amount is `AGGREGATE`, not `TXN_AMOUNT`). Reports are a fixed, first-party surface known at design time, so each declares its `column → DataClass` map on `@report` — on the same footing as the `CLASSIFICATION` registry that declares `core`/`app` base truth. A scenario test (`tests/scenarios/test_reports_classification.py`) asserts the declared map covers the real built view's columns and that `account_id` stays CRITICAL. (`sql_query` keeps using lineage — its correct home: an arbitrary agent query reading `core`/`app` directly. Its `raw`/`prep` reads resolve differently again, through the hand-written `INTERNAL_CRITICAL` map with every other column passing through, because those schemas have no per-column registry to trace back to.)
+Report column classification is **declared, not lineage-derived** ([ADR-013](../decisions/013-report-classification-declared.md)). SQLMesh deploys each report view as a `SELECT * FROM <internal physical table>` pointer, so lineage on the deployed view body classifies the pointer (not the logic) and would leak; and provenance ≠ sensitivity for derived columns (a z-score of an amount is `AGGREGATE`, not `TXN_AMOUNT`). Reports are a fixed, first-party surface known at design time, so each declares every column's `DataClass` on its `OutputColumn` — on the same footing as the `CLASSIFICATION` registry that declares `core`/`app` base truth. A scenario test (`tests/scenarios/test_reports_classification.py`) asserts the declared map covers the real built view's columns and that `account_id` stays CRITICAL. (`sql_query` keeps using lineage — its correct home: an arbitrary agent query reading `core`/`app` directly. Its `raw`/`prep` reads resolve differently again, through the hand-written `INTERNAL_CRITICAL` map with every other column passing through, because those schemas have no per-column registry to trace back to.)
 
 The six in-tree view-backed reports — `core:cash_flow`, `core:spending_trend`,
 `core:recurring_subscriptions`, `core:merchant_activity`, `core:large_transactions`, and
@@ -681,137 +682,36 @@ Providers hold credentials (bank OAuth tokens, broker API keys) and write into t
 
 The trust posture: providers are reviewed and maintained in-tree, ship as signed releases with MoneyBin Core, and never run third-party code holding user credentials. AI-drafted PRs are encouraged (see [§AI-drafted PR scaffolder](#ai-drafted-pr-scaffolder)) — the drafter accelerates contribution; the human merge gate stays tight.
 
-### The Provider Protocol
+### What a provider is
 
-Every provider implements a shared Protocol. The Protocol replaces the audit-identified split between `extractors/` (file-based) and `loaders/` (sync-response-based) — every provider is an extractor regardless of input shape.
+A provider has no shared base class or interface. Sources arrive too differently
+for one `extract()` signature: a bank file loads in one step, a spreadsheet or
+PDF can stop to ask a question first, and a sync delivery also carries removals
+and receipts. An earlier `Provider` Protocol was never called by an import path
+and was removed; a shared interface needs a caller before it is written.
 
-```python
-# src/moneybin/extractors/_protocol.py
-from typing import Protocol, runtime_checkable
-from pathlib import Path
-from .types import ProviderSource, ExtractionResult, ProviderConfig
+What providers share is where their rows go. Each one lives in
+`src/moneybin/extractors/<source>/` and supplies:
 
+| Piece | Rule |
+|---|---|
+| `schema/raw_<source>_*.sql` | DDL for the source's `raw.<source>_*` tables, in the source's native shape |
+| `extractor.py` | A class that takes the caller's `Database` and writes through `Database.ingest_dataframe()`; it stamps the provenance columns its tables declare |
+| `config.py` | Only when the source has settings: a Pydantic model added to `ProvidersSettings` and read as `get_settings().providers.<source>` |
+| Staging and core models | `prep.stg_<source>__*` views, and a branch in each core model's `UNION ALL` |
 
-@runtime_checkable
-class Provider(Protocol):
-    """A data source that ingests external data into raw.<source>_* tables.
+### Registration
 
-    Providers are in-tree only. Third-party Provider packages are not supported.
-    See docs/specs/extension-contracts.md for the trust posture rationale.
-    """
+Two places name a provider explicitly:
 
-    name: str  # snake_case source identifier; matches raw.<name>_* prefix
-    source_type: str  # written into source_type column on every row
-    config: ProviderConfig  # Pydantic config model declared by the provider module
+1. Its `schema/` directory goes in `_PROVIDER_SCHEMA_DIRS` in
+   `src/moneybin/schema.py`. A test fails if an extractor ships a `.sql` file
+   that `schema.py` does not run.
+2. The service that owns the channel calls it: `ImportService` for files,
+   `SyncService` for synced deliveries.
 
-    def extract(self, source: ProviderSource) -> ExtractionResult:
-        """Extract data from the source into per-table DataFrames.
-
-        ProviderSource is a typed union: FilePath, SyncResponse, OAuthSession.
-        Each provider declares which shape(s) it accepts.
-
-        Returns a dict {raw_table_name: pl.DataFrame}; the framework writes
-        each DataFrame to its declared raw table via Database.ingest_dataframe(),
-        stamping every row with import_id, source_type, source_origin,
-        extracted_at, loaded_at.
-        """
-        ...
-
-    def schema_files(self) -> list[Path]:
-        """Return paths to the SQL DDL files defining raw.<name>_* tables.
-
-        Replaces the central src/moneybin/schema.py hardcoded list. The framework
-        enumerates schema_files() across all registered providers at init.
-        """
-        ...
-```
-
-**Supporting types** (defined in `src/moneybin/extractors/_types.py` — see Plan 1):
-
-```python
-# src/moneybin/extractors/_types.py
-from dataclasses import dataclass
-from pathlib import Path
-from typing import Any, TypeAlias
-import polars as pl
-from pydantic import BaseModel
-
-
-@dataclass(frozen=True, slots=True)
-class FilePath:
-    """A file on disk the provider reads (OFX, CSV, Parquet, etc.)."""
-
-    path: Path
-
-
-@dataclass(frozen=True, slots=True)
-class SyncResponse:
-    """A pre-fetched payload from a mediated sync provider (e.g., Plaid Hosted Link
-    delivers a SyncDataResponse via moneybin-sync)."""
-
-    payload: Any
-    job_id: str | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class OAuthSession:
-    """An authenticated OAuth session for direct-connect providers
-    (reserved for future `connect-*` providers per docs/specs/connect-gsheet.md)."""
-
-    access_token: str
-    refresh_token: str | None = None
-    expires_at: int | None = None  # epoch seconds
-
-
-ProviderSource: TypeAlias = FilePath | SyncResponse | OAuthSession
-ExtractionResult: TypeAlias = dict[str, pl.DataFrame]
-
-
-class ProviderConfig(BaseModel):
-    """Base class for per-provider Pydantic config models."""
-
-    model_config = {"extra": "forbid", "frozen": True}
-```
-
-Per-provider configuration follows a uniform pattern via Pydantic models declared next to each provider:
-
-```python
-# src/moneybin/extractors/ofx/config.py
-class OFXProviderConfig(ProviderConfig):
-    """Merged into MoneyBinSettings.providers.ofx at framework startup."""
-
-    encoding: str = "auto"
-    strict_validation: bool = False
-    # ... fields
-```
-
-Config models are merged into `MoneyBinSettings.providers.<name>` at startup, replacing the current split between `MoneyBinSettings.import_`, ad-hoc dataclasses, and per-provider settings.
-
-### Directory layout
-
-Providers live in `src/moneybin/extractors/<source>/`:
-
-```
-src/moneybin/extractors/<source>/
-├── __init__.py                          # exports the Provider class
-├── extractor.py                         # implements the Provider Protocol
-├── config.py                            # Pydantic config model
-├── schema/
-│   ├── raw_<source>_transactions.sql
-│   └── raw_<source>_accounts.sql
-├── tests/
-│   ├── fixtures/                        # YAML per project convention
-│   └── test_extractor.py
-└── README.md
-```
-
-Existing extractors (OFX, Plaid, tabular) migrate to this shape as part of pre-launch surgical work. The `loaders/` directory is collapsed into `extractors/<name>/` — every provider is unified under one location regardless of input shape. (The W2 PDF-extraction provider was cut from M3H scope; tax-data ingestion will be re-designed as part of the broader tax-domain work.)
-
-### Registration: filesystem discovery
-
-Unlike packages and reports (entry-points-discovered for pluggability), providers are **filesystem-discovered**: the framework scans `src/moneybin/extractors/*/` at startup, looks for a `Provider`-compatible class, and registers each one.
-
-This is appropriate because providers are in-tree only — there's no future "pip install moneybin-bank-acme" path. Entry-points buy nothing; filesystem scan is simpler and signals correctly that providers are part of MoneyBin Core, not extensions.
+There is no discovery step, because providers are in-tree only and there is no
+future "pip install moneybin-bank-acme" path.
 
 ### AI-drafted PR scaffolder
 
@@ -840,7 +740,7 @@ Same tier names; different evidence by extension type. Each row in the tables be
 
 | Tier | Requirement |
 |---|---|
-| **Bronze** | View compiles; `@report` runner introspects cleanly (docstring summary + at least one `Examples:` entry; first param `db`, rest keyword-only); report-catalog entry registers with complete metric semantics; **declares a complete `classes` column→DataClass map** covering every column the view exposes (the privacy contract — [ADR-013](../decisions/013-report-classification-declared.md); an undeclared column fails closed, and the real-views classification test enforces completeness) |
+| **Bronze** | View compiles; `@report` runner introspects cleanly (docstring summary + at least one `Examples:` entry; first param `db`, rest keyword-only); report-catalog entry registers with complete metric semantics; **declares a complete `columns` tuple**, each `OutputColumn` naming its `DataClass`, covering every column the view exposes (the privacy contract — [ADR-013](../decisions/013-report-classification-declared.md); an undeclared column fails closed, and the real-views classification test enforces completeness) |
 | **Silver** | Fixture-based tests verifying view shape; example queries in the runner's `Examples:` section; runner docstring `Args:` describes every parameter's semantics and the summary states the question(s) the report answers (2-3 sample invocations) |
 | **Gold** | Signed-publisher tied; performance benchmark documented (e.g., "<2s against 100k transactions"); `docs/guides/reports/<name>.md` user guide covers when-to-use, parameter combinations, sample output, MCP/CLI usage examples |
 | **Platinum** | Regression fixtures spanning at least one schema version; explicit schema-drift handling; documentation extended with cross-references to related reports, anti-patterns, composition examples, forward-compatible with future UI / MCP App component slot |
@@ -858,7 +758,7 @@ Same tier names; different evidence by extension type. Each row in the tables be
 
 | Tier | Requirement |
 |---|---|
-| **Bronze** | Implements `Provider` Protocol; basic happy-path test against fixture data; `schema_files()` return valid DDL |
+| **Bronze** | Raw tables created from the provider's `schema/` directory; basic happy-path test against fixture data |
 | **Silver** | Error-case tests (auth failures, schema drift, partial data); fixture corpus covers historical bank quirks; documented in `docs/guides/data-import.md` |
 | **Gold** | Named code owner; signed releases (MoneyBin Core's release pipeline signs all in-tree providers); provider data-freshness and integrity checks; per-provider section in `docs/guides/data-import.md` covering auth setup, known bank quirks, troubleshooting |
 | **Platinum** | Scenario-test coverage; schema-drift alarm (provider notifies framework when bank changes export format); regression fixtures across multiple bank-format eras; full migration/troubleshooting reference covering historical format eras |
@@ -968,7 +868,6 @@ src/moneybin/scaffolders/templates/
 │   └── README.md.j2
 └── provider/
     ├── extractor.py.j2
-    ├── config.py.j2
     └── schema/raw_example_transactions.sql.j2
 ```
 
@@ -994,10 +893,7 @@ Items required to make the contracts in this spec describable cleanly. These lan
 
 | Item | Scope | Effort estimate |
 |---|---|---|
-| Define `Provider` Protocol + types module | New file `src/moneybin/extractors/_protocol.py`; codifies existing extractor shape | ~1 day |
 | Migrate OFX, Plaid, tabular to `extractors/<name>/` layout | Collapse `loaders/` into `extractors/<name>/`; update imports across codebase | ~2-3 days |
-| Per-provider Pydantic config models | Each provider exports its config; merge into `MoneyBinSettings.providers.<name>` | ~1-2 days |
-| Decentralize `schema.py` 38-file list | Per-provider `schema_files()` enumeration; framework iterates registered providers | ~1 day |
 | Build `moneybin_package.yaml` parser + validator | Pydantic models for manifest + capability declarations | ~2-3 days |
 | Build entry-points-based package discovery + registration | Framework scans `moneybin.packages` entry points; loads each manifest; calls `register()` | ~2-3 days |
 | Build prefix-discipline validator | Registration-time check that SQL writes match declared prefix | ~1-2 days |

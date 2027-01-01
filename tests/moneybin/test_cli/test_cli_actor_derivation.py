@@ -101,11 +101,8 @@ def _audit_actors(command: Command, command_path: str) -> set[str]:
     """Every actor string this command can write, from every audit site it reaches.
 
     Follows calls into module-level helpers rather than reading the callback
-    alone. ``transactions/review.py`` puts both its guard and its render inside
-    a shared ``_print_status``, so a callback-only scan saw neither and left a
-    real split — ``moneybin transactions review`` auditing successes as
-    ``cli.review`` and failures as ``cli.transactions_review`` — outside every
-    check here.
+    alone. ``review.py`` puts both its guard and its render inside
+    ``_print_status``, so a callback-only scan would see neither.
 
     A bare site contributes the derived actor, an annotated one its literal, and
     a site whose ``cli_actor`` is a pass-through variable contributes nothing:
@@ -163,7 +160,7 @@ def _declared_actors(command: Command) -> set[str]:
     """Literal ``cli_actor=`` strings passed inside a command's own body.
 
     Reads the callback's source, so an actor threaded through a shared helper
-    (``transactions/review.py``) is deliberately invisible — only what the
+    (``review.py``) is deliberately invisible — only what the
     command itself declares counts as its declared identity.
     """
     callback = command.callback
@@ -201,7 +198,6 @@ _LEGACY_ACTOR_DIVERGENCES: frozenset[tuple[str, str]] = frozenset({
     ("moneybin refresh", "refresh_command"),
     ("moneybin system doctor", "doctor_command"),
     ("moneybin transactions categorize assist", "categorize_assist"),
-    ("moneybin transactions categorize auto review", "categorize_auto_review"),
     ("moneybin transactions categorize auto rules", "categorize_auto_rules"),
     ("moneybin transactions categorize auto stats", "categorize_auto_stats"),
     ("moneybin transactions categorize commit", "categorize_commit"),
@@ -214,10 +210,9 @@ _LEGACY_ACTOR_DIVERGENCES: frozenset[tuple[str, str]] = frozenset({
     ("moneybin transactions categorize rules create", "rules_create"),
     ("moneybin transactions categorize rules delete", "rules_delete"),
     ("moneybin transactions categorize rules list", "rules_list"),
+    ("moneybin transactions categorize rules set", "rules_set"),
     ("moneybin transactions categorize run", "categorize_run"),
     ("moneybin transactions categorize stats", "categorize_stats"),
-    ("moneybin transactions matches history", "matches_history"),
-    ("moneybin transactions matches pending", "matches_pending"),
 })
 
 #: The one command that reaches two audit identities by design.
@@ -269,10 +264,9 @@ def test_failure_and_success_audit_one_command_under_one_name() -> None:
     disguises it, because the derived failure row looks authoritative where
     `cli.unknown` was visibly unattributed. A command whose success path uses a
     name the derivation cannot produce must therefore pass that same name to
-    `handle_cli_errors` — including the ones that reach it through an alias
-    (`sync connect` running `sync_link`'s body) or a shared helper
-    (`transactions review`), which is why this walks helpers rather than
-    reading each callback alone.
+    `handle_cli_errors` — including the ones that reach it through a shared
+    helper (`review`), which is why this walks helpers rather than reading each
+    callback alone.
     """
     split: set[tuple[str, str]] = set()
     compared = 0
@@ -453,6 +447,7 @@ def test_import_completion_keeps_the_calling_commands_audit_actor(
             file_type="tabular",
             transactions=1,
             import_id="example",
+            outcome="imported",
         )
     )
     outcomes: list[Exception | ImportResult] = [completion]

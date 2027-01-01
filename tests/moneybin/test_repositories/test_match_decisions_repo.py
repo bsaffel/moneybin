@@ -16,9 +16,6 @@ import pytest
 from moneybin.database import Database
 from moneybin.repositories.match_decisions_repo import MatchDecisionsRepo
 from tests.moneybin.test_repositories.conftest import audit_rows_for as _audit_rows_for
-from tests.moneybin.test_repositories.conftest import metric_for
-
-_metric = metric_for("match_decisions")
 
 
 def _insert(repo: MatchDecisionsRepo, **overrides: Any) -> Any:
@@ -44,7 +41,6 @@ def _insert(repo: MatchDecisionsRepo, **overrides: Any) -> Any:
 
 def test_insert_writes_row_and_audit_row(db: Database) -> None:
     repo = MatchDecisionsRepo(db)
-    before_metric = _metric("match_decision.insert")
 
     event = _insert(repo)
     assert event.target_id == "m0000000001"
@@ -68,8 +64,6 @@ def test_insert_writes_row_and_audit_row(db: Database) -> None:
     # doubly-encoded string).
     assert after_json["match_signals"]["date_distance"] == 0
     assert actor == "system"
-
-    assert _metric("match_decision.insert") - before_metric == 1.0
 
 
 def test_insert_records_parent_audit_id(db: Database) -> None:
@@ -199,67 +193,30 @@ def test_insert_rolls_back_when_audit_raises(db: Database) -> None:
     assert rows == []
 
 
-def _statuses(db: Database) -> dict[str, str]:
-    return {
-        r[0]: r[1]
-        for r in db.conn.execute(
-            "SELECT match_id, match_status FROM app.match_decisions"
-        ).fetchall()
-    }
-
-
-def test_accept_ids_leaves_other_pending_matches_and_audits_each(db: Database) -> None:
+def test_undoing_an_automatic_merge_keeps_its_row_as_reversed(db: Database) -> None:
+    """The row is the only record that the pair was taken apart; redo restores it."""
     repo = MatchDecisionsRepo(db)
-    _insert(repo, match_id="d1", match_status="pending")
-    _insert(repo, match_id="d2", match_status="pending")
-    _insert(
-        repo,
-        match_id="t1",
-        match_status="pending",
-        match_type="transfer",
-        match_tier=None,
-        account_id_b="acct2",
-    )
+    inserted = _insert(repo, match_status="accepted")
 
-    flipped = repo.accept_ids(("d1", "d2"), decided_by="user", actor="cli")
+    undone = repo.undo_event(inserted, actor="mcp")
 
-    # The ids name exactly the accepted rows; the transfer is untouched. Asserted as
-    # a set rather than a length because the caller uses them to ask which of
-    # its own rows survived the reconciliation — a right-sized wrong list would
-    # answer that question wrongly and still pass a count check.
-    assert set(flipped) == {"d1", "d2"}
-    assert _statuses(db) == {"d1": "accepted", "d2": "accepted", "t1": "pending"}
+    assert undone is not None and undone.after_value is not None
+    assert undone.after_value["match_status"] == "reversed"
+    assert undone.after_value["reversed_by"] == "user"
+    assert _status(db) == [("reversed", True)]
 
-    # each acceptance emitted its own audited update_status row (Invariant 10).
-    updates = db.conn.execute(
-        "SELECT COUNT(*) FROM app.audit_log WHERE action = 'match_decision.update_status'"
-    ).fetchone()
-    assert updates is not None and updates[0] == 2
+    repo.undo_event(undone, actor="mcp")
+    assert _status(db) == [("accepted", False)]
 
 
-def test_accept_ids_refuses_stale_member_before_any_write(db: Database) -> None:
-    """Exact-id acceptance is atomic even when a later id has gone terminal."""
+def test_undoing_a_proposal_removes_it(db: Database) -> None:
+    """Nobody decided it, so there is nothing to remember."""
     repo = MatchDecisionsRepo(db)
-    _insert(repo, match_id="first", match_status="pending")
-    _insert(repo, match_id="second", match_status="rejected")
-
-    with pytest.raises(ValueError, match="every match must still be pending"):
-        repo.accept_ids(("first", "second"), decided_by="user", actor="cli")
-
-    assert _statuses(db) == {"first": "pending", "second": "rejected"}
-    updates = db.conn.execute(
-        "SELECT COUNT(*) FROM app.audit_log "
-        "WHERE action = 'match_decision.update_status'"
-    ).fetchone()
-    assert updates == (0,)
+    repo.undo_event(_insert(repo, match_status="pending"), actor="mcp")
+    assert _status(db) == []
 
 
-def test_accept_ids_refuses_missing_member_before_any_write(db: Database) -> None:
-    """A deletion between preview and write cannot partially accept the batch."""
-    repo = MatchDecisionsRepo(db)
-    _insert(repo, match_id="first", match_status="pending")
-
-    with pytest.raises(ValueError, match="every match must still be pending"):
-        repo.accept_ids(("first", "missing"), decided_by="user", actor="cli")
-
-    assert _statuses(db) == {"first": "pending"}
+def _status(db: Database) -> list[tuple[str, bool]]:
+    return db.execute(
+        "SELECT match_status, reversed_at IS NOT NULL FROM app.match_decisions"
+    ).fetchall()

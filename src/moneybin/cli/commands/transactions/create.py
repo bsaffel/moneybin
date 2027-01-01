@@ -11,6 +11,7 @@ import logging
 
 import typer
 
+from moneybin.cli.filters import required_account_option
 from moneybin.cli.output import (
     OutputFormat,
     currency_label,
@@ -41,7 +42,7 @@ logger = logging.getLogger(__name__)
 def transactions_create(
     amount: str = typer.Argument(..., help="Signed decimal amount (negative=expense)"),
     description: str = typer.Argument(..., help="Transaction description"),
-    account: str = typer.Option(..., "--account", help="Account name, handle or id"),
+    account: str = required_account_option,
     date: str | None = typer.Option(
         None, "--date", help="Transaction date YYYY-MM-DD (defaults to today)"
     ),

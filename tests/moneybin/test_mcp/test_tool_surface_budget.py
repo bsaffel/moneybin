@@ -131,10 +131,10 @@ _REPLACED_TOOL_NAME_COHORTS = {
 # tool in the cohort. The per-tool comments below predate that shift and still
 # describe the prose growth that earned each figure.
 _CANONICAL_CARRYING_WEIGHT_BYTES = {
-    "system_status": (921, 2_728),
+    "system_status": (1_117, 2_728),
     "system_audit": (770, 1_961),
-    "accounts": (882, 2_244),
-    "accounts_balances": (1_177, 2_790),
+    "accounts": (966, 2_244),
+    "accounts_balances": (1_316, 2_790),
     # Grew 116 bytes when display conversion gave the holdings total a currency
     # to be denominated in: `data.total_market_value` is now published across
     # currencies, so the description has to say which unit it is in and when it
@@ -156,8 +156,10 @@ _CANONICAL_CARRYING_WEIGHT_BYTES = {
     # came back out when `source_overlap` left `valuation_status`: unreconciled
     # rows now publish their figures, so the description names
     # `reconciliation_status` and the three views it marks instead.
-    "investments": (1_785, 4_913),
-    "transactions": (1_311, 2_384),
+    "investments": (2_141, 4_913),
+    # 175 bytes for several accounts and categories and the uncategorized filter,
+    # which `moneybin transactions list` already offered.
+    "transactions": (1_750, 2_384),
     "transactions_categorize_rules": (605, 319),
     # Grew 244 bytes for the rule-conflict queue: one more `kind` enum member
     # plus the sentence saying what that queue holds. A caller who cannot read
@@ -181,13 +183,15 @@ _CANONICAL_CARRYING_WEIGHT_BYTES = {
     # (`system_audit_undo(operation_id=...)`): the docs scanner requires keyword
     # arguments in every public call example, and the generated MCP reference
     # makes each description public text.
-    "accounts_balance_assert": (1_455, 1_681),
+    # Plus `notes`: how to keep, replace and clear a note, which the replaced
+    # tools could not do without erasing it silently.
+    "accounts_balance_assert": (1_614, 1_681),
     "transactions_annotate": (3_490, 3_659),
     # Plus the conflict refusal: a target claiming an active rule's matcher
     # under a different category fails the *whole* batch with
     # `taxonomy_rule_conflict`. An agent that reads the refusal as a partial
     # failure retries the batch instead of opening the conflict queue.
-    "transactions_categorize_rules_set": (3_332, 2_672),
+    "transactions_categorize_rules_set": (3_375, 2_672),
     # The one cohort whose candidate now costs more than the four tools it
     # replaced (5,054 vs 2,568). The overrun includes disclosures the replaced
     # tools never owed. First: accepting a match can reverse a transfer the
@@ -226,61 +230,11 @@ _CANONICAL_CARRYING_WEIGHT_BYTES = {
     # description naming the item, its three states, the same-batch category,
     # the follow-through counts, and the table it writes, so an agent maps a
     # reviews(kind="source_categories") row without opening another tool.
-    "taxonomy_set": (5_432, 3_227),
+    #
+    # 78 bytes saying a merchant_id edits that mapping in place and keeps omitted
+    # fields, so an agent does not delete and recreate it.
+    "taxonomy_set": (5_510, 3_227),
     "privacy_consent_set": (1_248, 2_190),
-}
-
-_STANDARD_CALLBACK_NAMES = {
-    "system_status": "system_status_coarse",
-    "system_audit": "system_audit_coarse",
-    "system_audit_undo": "system_audit_undo",
-    "profile": "profile",
-    "profile_set": "profile_set",
-    "reports": "reports",
-    "accounts": "accounts_coarse",
-    "accounts_set": "accounts_set",
-    "accounts_balances": "accounts_balances_coarse",
-    "accounts_balance_assert": "accounts_balance_assert_coarse",
-    "accounts_links_run": "accounts_links_run",
-    "investments": "investments_coarse",
-    "investments_record": "investments_record",
-    "investments_securities_set": "investments_securities_set",
-    "investments_lots_select": "investments_lots_select",
-    "transactions": "transactions_coarse",
-    "transactions_create": "transactions_create",
-    "transactions_annotate": "transactions_annotate_coarse",
-    "transactions_categorize_assist": "transactions_categorize_assist",
-    "transactions_categorize_commit": "transactions_categorize_commit",
-    "transactions_categorize_run": "transactions_categorize_run",
-    "transactions_categorize_rules": "transactions_categorize_rules_coarse",
-    "transactions_categorize_rules_set": ("transactions_categorize_rules_set_coarse"),
-    "reviews": "reviews_coarse",
-    "reviews_decide": "reviews_decide_coarse",
-    "identity_links_decide": "identity_links_decide_coarse",
-    "taxonomy": "taxonomy_coarse",
-    "taxonomy_set": "taxonomy_set_coarse",
-    "import_files": "import_files_coarse",
-    "import_preview": "import_preview_coarse",
-    "import_confirm": "import_confirm_coarse",
-    "import_status": "import_status_coarse",
-    "import_revert": "import_revert_coarse",
-    "import_inbox_sync": "import_inbox_sync_coarse",
-    "import_labels_set": "import_labels_set_coarse",
-    "sync_link": "sync_link_coarse",
-    "sync_status": "sync_status_coarse",
-    "sync_pull": "sync_pull_coarse",
-    "sync_disconnect": "sync_disconnect",
-    "gsheet": "gsheet_coarse",
-    "gsheet_connect": "gsheet_connect_coarse",
-    "gsheet_pull": "gsheet_pull_coarse",
-    "gsheet_disconnect": "gsheet_disconnect_coarse",
-    "export_run": "export_run",
-    "exports_set": "exports_set",
-    "privacy": "privacy_coarse",
-    "privacy_consent_set": "privacy_consent_set_coarse",
-    "refresh_run": "refresh_run",
-    "sql_query": "sql_query",
-    "sql_schema": "sql_schema",
 }
 
 # The declared counts live in `moneybin.mcp.surface` because `mcp install` cites them
@@ -528,9 +482,8 @@ async def test_live_tools_preserve_callback_schema_annotation_and_actor_identity
         callback = closure["fn"]
         callbacks.append(callback)
 
-        assert callback.__name__ == _STANDARD_CALLBACK_NAMES[name]
-        actor = closure["privacy_actor"] or callback.__name__
-        assert actor == name
+        # The function name is the audit actor, so it must be the tool name.
+        assert callback.__name__ == name
         assert set(tool.parameters["properties"]) == set(
             inspect.signature(callback).parameters
         )

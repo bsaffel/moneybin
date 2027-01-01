@@ -19,6 +19,7 @@ Tier derivation summary:
   - ``SystemStatusWriter``          → Tier.LOW (RECORD_ID + TXN_TYPE + TIMESTAMP_OBSERVABILITY)
   - ``SystemStatusReader``          → Tier.LOW (RECORD_ID + TXN_TYPE)
   - ``SystemStatusDatabaseConnectionsInfo`` → Tier.LOW (composition only)
+  - ``SystemStatusProfileInfo``     → Tier.LOW (RECORD_ID + TXN_TYPE)
   - ``SystemStatusBuildInfo``       → Tier.LOW (AGGREGATE + RECORD_ID)
   - ``SystemStatusPayload``         → Tier.LOW (no DESCRIPTION fields)
   - ``ExportsStatus``               → Tier.MEDIUM (destination name = USER_NOTE)
@@ -43,6 +44,7 @@ from moneybin.privacy.taxonomy import DataClass
 from moneybin.protocol.row_set import NO_ROW_SET, row_set
 
 if TYPE_CHECKING:
+    from moneybin.errors import RecoveryAction
     from moneybin.services.audit_service import AuditEvent
 
 # ---------------------------------------------------------------------------
@@ -218,6 +220,19 @@ class SystemStatusDatabaseConnectionsInfo:
 
 
 @dataclass(frozen=True, slots=True)
+class SystemStatusProfileInfo:
+    """Which profile every number in the overview came from.
+
+    Carries no path: the database's location would show the AI host the user's
+    home folder name.
+    """
+
+    name: Annotated[str, DataClass.RECORD_ID]
+    # None only when a held lock kept the data from being read.
+    kind: Annotated[Literal["sample", "mixed", "personal"] | None, DataClass.TXN_TYPE]
+
+
+@dataclass(frozen=True, slots=True)
 class SystemStatusBuildInfo:
     """Which build of MoneyBin this server process is actually running.
 
@@ -249,6 +264,7 @@ class SystemStatusBuildInfo:
 class SystemStatusPayload:
     """Payload for ``system_status`` — data inventory snapshot."""
 
+    profile: SystemStatusProfileInfo
     accounts: SystemStatusAccountsInfo
     transactions: SystemStatusTransactionsInfo
     # Per-queue blocks published before ``reviews.queues`` listed every queue.
@@ -612,6 +628,17 @@ class RecoveryActionPayload:
     # `confidence` (consistent with the error envelope's recovery_actions).
     confidence: Annotated[str, DataClass.AGGREGATE]
     idempotent: Annotated[bool, DataClass.TXN_TYPE]
+
+    @classmethod
+    def from_action(cls, action: RecoveryAction) -> RecoveryActionPayload:
+        """Label one recovery action's fields."""
+        return cls(
+            tool=action.tool,
+            arguments=action.arguments,
+            rationale=action.rationale,
+            confidence=action.confidence,
+            idempotent=action.idempotent,
+        )
 
 
 @row_set(NO_ROW_SET)

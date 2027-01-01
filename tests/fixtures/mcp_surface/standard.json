@@ -1,5 +1,5 @@
 {
-  "sha256": "6b3da3203143f62afea325e0bd953580b837a64a50377019c2305c9dd14851d7",
+  "sha256": "1fd6b0ddd8df71b7469e73d68e955c541ff54519dbce67372abc2e4c3cb3e58f",
   "tool_count": 50,
   "tools": [
     {
@@ -29,7 +29,8 @@
                   "type": "null"
                 }
               ],
-              "default": null
+              "default": null,
+              "description": "Account name, handle or id"
             },
             "cursor": {
               "anyOf": [
@@ -42,8 +43,9 @@
               ],
               "default": null
             },
-            "include_closed": {
+            "include_archived": {
               "default": false,
+              "description": "Include archived items",
               "type": "boolean"
             },
             "limit": {
@@ -79,11 +81,11 @@
         "title": "Accounts"
       },
       "description_bytes": 213,
-      "input_schema_bytes": 463,
+      "input_schema_bytes": 547,
       "name": "accounts",
       "other_bytes": 70,
       "output_schema_bytes": 0,
-      "total_bytes": 882
+      "total_bytes": 966
     },
     {
       "annotation_bytes": 89,
@@ -99,7 +101,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Declare a manual balance assertion present or absent for one resolved account and date. Present requires amount and upserts app.balance_assertions; absent forbids amount, requires exact payload-bound confirmation, and hard-deletes the assertion. Repeat an unchanged target state returns mutation_nothing_to_do. Reverse a mutation with system_audit_undo(operation_id=...). Amounts are positions in the currency named by summary.display_currency.",
+        "description": "Declare a manual balance assertion present or absent for one resolved account and date. Present requires amount and upserts app.balance_assertions; omitted notes keep the existing note and \"\" clears it. Absent forbids amount and notes, requires exact payload-bound confirmation, and hard-deletes the assertion. Repeat an unchanged target state returns mutation_nothing_to_do. Reverse a mutation with system_audit_undo(operation_id=...). Amounts are positions in the currency named by summary.display_currency.",
         "inputSchema": {
           "additionalProperties": false,
           "allOf": [
@@ -141,6 +143,11 @@
                     {
                       "required": [
                         "amount"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "notes"
                       ]
                     }
                   ]
@@ -189,6 +196,17 @@
               ],
               "default": null
             },
+            "notes": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
             "state": {
               "default": "present",
               "enum": [
@@ -207,12 +225,12 @@
         "name": "accounts_balance_assert",
         "title": "Accounts Balance Assert"
       },
-      "description_bytes": 444,
-      "input_schema_bytes": 775,
+      "description_bytes": 509,
+      "input_schema_bytes": 867,
       "name": "accounts_balance_assert",
       "other_bytes": 100,
       "output_schema_bytes": 0,
-      "total_bytes": 1455
+      "total_bytes": 1614
     },
     {
       "annotation_bytes": 89,
@@ -241,7 +259,8 @@
                   "type": "null"
                 }
               ],
-              "default": null
+              "default": null,
+              "description": "Account name, handle or id"
             },
             "as_of": {
               "anyOf": [
@@ -276,7 +295,8 @@
                   "type": "null"
                 }
               ],
-              "default": null
+              "default": null,
+              "description": "End date YYYY-MM-DD, inclusive"
             },
             "limit": {
               "default": 100,
@@ -293,7 +313,8 @@
                   "type": "null"
                 }
               ],
-              "default": null
+              "default": null,
+              "description": "Start date YYYY-MM-DD, inclusive"
             },
             "threshold": {
               "anyOf": [
@@ -331,11 +352,11 @@
         "title": "Accounts Balances"
       },
       "description_bytes": 237,
-      "input_schema_bytes": 716,
+      "input_schema_bytes": 855,
       "name": "accounts_balances",
       "other_bytes": 88,
       "output_schema_bytes": 0,
-      "total_bytes": 1177
+      "total_bytes": 1316
     },
     {
       "annotation_bytes": 91,
@@ -1726,7 +1747,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Import one or more files. When a file's account identity is unresolved it imports nothing and returns account proposals whose source_account_key is masked; answer with account_bindings={ref: account or \"new\"}, where ref is a proposal's proposal_ref (@0 is the file's first source account), and name a new one with account_metadata={ref: {\"account_name\": ...}}. A completed import runs the refresh cascade, whose match step can reverse a transfer the user already accepted: `transfers_retired` counts those, and system_audit_undo(operation_id=...) restores them. PDFs needing AI help send nothing until the person consents: MoneyBin returns one consent_request, or prompts the person directly. Relay its risk_statement verbatim; only on a yes repeat with confirmation_token, which covers that request only. Consented PDFs return a preview_id for import_confirm.",
+        "description": "Import files. Unresolved accounts pause that file. Retry pending files with account_bindings_by_path={path: {proposal_ref: name, handle, id or \"new\"}}. Use each file's own refs (@0 is first), never last four. For one file use account_bindings={proposal_ref: choice} instead, optionally with account_metadata={proposal_ref: {\"account_name\": ...}} to name a new account. Refresh can reverse accepted transfers. `transfers_retired` counts them and system_audit_undo(operation_id=...) restores them. PDFs needing AI help send nothing until the person consents: MoneyBin returns one consent_request, or prompts the person directly. Relay its risk_statement verbatim; only on a yes repeat with confirmation_token, which covers that request only. Consented PDFs return a preview_id for import_confirm.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -1735,6 +1756,23 @@
                 {
                   "additionalProperties": {
                     "type": "string"
+                  },
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "account_bindings_by_path": {
+              "anyOf": [
+                {
+                  "additionalProperties": {
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "type": "object"
                   },
                   "type": "object"
                 },
@@ -1795,12 +1833,12 @@
         "name": "import_files",
         "title": "Import Files"
       },
-      "description_bytes": 860,
-      "input_schema_bytes": 585,
+      "description_bytes": 794,
+      "input_schema_bytes": 755,
       "name": "import_files",
       "other_bytes": 78,
       "output_schema_bytes": 0,
-      "total_bytes": 1665
+      "total_bytes": 1769
     },
     {
       "annotation_bytes": 91,
@@ -1895,11 +1933,22 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Persist an exact, expiring staged-import preview. For a tabular file, mapping={destination_field: source_column} corrects the detected column mapping \u2014 it merges onto the proposal rather than replacing it, so name only the fields to change. Destinations are transaction_date, description, and either amount or the debit_amount/credit_amount pair (never both shapes). A staged preview is immutable, so this is the only place to correct a mapping; import_confirm ratifies the preview unchanged. A PDF needing AI help first returns ai_assistance_required: nothing is sent until the person consents. Show them consent_request.risk_statement verbatim; only on a yes repeat with confirmation_token, which covers that request only. Only the account numbers, routing numbers and SSNs MoneyBin identified are redacted.",
+        "description": "Persist an exact, expiring staged-import preview. For a tabular file, mapping={destination_field: source_column} corrects only the fields it names. Destinations are transaction_date, description, and either amount or the debit_amount/credit_amount pair (never both shapes). sheet picks a workbook's sheet (see data.other_sheets), date_format is a strptime string, and number_format says how amounts are written. import_confirm ratifies the preview unchanged, so correct any of these here. A PDF needing AI help first returns ai_assistance_required: nothing is sent until the person consents. Show them consent_request.risk_statement verbatim; only on a yes repeat with confirmation_token, which covers that request only. Only the account numbers, routing numbers and SSNs MoneyBin identified are redacted. outcome, row_count and row_kind predict the import (in error.details on refusal).",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
             "confirmation_token": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "date_format": {
               "anyOf": [
                 {
                   "type": "string"
@@ -1927,6 +1976,23 @@
               ],
               "default": null
             },
+            "number_format": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "us",
+                    "european",
+                    "swiss_french",
+                    "zero_decimal"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
             "omit_fields": {
               "anyOf": [
                 {
@@ -1934,6 +2000,17 @@
                     "type": "string"
                   },
                   "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "sheet": {
+              "anyOf": [
+                {
+                  "type": "string"
                 },
                 {
                   "type": "null"
@@ -1950,12 +2027,12 @@
         "name": "import_preview",
         "title": "Import Preview"
       },
-      "description_bytes": 811,
-      "input_schema_bytes": 410,
+      "description_bytes": 887,
+      "input_schema_bytes": 686,
       "name": "import_preview",
       "other_bytes": 82,
       "output_schema_bytes": 0,
-      "total_bytes": 1444
+      "total_bytes": 1793
     },
     {
       "annotation_bytes": 90,
@@ -2202,7 +2279,8 @@
                   "type": "null"
                 }
               ],
-              "default": null
+              "default": null,
+              "description": "Account name, handle or id"
             },
             "cursor": {
               "anyOf": [
@@ -2225,7 +2303,8 @@
                   "type": "null"
                 }
               ],
-              "default": null
+              "default": null,
+              "description": "End date YYYY-MM-DD, inclusive"
             },
             "limit": {
               "default": 100,
@@ -2252,12 +2331,40 @@
                   "type": "null"
                 }
               ],
-              "default": null
+              "default": null,
+              "description": "Security ticker, CUSIP, ISIN, name or id"
             },
             "start": {
               "anyOf": [
                 {
                   "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Start date YYYY-MM-DD, inclusive"
+            },
+            "term": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "short",
+                    "long"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "type": {
+              "anyOf": [
+                {
                   "type": "string"
                 },
                 {
@@ -2284,11 +2391,11 @@
         "title": "Investments"
       },
       "description_bytes": 898,
-      "input_schema_bytes": 672,
+      "input_schema_bytes": 1028,
       "name": "investments",
       "other_bytes": 76,
       "output_schema_bytes": 0,
-      "total_bytes": 1785
+      "total_bytes": 2141
     },
     {
       "annotation_bytes": 90,
@@ -3857,7 +3964,7 @@
           "openWorldHint": true,
           "readOnlyHint": false
         },
-        "description": "Read global health, one link session, or advance one device-login session.",
+        "description": "Read connection and encrypted delivery readiness, inspect one link session, or advance one device-login session.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -3889,12 +3996,12 @@
         "name": "sync_status",
         "title": "Sync Status"
       },
-      "description_bytes": 74,
+      "description_bytes": 112,
       "input_schema_bytes": 214,
       "name": "sync_status",
       "other_bytes": 76,
       "output_schema_bytes": 0,
-      "total_bytes": 500
+      "total_bytes": 538
     },
     {
       "annotation_bytes": 89,
@@ -4025,7 +4132,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Return selected operator status sections. Sections cover overview inventory, integrity doctor checks, categorization coverage, and export readiness. detail='full' deepens the doctor scan and includes auto-categorization health. overview.build names the version and commit this server is running; cite it before concluding that live behavior contradicts the code, because a long-lived process can predate the checkout.",
+        "description": "Return selected operator status sections. Sections cover overview inventory, integrity doctor checks, categorization coverage, and export readiness. detail='full' deepens the doctor scan and includes auto-categorization health. overview.profile names the profile this server is bound to and whether it holds sample, mixed or personal data; check it before writing or comparing with the CLI, whose active profile can differ. overview.build names the version and commit this server is running; cite it before concluding that live behavior contradicts the code, because a long-lived process can predate the checkout.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -4063,12 +4170,12 @@
         "name": "system_status",
         "title": "System Status"
       },
-      "description_bytes": 417,
+      "description_bytes": 613,
       "input_schema_bytes": 287,
       "name": "system_status",
       "other_bytes": 80,
       "output_schema_bytes": 0,
-      "total_bytes": 921
+      "total_bytes": 1117
     },
     {
       "annotation_bytes": 89,
@@ -4154,7 +4261,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Atomically declare category, merchant, and imported category-term target states. Categories are present, inactive, or absent; merchant mappings present or absent; imported terms (kind='source_category', listed by reviews(kind='source_categories')) present, mapped to a category that may be one the same batch creates, ignored, or absent. A changed term re-categorizes its transactions at once; results report categorized and recategorized. Terms are stored in app.category_source_map; every write is audited and undone with system_audit_undo(operation_id=...). The tool advertises maximum destructive risk and confirms only batches containing a resolved hard delete.",
+        "description": "Atomically declare category, merchant, and imported category-term target states. Categories are present, inactive, or absent; merchant mappings present (with merchant_id, edited in place: fields you omit are kept) or absent; imported terms (kind='source_category', listed by reviews(kind='source_categories')) present, mapped to a category that may be one the same batch creates, ignored, or absent. A changed term re-categorizes its transactions at once; results report categorized and recategorized. Terms are stored in app.category_source_map; every write is audited and undone with system_audit_undo(operation_id=...). The tool advertises maximum destructive risk and confirms only batches containing a resolved hard delete.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -4372,17 +4479,7 @@
                     "additionalProperties": false,
                     "allOf": [
                       {
-                        "if": {
-                          "properties": {
-                            "state": {
-                              "const": "present"
-                            }
-                          },
-                          "required": [
-                            "state"
-                          ]
-                        },
-                        "then": {
+                        "else": {
                           "properties": {
                             "canonical_name": {
                               "not": {
@@ -4398,6 +4495,18 @@
                           "required": [
                             "raw_pattern",
                             "canonical_name"
+                          ]
+                        },
+                        "if": {
+                          "properties": {
+                            "merchant_id": {
+                              "not": {
+                                "type": "null"
+                              }
+                            }
+                          },
+                          "required": [
+                            "merchant_id"
                           ]
                         }
                       },
@@ -4759,12 +4868,12 @@
         "name": "taxonomy_set",
         "title": "Taxonomy Set"
       },
-      "description_bytes": 666,
-      "input_schema_bytes": 4552,
+      "description_bytes": 728,
+      "input_schema_bytes": 4568,
       "name": "taxonomy_set",
       "other_bytes": 78,
       "output_schema_bytes": 0,
-      "total_bytes": 5432
+      "total_bytes": 5510
     },
     {
       "annotation_bytes": 89,
@@ -4780,25 +4889,32 @@
           "openWorldHint": false,
           "readOnlyHint": true
         },
-        "description": "Query operational transactions with exact cursor pagination. Filter by resolved account or merchant, date, category, amount, or text. Amounts use the accounting convention: negative = expense, positive = income; transfers exempt. Currency is named by summary.display_currency.",
+        "description": "Query operational transactions with exact cursor pagination. Filter by accounts or merchant (name or id), date, categories (exact top-level names), amount, text, or uncategorized (still needs a category). Amounts use the accounting convention: negative = expense, positive = income; transfers exempt. Currency is named by summary.display_currency.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
-            "account": {
+            "accounts": {
               "anyOf": [
                 {
-                  "type": "string"
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
                 },
                 {
                   "type": "null"
                 }
               ],
-              "default": null
+              "default": null,
+              "description": "Account name, handle or id"
             },
-            "category": {
+            "categories": {
               "anyOf": [
                 {
-                  "type": "string"
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
                 },
                 {
                   "type": "null"
@@ -4827,7 +4943,8 @@
                   "type": "null"
                 }
               ],
-              "default": null
+              "default": null,
+              "description": "End date YYYY-MM-DD, inclusive"
             },
             "limit": {
               "default": 100,
@@ -4846,7 +4963,8 @@
                   "type": "null"
                 }
               ],
-              "default": null
+              "default": null,
+              "description": "Highest signed amount, inclusive; expenses < 0"
             },
             "merchant": {
               "anyOf": [
@@ -4871,7 +4989,8 @@
                   "type": "null"
                 }
               ],
-              "default": null
+              "default": null,
+              "description": "Lowest signed amount, inclusive; expenses < 0"
             },
             "start": {
               "anyOf": [
@@ -4883,7 +5002,8 @@
                   "type": "null"
                 }
               ],
-              "default": null
+              "default": null,
+              "description": "Start date YYYY-MM-DD, inclusive"
             },
             "text": {
               "anyOf": [
@@ -4895,6 +5015,10 @@
                 }
               ],
               "default": null
+            },
+            "uncategorized": {
+              "default": false,
+              "type": "boolean"
             }
           },
           "type": "object"
@@ -4902,12 +5026,12 @@
         "name": "transactions",
         "title": "Transactions"
       },
-      "description_bytes": 276,
-      "input_schema_bytes": 821,
+      "description_bytes": 347,
+      "input_schema_bytes": 1189,
       "name": "transactions",
       "other_bytes": 78,
       "output_schema_bytes": 0,
-      "total_bytes": 1311
+      "total_bytes": 1750
     },
     {
       "annotation_bytes": 90,
@@ -5233,26 +5357,25 @@
                 }
               ],
               "default": null,
-              "description": "Only transactions in these accounts, by name, handle or id."
+              "description": "Account name, handle or id"
             },
-            "date_range": {
+            "end": {
               "anyOf": [
                 {
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "type": "object"
+                  "format": "date",
+                  "type": "string"
                 },
                 {
                   "type": "null"
                 }
               ],
               "default": null,
-              "description": "Dict with \"start\" and \"end\" keys (ISO date strings)."
+              "description": "End date YYYY-MM-DD, inclusive"
             },
             "limit": {
               "anyOf": [
                 {
+                  "minimum": 1,
                   "type": "integer"
                 },
                 {
@@ -5261,6 +5384,19 @@
               ],
               "default": null,
               "description": "Max records to return. Defaults to assist_default_batch_size (100)."
+            },
+            "start": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Start date YYYY-MM-DD, inclusive"
             }
           },
           "type": "object"
@@ -5269,11 +5405,11 @@
         "title": "Transactions Categorize Assist"
       },
       "description_bytes": 419,
-      "input_schema_bytes": 576,
+      "input_schema_bytes": 631,
       "name": "transactions_categorize_assist",
       "other_bytes": 126,
       "output_schema_bytes": 0,
-      "total_bytes": 1260
+      "total_bytes": 1315
     },
     {
       "annotation_bytes": 90,
@@ -5386,7 +5522,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Atomically declare categorization rules present, inactive, or absent. Present requires matcher, category, and priority; inactive and absent require rule_id and forbid replacement fields. The tool advertises its maximum destructive risk, but asks for exact payload-bound confirmation only before a present rule is hard-deleted. Rule removal is recoverable with system_audit_undo(operation_id=...). A target matching the same transactions as an active rule under a different category fails the whole batch with taxonomy_rule_conflict: nothing is written, and error.details.conflict_ids names each refusal for reviews(kind='rule_conflicts').",
+        "description": "Atomically declare categorization rules present, inactive (switched off but kept), or absent (deleted for good). Present requires matcher, category, and priority; inactive and absent require rule_id and forbid replacement fields. The tool advertises its maximum destructive risk, but asks for exact payload-bound confirmation only before a present rule is hard-deleted. Rule removal is recoverable with system_audit_undo(operation_id=...). A target matching the same transactions as an active rule under a different category fails the whole batch with taxonomy_rule_conflict: nothing is written, and error.details.conflict_ids names each refusal for reviews(kind='rule_conflicts').",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -5695,12 +5831,12 @@
         "name": "transactions_categorize_rules_set",
         "title": "Transactions Categorize Rules Set"
       },
-      "description_bytes": 638,
+      "description_bytes": 681,
       "input_schema_bytes": 2426,
       "name": "transactions_categorize_rules_set",
       "other_bytes": 132,
       "output_schema_bytes": 0,
-      "total_bytes": 3332
+      "total_bytes": 3375
     },
     {
       "annotation_bytes": 90,
@@ -5805,5 +5941,5 @@
       "total_bytes": 642
     }
   ],
-  "total_bytes": 71840
+  "total_bytes": 73880
 }

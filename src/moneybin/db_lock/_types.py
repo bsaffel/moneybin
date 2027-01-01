@@ -1,10 +1,6 @@
 """Closed-vocabulary Literal types for the write-coordination surface.
 
-These mirror the label vocabularies on
-``DB_WRITE_LOCK_TIMEOUT_TOTAL`` and ``DB_CHECKPOINT_TOTAL`` (see
-``src/moneybin/metrics/registry.py``). Adding a new value here requires
-updating the metric registry comment in the same change so dashboards
-and alerting stay coherent.
+``OperationType`` is also the label on ``DB_WRITE_LOCK_TIMEOUT_TOTAL``.
 """
 
 from __future__ import annotations

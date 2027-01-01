@@ -7,7 +7,7 @@ are part of the public surface contract.
 A code's prefix names the domain it came from: either a cross-cutting
 concern (`mutation_`, `audit_`, `refresh_`, `undo_`, `recovery_`,
 `infra_`) or an MCP tool namespace (`import_`, `sync_`, `gsheet_`,
-`sql_`, `account_`, `entity_`, `investment_`, `privacy_`, `report_`,
+`sql_`, `account_`, `entity_`, `investment_`, `privacy_`, `remote_`, `report_`,
 `review_`, `taxonomy_`, `transaction_`). An agent can branch on the
 family without enumerating every member.
 
@@ -45,6 +45,7 @@ IMPORT_INVALID_DATE_FORMAT = "import_invalid_date_format"
 IMPORT_INVALID_FILE_PATH = "import_invalid_file_path"
 IMPORT_INVALID_NUMBER_FORMAT = "import_invalid_number_format"
 IMPORT_INVALID_SIGN_CONVENTION = "import_invalid_sign_convention"
+IMPORT_NO_TRANSACTIONS_IMPORTED = "import_no_transactions_imported"
 IMPORT_PAGINATION_NOT_ALLOWED = "import_pagination_not_allowed"
 IMPORT_PARSE_ERROR = "import_parse_error"
 # A scanned / image-only PDF with no selectable text layer: the deterministic
@@ -77,6 +78,7 @@ IMPORT_REVERT_NOT_FOUND = "import_revert_not_found"
 IMPORT_REVERT_SUPERSEDED = "import_revert_superseded"
 IMPORT_REVERT_UNSUPPORTED = "import_revert_unsupported"
 IMPORT_SAVED_FORMAT_BUILTIN_IMMUTABLE = "import_saved_format_builtin_immutable"
+IMPORT_SAVED_FORMAT_MISMATCH = "import_saved_format_mismatch"
 IMPORT_SAVED_FORMAT_NOT_FOUND = "import_saved_format_not_found"
 IMPORT_SECTIONS_DUPLICATE = "import_sections_duplicate"
 IMPORT_SECTIONS_REQUIRED = "import_sections_required"
@@ -164,6 +166,7 @@ INFRA_CATALOG_UNAVAILABLE = "infra_catalog_unavailable"
 INFRA_CRYPTO_UNAVAILABLE = "infra_crypto_unavailable"
 INFRA_DATABASE_BASELINE_UNSUPPORTED = "infra_database_baseline_unsupported"
 INFRA_DATABASE_LOCKED = "infra_database_locked"
+INFRA_DATABASE_NOT_BUILT = "infra_database_not_built"
 INFRA_DATABASE_NOT_INITIALIZED = "infra_database_not_initialized"
 INFRA_DATABASE_UPGRADE_REQUIRED = "infra_database_upgrade_required"
 INFRA_FILE_NOT_FOUND = "infra_file_not_found"
@@ -173,6 +176,7 @@ INFRA_IO_ERROR = "infra_io_error"
 INFRA_MIGRATION_FAILED = "infra_migration_failed"
 INFRA_NOT_FOUND = "infra_not_found"
 INFRA_PERMISSION_DENIED = "infra_permission_denied"
+INFRA_RESTART_REQUIRED = "infra_restart_required"
 INFRA_SCHEMA_DRIFT = "infra_schema_drift"
 INFRA_SETUP_REQUIRED = "infra_setup_required"
 INFRA_TIMED_OUT = "infra_timed_out"
@@ -279,7 +283,7 @@ ACCOUNT_BALANCE_DATES_NOT_ALLOWED = "account_balance_dates_not_allowed"
 ACCOUNT_BALANCE_THRESHOLD_NOT_ALLOWED = "account_balance_threshold_not_allowed"
 ACCOUNT_CURSOR_INVALID = "account_cursor_invalid"
 ACCOUNT_CURSOR_NOT_ALLOWED = "account_cursor_not_allowed"
-ACCOUNT_INCLUDE_CLOSED_NOT_ALLOWED = "account_include_closed_not_allowed"
+ACCOUNT_INCLUDE_ARCHIVED_NOT_ALLOWED = "account_include_archived_not_allowed"
 ACCOUNT_INVALID_FIELD = "account_invalid_field"
 ACCOUNT_LIMIT_NOT_ALLOWED = "account_limit_not_allowed"
 ACCOUNT_NOT_FOUND = "account_not_found"
@@ -319,6 +323,8 @@ FX_RATE_UNAVAILABLE = "fx_rate_unavailable"
 
 INVESTMENT_ACCOUNT_NOT_ALLOWED = "investment_account_not_allowed"
 INVESTMENT_CURSOR_INVALID = "investment_cursor_invalid"
+INVESTMENT_TERM_NOT_ALLOWED = "investment_term_not_allowed"
+INVESTMENT_TYPE_NOT_ALLOWED = "investment_type_not_allowed"
 INVESTMENT_DATE_RANGE_INVALID = "investment_date_range_invalid"
 INVESTMENT_DATES_NOT_ALLOWED = "investment_dates_not_allowed"
 INVESTMENT_MATCH_COMPONENT_TOO_LARGE = "investment_match_component_too_large"
@@ -348,15 +354,16 @@ PRIVACY_SHARING_CONSENT_REQUIRED = "privacy_sharing_consent_required"
 
 
 # ---------------------------------------------------------------------------
+# Remote MCP — transport-level disclosure refusal
+# ---------------------------------------------------------------------------
+
+REMOTE_OUTPUT_DENIED = "remote_output_denied"
+
+
+# ---------------------------------------------------------------------------
 # Report — registered report catalog and execution
 # ---------------------------------------------------------------------------
 
-REPORT_CHANGED_DURING_CONFIRMATION = "report_changed_during_confirmation"
-REPORT_CLASS_CONFIRM_REQUIRED = "report_class_confirm_required"
-REPORT_CLASS_NOT_WEAKER = "report_class_not_weaker"
-REPORT_CLASSIFICATION_STALE = "report_classification_stale"
-REPORT_COLUMN_UNKNOWN = "report_column_unknown"
-REPORT_DOWNGRADE_UNREADABLE = "report_downgrade_unreadable"
 REPORT_FIELD_TOO_LONG = "report_field_too_long"
 REPORT_ID_AMBIGUOUS = "report_id_ambiguous"
 REPORT_ID_NOT_FOUND = "report_id_not_found"
@@ -365,7 +372,6 @@ REPORT_LIMIT_INVALID = "report_limit_invalid"
 REPORT_NAME_ARCHIVED = "report_name_archived"
 REPORT_NAME_INVALID = "report_name_invalid"
 REPORT_NAME_TAKEN = "report_name_taken"
-REPORT_PARAMETER_DEFAULT_NOT_ALLOWED = "report_parameter_default_not_allowed"
 REPORT_PARAMETER_DUPLICATE = "report_parameter_duplicate"
 REPORT_PARAMETER_INVALID_RANGE = "report_parameter_invalid_range"
 REPORT_PARAMETER_INVALID_TYPE = "report_parameter_invalid_type"
@@ -377,7 +383,6 @@ REPORT_QUERY_EXECUTION_FAILED = "report_query_execution_failed"
 REPORT_QUERY_INVALID = "report_query_invalid"
 REPORT_QUERY_SCHEMA_NOT_ALLOWED = "report_query_schema_not_allowed"
 REPORT_QUERY_UNRESOLVABLE = "report_query_unresolvable"
-REPORT_REASON_REQUIRED = "report_reason_required"
 
 
 # ---------------------------------------------------------------------------

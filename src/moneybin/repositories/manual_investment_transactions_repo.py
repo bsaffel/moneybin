@@ -18,46 +18,39 @@ from moneybin.tables import (
 )
 from moneybin.temporal_contract import decode_audit_row, read_audit_temporal_policy
 
-_MANUAL_INVESTMENT_COLUMNS = (
-    "source_transaction_id",
-    "source_type",
-    "source_origin",
-    "import_id",
-    "account_id",
-    "security_id",
-    "security_ref",
-    "type",
-    "subtype",
-    "event_group_id",
-    "trade_date",
-    "settlement_date",
-    "original_acquisition_date",
-    "quantity",
-    "price",
-    "amount",
-    "fees",
-    "currency_code",
-    "description",
-    "created_at",
-    "created_by",
-    "investment_transaction_id",
-)
-
 
 class ManualInvestmentTransactionsRepo(BaseRepo):
     """Route manual identities without modifying their frozen observations."""
 
-    repository: ClassVar[str] = "manual_investment_transactions"
     table_ref: ClassVar[TableRef] = MANUAL_INVESTMENT_TRANSACTIONS
     pk_columns: ClassVar[tuple[str, ...]] = ("source_transaction_id",)
-
-    def _fetch_row(self, source_transaction_id: str) -> dict[str, Any] | None:
-        return self._fetch_one(
-            MANUAL_INVESTMENT_TRANSACTIONS,
-            _MANUAL_INVESTMENT_COLUMNS,
-            "source_transaction_id",
-            source_transaction_id,
-        )
+    columns = (
+        "source_transaction_id",
+        "source_type",
+        "source_origin",
+        "import_id",
+        "account_id",
+        "security_id",
+        "security_ref",
+        "type",
+        "subtype",
+        "event_group_id",
+        "trade_date",
+        "settlement_date",
+        "original_acquisition_date",
+        "quantity",
+        "price",
+        "amount",
+        "fees",
+        "currency_code",
+        "description",
+        "created_at",
+        "created_by",
+        "investment_transaction_id",
+    )
+    # Entry is audited once per batch; the rows are never edited afterwards.
+    target_id_columns: ClassVar[tuple[str, ...]] = ("import_id",)
+    watermark_columns: ClassVar[tuple[str, ...]] = ("created_at",)
 
     def list_ids_for_security(self, security_id: str) -> list[str]:
         """Enumerate current identities, including routes from earlier merges."""
@@ -99,11 +92,7 @@ class ManualInvestmentTransactionsRepo(BaseRepo):
     ) -> AuditEvent:
         """Write an audited Link; absent routing means the frozen Raw assignment."""
         with self._transaction(in_outer_txn=in_outer_txn):
-            raw = self._require(
-                self._fetch_row(source_transaction_id),
-                "source_transaction_id",
-                source_transaction_id,
-            )
+            raw = self._require_row(source_transaction_id)
             route = self._accepted_route(source_transaction_id)
             if (route[1] if route else raw["security_id"]) == new_security_id:
                 raise ValueError(
@@ -135,8 +124,8 @@ class ManualInvestmentTransactionsRepo(BaseRepo):
     def _same_account(self, raw: dict[str, Any], account_id: str) -> bool:
         """Whether the captured id is the row's own, or replaced it.
 
-        ``db reissue-account-ids`` changes audit images but never Raw, and leaves
-        a link from the old id to the new one.
+        A one-time repair, since removed, changed audit images but never Raw, and
+        left a link from the old id to the new one.
         """
         return (
             raw["account_id"] == account_id
@@ -170,8 +159,8 @@ class ManualInvestmentTransactionsRepo(BaseRepo):
                 "Historical manual mutation has no supported identity recovery path.",
                 code=error_codes.RECOVERY_NO_PATH,
             )
-        self._require_capture(before, _MANUAL_INVESTMENT_COLUMNS, event)
-        self._require_capture(after, _MANUAL_INVESTMENT_COLUMNS, event)
+        self._require_capture(before, self.columns, event)
+        self._require_capture(after, self.columns, event)
         try:
             policy = read_audit_temporal_policy(self._db)
             before = cast(
@@ -203,7 +192,7 @@ class ManualInvestmentTransactionsRepo(BaseRepo):
                 "Historical manual mutation is not a complete Security-only repoint.",
                 code=error_codes.RECOVERY_NO_PATH,
             )
-        raw = self._serialize_for_audit(self._fetch_row(str(event.target_id)))
+        raw = self._serialize_for_audit(self._read_row(str(event.target_id)))
         if (
             raw is None
             or any(

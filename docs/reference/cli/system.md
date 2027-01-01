@@ -77,9 +77,9 @@ Usage: `moneybin system audit list [OPTIONS]`
 | `--action` | text |  | Filter by action LIKE pattern (e.g., 'tag.%') |
 | `--target-table` | text |  | Filter by target table |
 | `--target-id` | text |  | Filter by target_id |
-| `--from` | text |  | Only events at or after this ISO date or timestamp |
-| `--to` | text |  | Only events at or before this ISO date or timestamp |
-| `--limit` | int | `100` | Max events to return |
+| `--from` | text |  | Start date YYYY-MM-DD, inclusive, or an ISO timestamp |
+| `--to` | text |  | End date YYYY-MM-DD, inclusive, or an ISO timestamp |
+| `--limit, -n` | int (≥ 1) | `100` | Maximum rows to return |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 | `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
 | `--no-pager` | flag |  | Print the complete text result directly instead of opening a pager. |
@@ -142,9 +142,10 @@ Usage: `moneybin system audit history [OPTIONS]`
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `--domain` | text |  | Filter to an action family (e.g. 'tag') |
-| `--since` | text |  | Only events at or after this ISO date or timestamp |
+| `--from` | text |  | Start date YYYY-MM-DD, inclusive, or an ISO timestamp |
+| `--to` | text |  | End date YYYY-MM-DD, inclusive, or an ISO timestamp |
 | `--actor` | text |  | Filter by actor |
-| `--limit` | int | `50` | Max operations to return |
+| `--limit, -n` | int (≥ 1) | `50` | Maximum rows to return |
 | `--include-undone` | flag |  | Include the undo operations themselves |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 | `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |

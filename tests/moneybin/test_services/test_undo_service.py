@@ -20,12 +20,10 @@ import pytest
 from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import UserError
-from moneybin.metrics.registry import ACCOUNT_LINK_REVIEW_PENDING
 from moneybin.privacy.consent import ConsentMode
 from moneybin.repositories.account_link_decisions_repo import AccountLinkDecisionsRepo
 from moneybin.repositories.account_links_repo import AccountLinksRepo
 from moneybin.repositories.account_settings_repo import AccountSettingsRepo
-from moneybin.repositories.base import BaseRepo
 from moneybin.repositories.consent_repo import ConsentRepo
 from moneybin.repositories.exchange_rate_repo import ExchangeRateOverridesRepo
 from moneybin.repositories.match_decisions_repo import MatchDecisionsRepo
@@ -33,7 +31,6 @@ from moneybin.repositories.profile_settings_repo import ProfileSettingsRepo
 from moneybin.repositories.transaction_notes_repo import TransactionNotesRepo
 from moneybin.repositories.transaction_tags_repo import TransactionTagsRepo
 from moneybin.services.account_links_service import AccountLinksService
-from moneybin.services.account_resolver import refresh_account_link_pending_gauge
 from moneybin.services.audit_service import AuditService
 from moneybin.services.mutation_context import operation
 from moneybin.services.undo_service import UndoService
@@ -64,11 +61,6 @@ def _record_restatements(monkeypatch: pytest.MonkeyPatch) -> list[_Restatement]:
 
     monkeypatch.setattr("moneybin.services.restate.restate_after_write", record)
     return restated
-
-
-def _pending_gauge() -> int:
-    """Read the live account-link pending gauge value."""
-    return int(ACCOUNT_LINK_REVIEW_PENDING._value.get())  # type: ignore[reportPrivateUsage] — testing prometheus internals
 
 
 def _insert_dim_account(db: Database, account_id: str, account_name: str) -> None:
@@ -1048,10 +1040,12 @@ class TestHistory:
         assert cli_ops and all(o.actor == "cli" for o in cli_ops)
         assert mcp_ops and all(o.actor == "mcp" for o in mcp_ops)
 
-    def test_filters_by_since(self, db: Database) -> None:
+    def test_filters_by_date(self, db: Database) -> None:
         _tag_op(db, "a")
-        assert UndoService(db).history(since="2999-01-01") == []  # future → none
-        assert UndoService(db).history(since="2000-01-01")  # past → all
+        assert UndoService(db).history(from_ts="2999-01-01") == []  # future → none
+        assert UndoService(db).history(from_ts="2000-01-01")  # past → all
+        assert UndoService(db).history(to_ts="2000-01-01") == []
+        assert UndoService(db).history(to_ts="2999-01-01")
 
     def test_blocked_operation_carries_blockers(self, db: Database) -> None:
         op1 = _note_op(db)  # add note n1
@@ -1061,40 +1055,16 @@ class TestHistory:
         assert summary.undo_blocked_by == [op2]
 
 
-class TestMetrics:
-    """undo() records its outcome and reversed-row count to Prometheus."""
+class TestRefusals:
+    """A refused undo raises its own code."""
 
-    def _outcome(self, outcome: str) -> float:
-        from prometheus_client import REGISTRY
-
-        return (
-            REGISTRY.get_sample_value("moneybin_audit_undo_total", {"outcome": outcome})
-            or 0.0
-        )
-
-    def _rows(self) -> float:
-        from prometheus_client import REGISTRY
-
-        return (
-            REGISTRY.get_sample_value("moneybin_audit_undo_rows_reversed_total") or 0.0
-        )
-
-    def test_success_increments_outcome_and_rows(self, db: Database) -> None:
-        op = _note_and_tag_op(db)
-        before_ok, before_rows = self._outcome("success"), self._rows()
-        UndoService(db).undo(op, actor="cli")
-        assert self._outcome("success") - before_ok == 1.0
-        assert self._rows() - before_rows == 2.0
-
-    def test_refusal_increments_its_outcome(self, db: Database) -> None:
-        before = self._outcome("not_found")
-        with pytest.raises(UserError):
+    def test_an_unknown_operation_is_not_found(self, db: Database) -> None:
+        with pytest.raises(UserError) as exc:
             UndoService(db).undo("op_missing", actor="cli")
-        assert self._outcome("not_found") - before == 1.0
+        assert exc.value.code == error_codes.UNDO_OPERATION_NOT_FOUND
 
-    def test_in_loop_recovery_no_path_increments_outcome(self, db: Database) -> None:
-        # A partial-capture row trips _require_capture INSIDE the reversal loop;
-        # that failure path must still record an outcome, not vanish from metrics.
+    def test_a_partial_capture_has_no_recovery_path(self, db: Database) -> None:
+        # The row trips _require_capture inside the reversal loop.
         import json
 
         db.execute(
@@ -1105,15 +1075,12 @@ class TestMetrics:
             " ?, NULL, 'op_legacy_metric')",
             [json.dumps({"note_id": "n9", "text": "hi", "author": "cli"})],
         )
-        before = self._outcome("no_path")
-        with pytest.raises(UserError):
+        with pytest.raises(UserError) as exc:
             UndoService(db).undo("op_legacy_metric", actor="cli")
-        assert self._outcome("no_path") - before == 1.0
+        assert exc.value.code == error_codes.RECOVERY_NO_PATH
 
-    def test_value_inadmissible_increments_its_outcome(self, db: Database) -> None:
-        # A blank category (the shape #517's write path refuses, #547) trips
-        # _require_admissible inside the reversal loop; that refusal must
-        # record its own outcome, not fall through to "no_path" or vanish.
+    def test_an_inadmissible_value_is_refused(self, db: Database) -> None:
+        # The write path refuses a blank category, so undo must not restore one.
         from moneybin.repositories.user_categories_repo import UserCategoriesRepo
 
         repo = UserCategoriesRepo(db)
@@ -1122,11 +1089,9 @@ class TestMetrics:
         assert category_id is not None
         with operation() as delete_op:
             repo.delete(category_id, actor="user")
-        before = self._outcome("value_inadmissible")
         with pytest.raises(UserError) as exc:
             UndoService(db).undo(delete_op, actor="user")
         assert exc.value.code == error_codes.UNDO_VALUE_INADMISSIBLE
-        assert self._outcome("value_inadmissible") - before == 1.0
         # Populated recovery_actions, not an empty list beside a non-no_path
         # code (data-recovery-contract.md Resolved Design Decision 6).
         assert exc.value.recovery_actions is not None
@@ -1134,8 +1099,7 @@ class TestMetrics:
         assert action.tool == "system_audit"
         assert action.arguments == {"view": "detail", "operation_id": delete_op}
 
-    def test_confirmation_mismatch_increments_its_outcome(self, db: Database) -> None:
-        """A stale preview is a refused undo, so its outcome cannot disappear."""
+    def test_a_stale_preview_is_refused(self, db: Database) -> None:
         op = _note_op(db)
         previewed_ids = tuple(
             event.audit_id for event in UndoService(db).get(op).events
@@ -1149,12 +1113,10 @@ class TestMetrics:
                 actor="test",
             )
 
-        before = self._outcome("confirmation_mismatch")
         with pytest.raises(UserError) as exc:
             UndoService(db).undo(op, actor="cli", expected_audit_ids=previewed_ids)
 
         assert exc.value.code == error_codes.MUTATION_CONFIRMATION_MISMATCH
-        assert self._outcome("confirmation_mismatch") - before == 1.0
 
 
 class TestGet:
@@ -1216,10 +1178,8 @@ class TestGet:
         assert detail.undo_refusal_code == error_codes.RECOVERY_NO_PATH
         assert "only marker events" in (detail.undo_refusal_message or "")
 
-    def test_get_refusal_does_not_record_a_mutation_outcome(self, db: Database) -> None:
-        """Inspection projects undo's exact refusal without recording an undo."""
-        from prometheus_client import REGISTRY
-
+    def test_get_reports_the_refusal_undo_would_give(self, db: Database) -> None:
+        """Inspection projects undo's exact refusal."""
         with operation() as op:
             AuditService(db).record_audit_event(
                 action="tag.rename",
@@ -1228,84 +1188,35 @@ class TestGet:
                 after={"new_tag": "x", "row_count": 0},
                 actor="cli",
             )
-        before = (
-            REGISTRY.get_sample_value(
-                "moneybin_audit_undo_total", {"outcome": "no_path"}
-            )
-            or 0.0
-        )
 
         detail = UndoService(db).get(op)
 
-        after = (
-            REGISTRY.get_sample_value(
-                "moneybin_audit_undo_total", {"outcome": "no_path"}
-            )
-            or 0.0
-        )
         assert detail.undo_refusal_code == error_codes.RECOVERY_NO_PATH
         assert detail.undo_refusal_message == (
             f"Operation {op!r} has no reversible row mutations "
             "(only marker events) — nothing to undo."
         )
-        assert after == before
 
 
-class TestUndoRefreshesPendingGauges:
-    """Undoing a decision puts it back in the queue; the gauge must say so."""
+class TestUndoReopensReviewItems:
+    """Undoing a decision puts it back in the queue."""
 
-    def test_undo_of_an_accepted_link_restores_the_pending_gauge(
-        self, db: Database
-    ) -> None:
-        """The queue re-fills on undo and the gauge has to follow it back up.
-
-        Every accept/reject path refreshes ``ACCOUNT_LINK_REVIEW_PENDING`` from a
-        live count, but undo reverses through repos rather than the link service,
-        so none of those refreshers ran on the way back. The proposal returned to
-        ``pending`` while the gauge still read the post-accept value — and an
-        under-reported review queue is the direction nothing else signals, since
-        the operator's prompt to go look at it is the gauge.
-        """
+    def test_undo_of_an_accepted_link_reopens_the_proposal(self, db: Database) -> None:
         create_core_tables(db)  # materializes core.dim_accounts
         _insert_dim_account(db, "prov1", "Provisional")
         _insert_dim_account(db, "cand1", "Candidate")
         link_dim_accounts(db, "cand1")
         _insert_source_native_link(db, "prov1")
         _insert_pending_decision(db, "dec1", "prov1", "cand1")
-        refresh_account_link_pending_gauge(db)
-        assert _pending_gauge() == 1
 
         with operation() as op:
             AccountLinksService(db, actor="cli").set(
                 "dec1", target_account_id="cand1", decided_by="user"
             )
-        assert _pending_gauge() == 0
 
         UndoService(db).undo(op, actor="cli")
 
         assert _decision_status(db, "dec1") == "pending"
-        assert _pending_gauge() == 1
-
-    def test_every_touched_repo_is_refreshed_once(
-        self, db: Database, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Once per distinct repo — not once per row, and not only the last one.
-
-        A two-table operation is the case the account-link test above cannot
-        see: it has one repo, so a call site that refreshed only the final repo,
-        or re-refreshed per audit row, would pass it either way. The note+tag
-        operation writes two rows through two repos.
-        """
-        refreshed: list[str] = []
-
-        def _record(repo: BaseRepo) -> None:
-            refreshed.append(type(repo).__name__)
-
-        monkeypatch.setattr(BaseRepo, "refresh_pending_gauge", _record)
-
-        UndoService(db).undo(_note_and_tag_op(db), actor="cli")
-
-        assert sorted(refreshed) == ["TransactionNotesRepo", "TransactionTagsRepo"]
 
 
 if __name__ == "__main__":

@@ -18,10 +18,11 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from moneybin.config import RemoteMCPConfig, get_current_profile
 from moneybin.mcp.remote.auth import RemoteOIDCProxy
 from moneybin.mcp.remote.authority import RemoteAccessDeniedError, RemoteAuthority
+from moneybin.mcp.remote.chatgpt import chatgpt_callback
 from moneybin.mcp.remote.context import remote_request_scope
 from moneybin.mcp.remote.egress import GuardedSend, RequestHolder
 from moneybin.mcp.remote.limits import RemoteLimitError, RemoteLimits
-from moneybin.mcp.remote.observability import RemoteObservation, RemoteOutcome
+from moneybin.mcp.remote.observability import RemoteObservation
 from moneybin.mcp.remote.pairing import PAIR_PATH
 from moneybin.mcp.remote.policy import authorize_operation, resolve_operation
 from moneybin.mcp.remote.protocol_guard import ExactResourceGuard
@@ -182,13 +183,17 @@ class RemoteAdmission(Middleware):
             raise RemoteAccessDeniedError(
                 "Remote operation is not permitted."
             ) from None
+        # The client ID can veto a mismatched binding, never establish proof.
+        expected_host = (
+            "chatgpt" if chatgpt_callback(connection.client_id) else "claude-ai"
+        )
         with remote_request_scope(
             self._authority,
             request,
             profile_id=self._deployment.profile_id,
             verified_host=(
-                "claude-ai"
-                if claims.get("moneybin_verified_host") == "claude-ai"
+                expected_host
+                if claims.get("moneybin_verified_host") == expected_host
                 else None
             ),
         ):
@@ -258,22 +263,14 @@ class RemoteApp:
         self._active_http += 1
         observation = RemoteObservation()
         scope[_OBSERVATION_SCOPE_KEY] = observation
-        outcome: RemoteOutcome | None = None
 
         async def observed_send(message: Message) -> None:
             await observation.send(send, message)
 
         try:
             await self._serve_http(scope, receive, observed_send, observation)
-        except asyncio.CancelledError:
-            outcome = "cancelled"
-            raise
-        except BaseException:
-            outcome = "error"
-            raise
         finally:
             self._active_http -= 1
-            observation.finish(outcome)
 
     async def _serve_http(
         self,

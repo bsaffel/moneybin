@@ -1,6 +1,6 @@
 {
  "extractors/ofx/schema/raw_ofx_accounts.sql": {
-  "sha256": "a7d25c0c0c152d155f81a3176b27e6d3777dc7b0fc347d2629ed112c65dc0f6d",
+  "sha256": "1580d95e9ed60383647e80effc55e7482c61a5b83b88961d857f790f37f66967",
   "plan": [
    {
     "schema_name": "raw",
@@ -9,7 +9,7 @@
     "table_comment": "Account details extracted from OFX/QFX files; one record per account per source file per extraction timestamp",
     "column_comments": [
      [
-      "account_id",
+      "source_account_key",
       "Unique account identifier from OFX <ACCTID> element; part of primary key"
      ],
      [
@@ -57,7 +57,7 @@
   ]
  },
  "extractors/ofx/schema/raw_ofx_balances.sql": {
-  "sha256": "459b1b47cae7577356752ba7373a26564ccaca58675a242c1b0ab83452fcb9b5",
+  "sha256": "99faaec926d19a5a5ea14fc30205ea4e8106119d2fef433c6d6b36ed2432a7a0",
   "plan": [
    {
     "schema_name": "raw",
@@ -66,7 +66,7 @@
     "table_comment": "Account balance snapshots from OFX/QFX files; one record per account per statement period per source file",
     "column_comments": [
      [
-      "account_id",
+      "source_account_key",
       "Account this balance snapshot belongs to; foreign key to raw.ofx_accounts; part of primary key"
      ],
      [
@@ -134,7 +134,7 @@
   ]
  },
  "extractors/ofx/schema/raw_ofx_transactions.sql": {
-  "sha256": "47a7cdb95fdbb672931699dcbdc7d7d3181b2f37f5c6bf3dda5c47581f842efa",
+  "sha256": "98f77724ac0d27a44cb131a5cb9701ad6113e5fa513a6d860108d1f8ffd622ac",
   "plan": [
    {
     "schema_name": "raw",
@@ -147,7 +147,7 @@
       "OFX FITID element; institution-assigned unique transaction identifier"
      ],
      [
-      "account_id",
+      "source_account_key",
       "Account this transaction belongs to; foreign key to raw.ofx_accounts; part of primary key"
      ],
      [
@@ -223,7 +223,7 @@
   ]
  },
  "extractors/plaid/schema/raw_plaid_accounts.sql": {
-  "sha256": "03876f449c7a141928c55ee06cb8d6a4755556c65b3bfc4193c040712a329dc1",
+  "sha256": "aaef8352013b612e5431aa759841cbc2abcbe3535d4170b2d23356fd06157e97",
   "plan": [
    {
     "schema_name": "raw",
@@ -232,7 +232,7 @@
     "table_comment": "Bank accounts connected via Plaid; one record per account per institution",
     "column_comments": [
      [
-      "account_id",
+      "source_account_key",
       "Plaid account_id; globally unique per Plaid, but reissued when the item is relinked"
      ],
      [
@@ -274,13 +274,21 @@
      [
       "extracted_at",
       "From metadata.synced_at"
+     ],
+     [
+      "apy",
+      "Annual percentage yield in percentage points"
+     ],
+     [
+      "holder_category",
+      "Provider classification of the account holder"
      ]
     ]
    }
   ]
  },
  "extractors/plaid/schema/raw_plaid_balances.sql": {
-  "sha256": "c41ae6ba322cf290136fa3cb855075e865959dd133a7e06a00aa845ee5a2f383",
+  "sha256": "2c22e23518c5fb39a5e624e9b4079857a7a0985eeb1304340af26ea755792738",
   "plan": [
    {
     "schema_name": "raw",
@@ -289,7 +297,7 @@
     "table_comment": "Account balance snapshots from Plaid; one record per account per balance date per institution",
     "column_comments": [
      [
-      "account_id",
+      "source_account_key",
       "Plaid account_id"
      ],
      [
@@ -329,7 +337,7 @@
   ]
  },
  "extractors/plaid/schema/raw_plaid_investment_holding_lots.sql": {
-  "sha256": "556c35f2401387c281067a5a7a80cebd71f96917561f9b7028b3270ce7808322",
+  "sha256": "5c7b1497a76b526904457b55b1ad6e61383361ac27f821b9b09e2ff7b6640b1c",
   "plan": [
    {
     "schema_name": "raw",
@@ -338,7 +346,7 @@
     "table_comment": "Per-lot detail within a Plaid holdings snapshot (Holding.tax_lots[], HoldingTaxLot); basis/acquisition-date source for opening-lot bootstrap. One row per broker lot per snapshot.",
     "column_comments": [
      [
-      "account_id",
+      "source_account_key",
       "Plaid account_id"
      ],
      [
@@ -390,7 +398,7 @@
   ]
  },
  "extractors/plaid/schema/raw_plaid_investment_holdings.sql": {
-  "sha256": "41449cea5855349383295fea92040b0cd6ddb7c31b142c80d2521c87ec3f5eaa",
+  "sha256": "cbde7c1a585068b1d8c20eef1a08f2cb4c545d60d8568f061e34f41321b7c03e",
   "plan": [
    {
     "schema_name": "raw",
@@ -399,7 +407,7 @@
     "table_comment": "Broker-reported holdings, one row per (position, snapshot) — store-don't-trust reconciliation reference, never authoritative.\n   Each pull is a full snapshot keyed by source_file (the snapshot identity), NOT by date: two pulls on the same UTC day\n   are distinct snapshots, so a position dropped from the newer full snapshot is correctly absent from it (not masked by a\n   same-day survivor). Idempotent — re-loading the same job replaces its own rows.",
     "column_comments": [
      [
-      "account_id",
+      "source_account_key",
       "Plaid account_id"
      ],
      [
@@ -457,6 +465,10 @@
      [
       "source_origin",
       "Plaid item_id; scopes the snapshot to the institution connection; part of the PK"
+     ],
+     [
+      "institution_price_datetime",
+      "Instant of the institution valuation"
      ]
     ]
    }
@@ -541,7 +553,7 @@
   ]
  },
  "extractors/plaid/schema/raw_plaid_investment_transactions.sql": {
-  "sha256": "71d5d85d368e706a0aaf4c7e44b42b8085f61dd234cba81f9042afea595b908f",
+  "sha256": "e376516a1630df94b955f2f0e58dea3b8dda31835f288c0d36103c92b5e4b7f5",
   "plan": [
    {
     "schema_name": "raw",
@@ -554,7 +566,7 @@
       "Plaid investment_transaction_id; stable unique identifier"
      ],
      [
-      "account_id",
+      "source_account_key",
       "Plaid account_id; foreign key to raw.plaid_accounts"
      ],
      [
@@ -618,7 +630,7 @@
   ]
  },
  "extractors/plaid/schema/raw_plaid_securities.sql": {
-  "sha256": "13b067b50420123f9a4d71e0027559ff0523196c8619559437d2fe58d1d4cd95",
+  "sha256": "0cc80e879ab9e74877054283c12ce0691cbbc18108e7b618d9d6fd4443806d59",
   "plan": [
    {
     "schema_name": "raw",
@@ -689,13 +701,29 @@
      [
       "source_origin",
       "Plaid item_id; scopes dedup to the institution connection; part of the PK"
+     ],
+     [
+      "security_subtype",
+      "Plaid Security.subtype"
+     ],
+     [
+      "update_datetime",
+      "Instant of the reported closing price"
+     ],
+     [
+      "figi",
+      "Financial Instrument Global Identifier"
+     ],
+     [
+      "proxy_security_id",
+      "Provider security used to model this security"
      ]
     ]
    }
   ]
  },
  "extractors/plaid/schema/raw_plaid_transactions.sql": {
-  "sha256": "e9cdb12001f1a28187db57d1aaa6fdc790c40bcca0f7403b2a36808643d93039",
+  "sha256": "0ba2fc433638815a0999721dfa92d4d6119c23b349afb5edd7ff986963fa1240",
   "plan": [
    {
     "schema_name": "raw",
@@ -708,7 +736,7 @@
       "Plaid transaction_id; globally unique per Plaid"
      ],
      [
-      "account_id",
+      "source_account_key",
       "Plaid account_id; foreign key to raw.plaid_accounts"
      ],
      [
@@ -810,13 +838,33 @@
      [
       "to_currency",
       "Received-leg currency for a source-provided single-row currency conversion; NULL when absent"
+     ],
+     [
+      "transaction_datetime",
+      "Posting instant when reported"
+     ],
+     [
+      "unofficial_currency_code",
+      "Non-ISO denomination when supplied instead of iso_currency_code"
+     ],
+     [
+      "authorized_datetime",
+      "Authorization instant when reported"
+     ],
+     [
+      "merchant_category_code",
+      "Merchant category code, retaining leading zeros"
+     ],
+     [
+      "location_store_number",
+      "Merchant store identifier, retaining leading zeros"
      ]
     ]
    }
   ]
  },
  "extractors/simplefin/schema/raw_simplefin_accounts.sql": {
-  "sha256": "73d479c0185aac604d20ea6a93298716793b5da3834cc6793740c36565f2022f",
+  "sha256": "c573c954ca961ec3a0477a1dec9a5899309c8033a68c6276a39dbc1ccd176113",
   "plan": [
    {
     "schema_name": "raw",
@@ -833,7 +881,7 @@
       "Scoped source identity"
      ],
      [
-      "account_id",
+      "source_account_key",
       "Original native account identity"
      ],
      [
@@ -893,7 +941,7 @@
   ]
  },
  "extractors/simplefin/schema/raw_simplefin_balances.sql": {
-  "sha256": "f2a582cc6cb42b084219bd9118742cec295bd3b1ee8925b6879f9c0b6f270d14",
+  "sha256": "9676c2246b215e65eb65ca2e193efe9726701fe09dbfa0d9fb80cde5803b3469",
   "plan": [
    {
     "schema_name": "raw",
@@ -910,7 +958,7 @@
       "Scoped source identity"
      ],
      [
-      "account_id",
+      "source_account_key",
       "Original native account identity"
      ],
      [
@@ -1104,7 +1152,7 @@
   ]
  },
  "extractors/simplefin/schema/raw_simplefin_transactions.sql": {
-  "sha256": "2aa849722063a5bae5de2d96ac2171ddf16b2db0be50ade627b548efa65c545b",
+  "sha256": "17d3efb1e716a87bd9e368a6e5ab157744921638690dfe4c002947ea5742fadf",
   "plan": [
    {
     "schema_name": "raw",
@@ -1121,7 +1169,7 @@
       "Scoped source identity"
      ],
      [
-      "account_id",
+      "source_account_key",
       "Original native account identity"
      ],
      [
@@ -1201,7 +1249,7 @@
   ]
  },
  "extractors/tabular/schema/raw_tabular_accounts.sql": {
-  "sha256": "7c3266bdea812edb01072b38b9dfe7ce78247bf8113748a42148063eca0c7ac3",
+  "sha256": "9852d77058378d382f3570e2075561f65ea9b44f96047a8c05f13e0a242eaad6",
   "plan": [
    {
     "schema_name": "raw",
@@ -1210,7 +1258,7 @@
     "table_comment": "Accounts discovered during tabular file imports. For single-account files, one\n   record is created from the --new-account flag. For multi-account files (Tiller,\n   Mint), one record per unique account found in the data. Account numbers are stored\n   here (not per-transaction) and masked at the application layer for display.",
     "column_comments": [
      [
-      "account_id",
+      "source_account_key",
       "Source-native account key, NEVER a canonical MoneyBin account id; app.account_links maps it to the canonical id"
      ],
      [
@@ -1239,7 +1287,7 @@
      ],
      [
       "currency",
-      "Default currency for this account if known (ISO 4217 code)"
+      "Currency the source states for this account (ISO 4217 code); NULL when it states none or several"
      ],
      [
       "source_file",
@@ -1264,13 +1312,17 @@
      [
       "loaded_at",
       "Timestamp when this record was written to the raw table"
+     ],
+     [
+      "default_currency",
+      "The profile's home currency when this row was first written; the account takes it only while no source states a currency"
      ]
     ]
    }
   ]
  },
  "extractors/tabular/schema/raw_tabular_transactions.sql": {
-  "sha256": "8b71724aa84fa99ca8a23aab9e8a0a469f9801f453540650db5ac64c8c9b4645",
+  "sha256": "31de67d057137fac404ddc4c165bcd143ed41fbe67b7aad996568768cd2c2f03",
   "plan": [
    {
     "schema_name": "raw",
@@ -1280,10 +1332,10 @@
     "column_comments": [
      [
       "transaction_id",
-      "Deterministic identifier: account_id:source_transaction_id when available, else source-prefixed SHA-256 of date|amount|description|account_id; only repeated identical content adds an occurrence suffix"
+      "Deterministic identifier: source_account_key:source_transaction_id when available, else source-prefixed SHA-256 of date|amount|description|source_account_key; only repeated identical content adds an occurrence suffix"
      ],
      [
-      "account_id",
+      "source_account_key",
       "Source-system account identifier; for multi-account files extracted from per-row account column, for single-account files provided or generated"
      ],
      [
@@ -1456,13 +1508,13 @@
   ]
  },
  "sql/schema/app_account_links.sql": {
-  "sha256": "f6882ba8d29c80cd897cfc5785b87f086d97b8a7510e3879bedfcf3a53725e92",
+  "sha256": "c12725c998d81a163956a914231989d0e0c14209077cf7f76051c61d5ae78fe4",
   "plan": [
    {
     "schema_name": "app",
     "table_name": "account_links",
     "table_sql": "app.account_links",
-    "table_comment": "Invariant: at most one accepted binding per (source_type, ref_kind, ref_value).\n   Enforced at the repository layer (AccountLinksRepo._guard_uniqueness) — DuckDB cannot\n   express a partial unique index (WHERE status='accepted') or a unique constraint\n   on a generated column, so this cannot be a storage-level constraint.",
+    "table_comment": "Invariant: at most one accepted binding per source_native ref within (source_type, source_origin),\n   and per (ref_kind, ref_value) for persistent_token and full_number.\n   Enforced at the repository layer (LinksRepoBase._guard_uniqueness) — DuckDB cannot\n   express a partial unique index (WHERE status='accepted') or a unique constraint\n   on a generated column, so this cannot be a storage-level constraint.",
     "column_comments": [
      [
       "link_id",
@@ -1819,7 +1871,7 @@
   ]
  },
  "sql/schema/app_budgets.sql": {
-  "sha256": "5862aeee9973a89fded799c3dad15aea4fa3a8b8c901d7f5464b8917179d8e8c",
+  "sha256": "96785595af886fabfebb23bd8364a660816d9bd091f8580c903bc7bfe02a1273",
   "plan": [
    {
     "schema_name": "app",
@@ -1832,12 +1884,8 @@
       "Unique identifier for this budget record"
      ],
      [
-      "category",
-      "DEPRECATED in V014 (Phase 1 dual-write): display snapshot; category_id is the canonical reference"
-     ],
-     [
       "category_id",
-      "Foreign key to core.dim_categories.category_id (top-level row, subcategory IS NULL); NULL only for orphaned legacy rows"
+      "Foreign key to core.dim_categories.category_id (top-level row, subcategory IS NULL)"
      ],
      [
       "monthly_amount",
@@ -2002,7 +2050,7 @@
   ]
  },
  "sql/schema/app_categorization_rules.sql": {
-  "sha256": "5d14595c3b75195c4d926b063499a6080e4250afc2b4fc2b5e3d93ea838f6e75",
+  "sha256": "a8eba9ded7f10dcabe2073386bf55d21fe2cf87b3430cbf0b4e604cc52369403",
   "plan": [
    {
     "schema_name": "app",
@@ -2039,16 +2087,8 @@
       "Restricts rule to a specific account; NULL means rule applies to all accounts"
      ],
      [
-      "category",
-      "DEPRECATED in V014 (Phase 1 dual-write): display snapshot; category_id is the canonical reference. NOT NULL retained until Phase 2 drops the column."
-     ],
-     [
-      "subcategory",
-      "DEPRECATED in V014 (Phase 1 dual-write): display snapshot; category_id is the canonical reference"
-     ],
-     [
       "category_id",
-      "Foreign key to core.dim_categories.category_id; NULL only for orphaned legacy rows"
+      "Foreign key to core.dim_categories.category_id"
      ],
      [
       "priority",
@@ -2880,13 +2920,13 @@
   ]
  },
  "sql/schema/app_merchant_links.sql": {
-  "sha256": "fa1b5467b57392e29a7aeed719f3a890a58e27e389fe54209120a74802322c3a",
+  "sha256": "09a3437a93fe55de23c9b6b97768f6ee2f20c58ff0f9dd2834bb0323ab40be50",
   "plan": [
    {
     "schema_name": "app",
     "table_name": "merchant_links",
     "table_sql": "app.merchant_links",
-    "table_comment": "Invariant: at most one accepted binding per (source_type, ref_kind, ref_value).\n   Enforced at the repository layer (MerchantLinksRepo._guard_uniqueness) — DuckDB cannot\n   express a partial unique index (WHERE status='accepted') or a unique constraint\n   on a generated column, so this cannot be a storage-level constraint.",
+    "table_comment": "Invariant: at most one accepted binding per (source_type, ref_kind, ref_value).\n   Enforced at the repository layer (LinksRepoBase._guard_uniqueness) — DuckDB cannot\n   express a partial unique index (WHERE status='accepted') or a unique constraint\n   on a generated column, so this cannot be a storage-level constraint.",
     "column_comments": [
      [
       "link_id",
@@ -3064,7 +3104,7 @@
   ]
  },
  "sql/schema/app_proposed_rules.sql": {
-  "sha256": "63bef3dcbfde93dec69312e11c49235e6f90a82e8dc939fe35f7a2bdf170596f",
+  "sha256": "b63365f956a4d3576193ed3c3157c2924d03796c8ad4bfc07cf5c3e193a9b7b1",
   "plan": [
    {
     "schema_name": "app",
@@ -3085,16 +3125,8 @@
       "How merchant_pattern is matched: contains, exact, or regex"
      ],
      [
-      "category",
-      "DEPRECATED in V014 (Phase 1 dual-write): display snapshot; category_id is the canonical reference. NOT NULL retained until Phase 2 drops the column."
-     ],
-     [
-      "subcategory",
-      "DEPRECATED in V014 (Phase 1 dual-write): display snapshot; category_id is the canonical reference"
-     ],
-     [
       "category_id",
-      "Foreign key to core.dim_categories.category_id; NULL only for orphaned legacy rows"
+      "Foreign key to core.dim_categories.category_id"
      ],
      [
       "rule_id",
@@ -3405,13 +3437,13 @@
   ]
  },
  "sql/schema/app_security_links.sql": {
-  "sha256": "a4e62460756c5139461b01fba112a42cab99c888e1bf08dbbe9424b9aa2cc544",
+  "sha256": "301172c32996e22cbaa7f6a77cfedbd84e7ad4e665f93b3a08c36980a714c160",
   "plan": [
    {
     "schema_name": "app",
     "table_name": "security_links",
     "table_sql": "app.security_links",
-    "table_comment": "Invariant: at most one accepted binding per (source_type, ref_kind, ref_value).\n   Enforced at the repository layer (SecurityLinksRepo._guard_uniqueness) — DuckDB\n   cannot express a partial unique index (WHERE status='accepted'), so this cannot\n   be a storage-level constraint.",
+    "table_comment": "Invariant: at most one accepted binding per (source_type, ref_kind, ref_value).\n   Enforced at the repository layer (LinksRepoBase._guard_uniqueness) — DuckDB\n   cannot express a partial unique index (WHERE status='accepted'), so this cannot\n   be a storage-level constraint.",
     "column_comments": [
      [
       "link_id",
@@ -3626,7 +3658,7 @@
   ]
  },
  "sql/schema/app_transaction_categories.sql": {
-  "sha256": "679d78c349c965e7ed5a559df078886fb986066f6014654a07b03e1036ab2000",
+  "sha256": "04682b85651a299adb5046dca2241d579a6f507f61885e81d0a1410f2015fdfd",
   "plan": [
    {
     "schema_name": "app",
@@ -3639,16 +3671,8 @@
       "Foreign key to core.fct_transactions; one categorization record per transaction"
      ],
      [
-      "category",
-      "DEPRECATED in V014 (Phase 1 dual-write): display snapshot; category_id is the canonical reference"
-     ],
-     [
-      "subcategory",
-      "DEPRECATED in V014 (Phase 1 dual-write): display snapshot; category_id is the canonical reference"
-     ],
-     [
       "category_id",
-      "Foreign key to core.dim_categories.category_id; NULL only for orphaned legacy rows"
+      "Foreign key to core.dim_categories.category_id"
      ],
      [
       "categorized_at",
@@ -3675,13 +3699,13 @@
   ]
  },
  "sql/schema/app_transaction_id_aliases.sql": {
-  "sha256": "1a7cd70337680a088d153f649091ecf6d245653b80cd6157f943cada511e0a45",
+  "sha256": "1a3afcbdec2ca491622e1e1691587d1200bf3ca4da7302dd0cd360d645553d33",
   "plan": [
    {
     "schema_name": "app",
     "table_name": "transaction_id_aliases",
     "table_sql": "app.transaction_id_aliases",
-    "table_comment": "Transaction-id forwarding map (M1S, account-identity-resolution.md Decision 4 / ADR-015).\n   Append-only old_id -> new_id pointers, written only when a dedup merge changes a transaction_id (the Plaid\n   pending_transaction_id model). SQL, agent, external, and curation-FK references resolve old->new through it,\n   so a held id stays resolvable -- never an orphan -- even though it is not byte-stable across merges.\n   old_transaction_id is the PK: each old id forwards to exactly one new id.",
+    "table_comment": "Transaction-id forwarding map (M1S, account-identity-resolution.md Decision 4 / ADR-015).\n   old_id -> new_id pointers, written only when a dedup merge changes a transaction_id (the Plaid\n   pending_transaction_id model) and never deleted. A pointer is redirected only when its merge was undone and\n   the old id is superseded again. SQL, agent, external, and curation-FK references resolve old->new through it,\n   so a held id stays resolvable -- never an orphan -- even though it is not byte-stable across merges.\n   old_transaction_id is the PK: each old id forwards to exactly one new id.",
     "column_comments": [
      [
       "old_transaction_id",
@@ -3693,7 +3717,7 @@
      ],
      [
       "created_at",
-      "when this alias was recorded"
+      "when this alias was recorded or last redirected"
      ]
     ]
    }
@@ -3729,7 +3753,7 @@
   ]
  },
  "sql/schema/app_transaction_splits.sql": {
-  "sha256": "410aca9968076ec522e55a28aad01691269fe19c3834f2f41d853335b132c208",
+  "sha256": "1e34be3726dda9a84ff1ce1acdb02ce9c80a008d3532364c7e3477d170c94788",
   "plan": [
    {
     "schema_name": "app",
@@ -3750,16 +3774,8 @@
       "Signed; sum across children should equal parent.amount but is not strictly enforced"
      ],
      [
-      "category",
-      "DEPRECATED in V014 (Phase 1 dual-write): display snapshot; category_id is the canonical reference"
-     ],
-     [
-      "subcategory",
-      "DEPRECATED in V014 (Phase 1 dual-write): display snapshot; category_id is the canonical reference"
-     ],
-     [
       "category_id",
-      "Foreign key to core.dim_categories.category_id; NULL only for orphaned legacy rows"
+      "Foreign key to core.dim_categories.category_id; NULL for a split without a category"
      ],
      [
       "note",
@@ -3807,7 +3823,7 @@
   ]
  },
  "sql/schema/app_user_merchants.sql": {
-  "sha256": "5773851d17fc13e152ceb687d857f363e206e68c14dc3fbb4b07333d0dce35ba",
+  "sha256": "31c41a4b3484b0d913d599b2428fe8aadd04340512c62dfa636520fdeb37cf5e",
   "plan": [
    {
     "schema_name": "app",
@@ -3832,16 +3848,8 @@
       "display name; LLM-proposed for created_by='ai'"
      ],
      [
-      "category",
-      "DEPRECATED in V014 (Phase 1 dual-write): display snapshot; category_id is the canonical reference"
-     ],
-     [
-      "subcategory",
-      "DEPRECATED in V014 (Phase 1 dual-write): display snapshot; category_id is the canonical reference"
-     ],
-     [
       "category_id",
-      "Foreign key to core.dim_categories.category_id; NULL only for orphaned legacy rows or merchants with no default category"
+      "Foreign key to core.dim_categories.category_id; NULL for merchants with no default category"
      ],
      [
       "created_by",
@@ -3860,7 +3868,7 @@
   ]
  },
  "sql/schema/app_user_reports.sql": {
-  "sha256": "d292e8197545cd3dde877e6d679c1f9656e29703f87878cb4e8274ee5b5b053b",
+  "sha256": "d63743c4b96bad1321a073dab382937e05c00ec5f649d3d7f8a00b7008c92664",
   "plan": [
    {
     "schema_name": "app",
@@ -3886,23 +3894,11 @@
      ],
      [
       "params",
-      "Declared ParamSpec list; data_class is derived at save, never declared by the author"
-     ],
-     [
-      "classes",
-      "Derived output-column privacy map, keyed by DuckDB result column name"
+      "Declared ParamSpec list: name, annotation, optional default and help"
      ],
      [
       "semantics",
       "ReportSemantics fields, explicitly unknown for an arbitrary user query"
-     ],
-     [
-      "class_downgrades",
-      "Approved downgrades as {column: {from, to, reason}}; 'from' is the derived class the approval was granted against"
-     ],
-     [
-      "class_fingerprint",
-      "Hash over the derivation inputs; a mismatch forces re-resolution before the run rather than trusting the stored map"
      ],
      [
       "is_active",
@@ -4320,6 +4316,63 @@
      [
       "to_currency",
       "Received-leg currency for a source-provided single-row currency conversion; NULL when absent"
+     ]
+    ]
+   }
+  ]
+ },
+ "sql/schema/raw_pdf_balances.sql": {
+  "sha256": "cf784281e1189fa41e8ad4f8f8c6a93671a5c5ff0c299dc7400112004bd8e50b",
+  "plan": [
+   {
+    "schema_name": "raw",
+    "table_name": "pdf_balances",
+    "table_sql": "raw.pdf_balances",
+    "table_comment": "The opening and closing balances a PDF statement prints, one row per printed\n   balance. Written only when the statement's rows load and reconcile.",
+    "column_comments": [
+     [
+      "source_account_key",
+      "Source-native account key; matches raw.tabular_accounts for the same statement"
+     ],
+     [
+      "source_type",
+      "Always 'pdf'"
+     ],
+     [
+      "source_origin",
+      "Account-link namespace of the statement"
+     ],
+     [
+      "balance_date",
+      "Closing: the period end. Opening: the day before the period start"
+     ],
+     [
+      "balance",
+      "Negative when owed, by the statement's sign convention"
+     ],
+     [
+      "balance_kind",
+      "'opening' or 'closing'"
+     ],
+     [
+      "currency_code",
+      "ISO 4217 code the statement prints; NULL when it prints none"
+     ],
+     [
+      "source_file",
+      "Path of the imported PDF"
+     ],
+     [
+      "import_id",
+      "Import that wrote this row (FK to app.import_log; reversibility)"
+     ],
+     [
+      "extracted_at",
+      "When the balance was read from the file"
+     ],
+     [
+      "loaded_at",
+      "When the row landed here; does not change on re-import"
      ]
     ]
    }

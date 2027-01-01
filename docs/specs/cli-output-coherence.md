@@ -584,8 +584,8 @@ Numbered, each independently testable.
     derived its completed-connection and row counts inside `refresh()` purely
     to log them, and the identity pass looped over `(label, callable)` pairs
     calling each service for its side effect — `AccountLinksService.run()`
-    returns an `int` and `MerchantLinksService.run()` a `HarvestResult`, and
-    both return values were dropped, so a clean identity pass had no observable
+    returns an `int` and `MerchantLinksService.run()` a `MerchantLinksRunPayload`,
+    and both return values were dropped, so a clean identity pass had no observable
     outcome at all. The carrier is `StageOutcome`
     (`services/refresh_outcome.py`), one entry per step that ran, keyed by that
     step's own vocabulary rather than flattened into a shared namespace — the
@@ -682,6 +682,12 @@ Numbered, each independently testable.
     failing invariant still prints under `-q`.
 
 **Stats (F5)**
+
+[`observability.md`](observability.md) has since cut the metrics to 16
+(MB-434). Every histogram left is a duration, so requirement 24's
+`HISTOGRAM_UNITS` table is gone, and a stored name the registry no longer
+declares is left out instead of printing under `Other`. The metric names below
+are from before the cut.
 
 23. `stats` renders each metric with its distinguishing dimension, such that no
     two rendered lines share a label.

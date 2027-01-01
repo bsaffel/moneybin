@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import json
 import math
 from collections.abc import Callable, Mapping, Sequence
@@ -20,12 +21,14 @@ from datetime import date
 from functools import cmp_to_key
 from typing import Literal, cast
 
+from moneybin.errors import UserError
 from moneybin.temporal import format_utc, parse_utc
 
 type KeysetScalar = str | int | float | bool | None
 type SortDirection = Literal["asc", "desc"]
 
-_CURSOR_VERSION = 1
+# 2: ``scope`` became a fingerprint of the filters instead of their text.
+_CURSOR_VERSION = 2
 _CURSOR_FIELDS = {
     "after",
     "namespace",
@@ -34,6 +37,13 @@ _CURSOR_FIELDS = {
     "total",
     "version",
 }
+
+
+# The one next-page hint every paged AI tool sends; the tool decorator adds it.
+NEXT_PAGE_ACTION = (
+    "For the next page, repeat this request with the same filters and pass "
+    "next_cursor as cursor"
+)
 
 
 @dataclass(frozen=True)
@@ -53,7 +63,10 @@ def encode_keyset_cursor(
     after: tuple[KeysetScalar, ...],
     total: int,
 ) -> str:
-    """Encode one versioned cursor bound to its namespace and canonical scope."""
+    """Encode one versioned cursor bound to its namespace and canonical scope.
+
+    The cursor holds a fingerprint of ``scope``, never the filters themselves.
+    """
     if (
         not snapshot
         or len(snapshot) != len(after)
@@ -66,7 +79,7 @@ def encode_keyset_cursor(
         {
             "after": list(after),
             "namespace": namespace,
-            "scope": dict(scope),
+            "scope": _scope_fingerprint(scope),
             "snapshot": list(snapshot),
             "total": total,
             "version": _CURSOR_VERSION,
@@ -77,6 +90,16 @@ def encode_keyset_cursor(
     return base64.urlsafe_b64encode(raw).decode()
 
 
+def _scope_fingerprint(scope: Mapping[str, object]) -> str:
+    """Digest the filters, to detect a change rather than to hide them."""
+    canonical = json.dumps(dict(scope), sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode()).hexdigest()[:16]
+
+
+class CursorRequestMismatchError(ValueError):
+    """A well-formed cursor minted for another tool, view or set of filters."""
+
+
 def decode_keyset_cursor(
     cursor: str,
     *,
@@ -84,6 +107,23 @@ def decode_keyset_cursor(
     scope: Mapping[str, object],
 ) -> KeysetPosition:
     """Decode an exact namespace/scope-bound cursor or raise ``ValueError``."""
+    payload, position = _parse_cursor(cursor)
+    if payload["namespace"] != namespace or payload["scope"] != _scope_fingerprint(
+        scope
+    ):
+        raise CursorRequestMismatchError("keyset cursor belongs to another request")
+    return position
+
+
+def peek_keyset_position(cursor: str) -> KeysetPosition:
+    """Return a cursor's keys without the request it is bound to.
+
+    For checking a cursor on its way out; paging goes through :func:`read_cursor`.
+    """
+    return _parse_cursor(cursor)[1]
+
+
+def _parse_cursor(cursor: str) -> tuple[dict[str, object], KeysetPosition]:
     try:
         decoded = base64.b64decode(cursor.encode(), altchars=b"-_", validate=True)
         value = json.loads(decoded)
@@ -98,8 +138,6 @@ def decode_keyset_cursor(
     if (
         set(payload) != _CURSOR_FIELDS
         or payload.get("version") != _CURSOR_VERSION
-        or payload.get("namespace") != namespace
-        or payload.get("scope") != dict(scope)
         or isinstance(total, bool)
         or not isinstance(total, int)
         or total < 1
@@ -115,11 +153,42 @@ def decode_keyset_cursor(
         or not all(_is_scalar(item) for item in (*snapshot_values, *after_values))
     ):
         raise ValueError("invalid keyset cursor")
-    return KeysetPosition(
+    return payload, KeysetPosition(
         snapshot=tuple(cast(list[KeysetScalar], snapshot_values)),
         after=tuple(cast(list[KeysetScalar], after_values)),
         total=total,
     )
+
+
+def read_cursor(
+    cursor: str | None,
+    *,
+    namespace: str,
+    scope: Mapping[str, object],
+    invalid: UserError,
+    check: Callable[[KeysetPosition], KeysetPosition] | None = None,
+) -> KeysetPosition | None:
+    """Decode a caller's cursor, or raise ``invalid``, the tool's own refusal.
+
+    A cursor from a request with other filters is refused under the same code
+    with a message that says so.
+
+    ``check`` validates the decoded keys and returns the position to page from,
+    raising ``ValueError`` for a key no page of that tool could have minted.
+    """
+    if cursor is None:
+        return None
+    try:
+        position = decode_keyset_cursor(cursor, namespace=namespace, scope=scope)
+        return check(position) if check is not None else position
+    except CursorRequestMismatchError as exc:
+        raise UserError(
+            "This cursor belongs to a different request. Repeat the request that "
+            "returned it with the same filters, or restart pagination without a cursor.",
+            code=invalid.code,
+        ) from exc
+    except ValueError as exc:
+        raise invalid from exc
 
 
 def build_keyset_page[T](
@@ -280,11 +349,12 @@ def paginate_keyset[T](
     total the walk is pinned to.
 
     This is the *head*-snapshot convention: the snapshot is the first row in
-    display order and the walk runs away from it. ``investments``, ``taxonomy``
-    and ``privacy`` page the mirror convention — the snapshot is the *last* row
-    and the walk runs back toward it — which is self-consistent rather than
-    unguarded, and is deliberately not folded in here: doing so would change
-    which rows their cursors select.
+    display order and the walk runs away from it. ``investments`` and ``taxonomy``
+    page the mirror convention through :func:`paginate_keyset_from_tail`, and
+    ``privacy`` does in its own log reader: the snapshot is the *last* row and
+    the walk runs toward it. That is self-consistent rather than unguarded, and
+    is deliberately not folded in here: doing so would change which rows their
+    cursors select.
 
     Raises :class:`InvalidKeysetCursorError` only for a cursor this page rejects.
     A row key that cannot be ordered, or a failed encode, raises a plain
@@ -315,6 +385,61 @@ def paginate_keyset[T](
         snapshot = position.snapshot
         total_count = position.total
 
+    page = eligible[:limit]
+    if len(eligible) <= limit or not page:
+        return page, None, total_count
+    return (
+        page,
+        encode_keyset_cursor(
+            namespace=namespace,
+            scope=scope,
+            snapshot=snapshot,
+            after=key_of(page[-1]),
+            total=total_count,
+        ),
+        total_count,
+    )
+
+
+def validate_tail_position(
+    position: KeysetPosition, *, key_length: int
+) -> KeysetPosition:
+    """Reject a tail-snapshot position with a misshapen key or one past its end."""
+    validate_keyset_shape(position, key_types=(str,) * key_length)
+    ascending: tuple[SortDirection, ...] = ("asc",) * key_length
+    if compare_keyset(position.after, position.snapshot, ascending) > 0:
+        raise InvalidKeysetCursorError("keyset continuation passes its snapshot")
+    return position
+
+
+def paginate_keyset_from_tail[T](
+    rows: Sequence[T],
+    *,
+    limit: int,
+    key_of: Callable[[T], tuple[str, ...]],
+    namespace: str,
+    scope: Mapping[str, object],
+    position: KeysetPosition | None,
+) -> tuple[list[T], str | None, int]:
+    """Serve one page of rows walked by ascending id toward a tail snapshot.
+
+    The mirror of :func:`paginate_keyset`: page one freezes the *last* id, so a
+    row whose id sorts after it stays out of the walk, while one that sorts
+    into the unserved range appears. ``position`` must already have passed
+    :func:`validate_tail_position`.
+    """
+    ordered = sorted(rows, key=key_of)
+    if position is None:
+        if not ordered:
+            return [], None, 0
+        snapshot = key_of(ordered[-1])
+        eligible = ordered
+        total_count = len(ordered)
+    else:
+        snapshot = cast(tuple[str, ...], position.snapshot)
+        after = cast(tuple[str, ...], position.after)
+        eligible = [row for row in ordered if after < key_of(row) <= snapshot]
+        total_count = position.total
     page = eligible[:limit]
     if len(eligible) <= limit or not page:
         return page, None, total_count

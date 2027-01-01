@@ -18,6 +18,7 @@ from unittest.mock import MagicMock
 import pytest
 from pytest_mock import MockerFixture
 
+from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import UserError
 from moneybin.orchestration.refresh import RefreshResult
@@ -796,38 +797,6 @@ def test_set_accept_reruns_the_matcher(
     rematch.assert_called_once_with(db, steps=["match", "transform"], actor="cli")
 
 
-def test_a_failing_pending_gauge_does_not_abort_the_post_merge_rematch(
-    seeded: AccountLinksService,
-    mocker: MockerFixture,
-    rematch: MagicMock,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """Observability must not decide whether the rematch runs.
-
-    The repoint has already committed by the time the gauge refreshes, so an
-    exception there leaves the decision accepted while skipping the rematch.
-    ``set`` refuses a second attempt as non-pending, so the newly co-resident
-    duplicates stay unproposed until some unrelated refresh — the same silent
-    failure this trigger exists to prevent, reintroduced through a metrics
-    call. The gauge going stale is the cheaper loss, and it says so in the log.
-    """
-    # Path-shaped, like the retirement-counter guard: this gauge's own query
-    # names the profile database, so a DuckDB error here is the likeliest way
-    # a path reaches the durable log.
-    mocker.patch(
-        "moneybin.services.account_resolver.ACCOUNT_LINK_REVIEW_PENDING.set",
-        side_effect=RuntimeError("/var/lib/some-profile/moneybin.duckdb unavailable"),
-    )
-
-    with caplog.at_level("WARNING"):
-        seeded.set(_DEC1, target_account_id=_CAND_A)
-
-    rematch.assert_called_once()
-    assert "account-link pending gauge" in caplog.text
-    assert "RuntimeError" in caplog.text
-    assert "moneybin.duckdb" not in caplog.text
-
-
 def test_set_accept_carries_a_rejected_pair_onto_the_survivor(
     seeded: AccountLinksService, db: Database, rematch: MagicMock
 ) -> None:
@@ -1337,162 +1306,6 @@ def test_a_rolled_back_accept_leaves_no_collapse_count_behind(
         "still accepted — reporting it undone points the user at an audit "
         "entry that does not exist"
     )
-
-
-def _collapse_retirement_count() -> float:
-    """Current value of the retirement counter for the account-merge cause.
-
-    Read through the private attribute because prometheus_client exposes no
-    public getter. Callers assert a delta, never an absolute: the registry is
-    process-wide and other tests in the same xdist worker share it.
-    """
-    from moneybin.metrics.registry import TRANSFER_RETIREMENTS_TOTAL
-
-    counter = TRANSFER_RETIREMENTS_TOTAL.labels(cause="account_merge")
-    return counter._value.get()  # pyright: ignore[reportPrivateUsage]
-
-
-def test_a_collapsed_transfer_increments_its_own_counter(
-    seeded: AccountLinksService, db: Database, rematch: MagicMock
-) -> None:
-    """The merge's own cause on the shared retirement counter.
-
-    Separate from the dedup cause because the reconciliation never sees this
-    one — it runs on components, not accounts — so a regression here shows up
-    in no other series.
-    """
-    from moneybin.repositories.match_decisions_repo import MatchDecisionsRepo
-
-    MatchDecisionsRepo(db).insert(
-        match_id="match_id00009",
-        source_transaction_id_a="ofx17",
-        source_type_a="ofx",
-        source_origin_a="bank",
-        source_transaction_id_b="ofx16",
-        source_type_b="ofx",
-        source_origin_b="bank",
-        account_id=_CAND_A,
-        confidence_score=0.95,
-        match_signals={},
-        match_status="accepted",
-        match_type="transfer",
-        account_id_b=_PROV1,
-        decided_by="user",
-        actor="test",
-    )
-    before = _collapse_retirement_count()
-
-    result = seeded.set(_DEC1, target_account_id=_CAND_A)
-
-    assert result is not None
-    assert result.transfers_retired == 1
-    assert _collapse_retirement_count() - before == 1
-
-
-def test_a_failing_retirement_counter_does_not_abort_the_post_merge_rematch(
-    seeded: AccountLinksService,
-    db: Database,
-    rematch: MagicMock,
-    mocker: MockerFixture,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """The counter stands after the reversal it counts is already durable.
-
-    Same shape as the pending-gauge guard a few callers over: by the time this
-    counter is emitted the merge and its reversal have committed, so an
-    exception here skips the rematch while the accept stays accepted — and
-    ``set`` refuses the retry as non-pending. The disclosure must survive too;
-    a caller told the operation failed, holding a committed reversal it was
-    never told about, is the silent outcome this whole trigger exists to close.
-    """
-    from moneybin.repositories.match_decisions_repo import MatchDecisionsRepo
-
-    MatchDecisionsRepo(db).insert(
-        match_id="match_id00011",
-        source_transaction_id_a="ofx17",
-        source_type_a="ofx",
-        source_origin_a="bank",
-        source_transaction_id_b="ofx16",
-        source_type_b="ofx",
-        source_origin_b="bank",
-        account_id=_CAND_A,
-        confidence_score=0.95,
-        match_signals={},
-        match_status="accepted",
-        match_type="transfer",
-        account_id_b=_PROV1,
-        decided_by="user",
-        actor="test",
-    )
-    # A path-shaped message, because that is the leak the log must not carry:
-    # a DuckDB or metrics-client failure can name the profile database.
-    mocker.patch(
-        "moneybin.matching.reconciliation.TRANSFER_RETIREMENTS_TOTAL.labels",
-        side_effect=RuntimeError("/var/lib/some-profile/moneybin.duckdb unavailable"),
-    )
-
-    with caplog.at_level("WARNING"):
-        result = seeded.set(_DEC1, target_account_id=_CAND_A)
-
-    assert result is not None
-    assert result.transfers_retired == 1
-    rematch.assert_called_once()
-    assert "transfer retirement" in caplog.text
-    assert "RuntimeError" in caplog.text
-    assert "moneybin.duckdb" not in caplog.text
-
-
-def test_a_rolled_back_collapse_leaves_the_counter_unchanged(
-    seeded: AccountLinksService,
-    db: Database,
-    rematch: MagicMock,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The metric twin of the rolled-back disclosure above.
-
-    The reversal is written early in ``set``'s transaction, ahead of writes
-    that can still raise. DuckDB takes it back; a counter incremented as it was
-    written does not come back with it, leaving a permanent claim that a
-    transfer the user accepted is gone while the row is still accepted.
-    """
-    from moneybin.repositories.match_decisions_repo import MatchDecisionsRepo
-
-    MatchDecisionsRepo(db).insert(
-        match_id="match_id00010",
-        source_transaction_id_a="ofx19",
-        source_type_a="ofx",
-        source_origin_a="bank",
-        source_transaction_id_b="ofx18",
-        source_type_b="ofx",
-        source_origin_b="bank",
-        account_id=_CAND_A,
-        confidence_score=0.95,
-        match_signals={},
-        match_status="accepted",
-        match_type="transfer",
-        account_id_b=_PROV1,
-        decided_by="user",
-        actor="test",
-    )
-    before = _collapse_retirement_count()
-
-    def _fail(*_args: object, **_kwargs: object) -> None:
-        raise RuntimeError("a later write in the same transaction failed")
-
-    monkeypatch.setattr(AccountLinkDecisionsRepo, "update_status", _fail)
-
-    with pytest.raises(RuntimeError):
-        seeded.set(_DEC1, target_account_id=_CAND_A)
-
-    assert _collapse_retirement_count() == before
-    # The positive half: the rollback really did take the reversal back, so the
-    # unchanged counter is agreement with the ledger rather than a metric that
-    # never fires at all.
-    row = db.execute(
-        "SELECT match_status FROM app.match_decisions WHERE match_id = 'match_id00010'"
-    ).fetchone()
-    assert row is not None
-    assert row[0] == "accepted"
 
 
 def test_set_standalone_does_not_rerun_the_matcher(
@@ -2201,3 +2014,31 @@ def test_a_merge_keeps_the_chosen_name_and_settles_the_review(
     assert names.current_name(_CAND_A) == "Candidate Alpha"
     assert names.current_name(_PROV1) == "Provisional One"
     assert AccountNameReviewsRepo(db).status(_PROV1) == "pending"
+
+
+def test_merge_into_an_unlinked_id_is_refused_and_can_be_rejected(
+    svc: AccountLinksService, db: Database
+) -> None:
+    number = "400012345678"
+    _insert_link(db, link_id=_LINK_PROV1, account_id=_PROV1, ref_value="native-key")
+    AccountLinkDecisionsRepo(db).insert(
+        decision_id=_DEC1,
+        provisional_account_id=_PROV1,
+        candidate_account_id=number,
+        confidence_score=None,
+        match_signals={},
+        decided_by="auto",
+        actor="system",
+    )
+
+    with pytest.raises(UserError) as refused:
+        svc.set(_DEC1, target_account_id=number)
+
+    assert refused.value.code == error_codes.MUTATION_CONSTRAINT_VIOLATION
+    assert number not in refused.value.message + (refused.value.hint or "")
+    assert db.execute("SELECT account_id FROM app.account_links").fetchall() == [
+        (_PROV1,)
+    ]
+
+    svc.set(_DEC1, target_account_id=None)
+    assert _decision_status(db, _DEC1) == "rejected"

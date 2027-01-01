@@ -10,7 +10,7 @@ import json
 from collections.abc import Generator
 from datetime import date
 from decimal import Decimal
-from typing import Any, Literal
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -21,7 +21,6 @@ from moneybin.database import Database
 from moneybin.errors import UserError
 from moneybin.extractors.account_identity import UNNAMED_ACCOUNT_LABEL
 from moneybin.investments.source_overlap import SourceEvidence
-from moneybin.metrics.registry import ACCOUNT_REFERENCES_TOTAL
 from moneybin.privacy.payloads.accounts import AccountListPayload
 from moneybin.protocol.envelope import build_envelope
 from moneybin.repositories.account_name_reviews_repo import AccountNameReviewsRepo
@@ -147,7 +146,7 @@ def account_db(db: Database) -> Database:
     # Insert test balances
     conn.execute("""
         INSERT INTO raw.ofx_balances
-            (account_id, statement_start_date, statement_end_date, ledger_balance,
+            (source_account_key, statement_start_date, statement_end_date, ledger_balance,
              ledger_balance_date, available_balance, source_file,
              extracted_at, loaded_at, import_id, source_type,
              statement_start_source_date, statement_end_source_date, ledger_balance_source_date)
@@ -1365,43 +1364,20 @@ class TestAccountServiceResolve:
         assert payload.matches == []
 
     @pytest.mark.unit
-    def test_limit_caps_results(self, extended_db: Database) -> None:
-        """Limit caps the number of results."""
-        _insert_dim_account(extended_db, "a1", account_name="Account One")
-        _insert_dim_account(extended_db, "a2", account_name="Account Two")
-        _insert_dim_account(extended_db, "a3", account_name="Account Three")
-        _insert_dim_account(extended_db, "a4", account_name="Account Four")
-        payload = AccountService(extended_db).resolve("account", limit=2)
-        assert len(payload.matches) == 2
-
-    @pytest.mark.unit
-    def test_unlimited_results_have_stable_account_id_tiebreak(
+    def test_results_have_stable_account_id_tiebreak(
         self, extended_db: Database
     ) -> None:
         """Equal-confidence matches are complete and ordered by stable ID."""
         for account_id in ("tie_c", "tie_a", "tie_b"):
             _insert_dim_account(extended_db, account_id, account_name="zzzz")
 
-        payload = AccountService(extended_db).resolve("zzzz", limit=None)
+        payload = AccountService(extended_db).resolve("zzzz")
 
         assert [match.account_id for match in payload.matches] == [
             "tie_a",
             "tie_b",
             "tie_c",
         ]
-
-    @pytest.mark.unit
-    def test_negative_limit_returns_empty(self, extended_db: Database) -> None:
-        """Negative limit returns empty payload.
-
-        Never the Python slice semantics ('all but the last N') that callers
-        would not expect from a max-candidates parameter.
-        """
-        _insert_dim_account(extended_db, "a1", account_name="Account One")
-        _insert_dim_account(extended_db, "a2", account_name="Account Two")
-        _insert_dim_account(extended_db, "a3", account_name="Account Three")
-        assert AccountService(extended_db).resolve("account", limit=-1).matches == []
-        assert AccountService(extended_db).resolve("account", limit=0).matches == []
 
     @pytest.mark.unit
     def test_matches_against_subtype(self, extended_db: Database) -> None:
@@ -1629,7 +1605,7 @@ class TestResolveByNumber:
         self, numbered_db: Database
     ) -> None:
         numbered_db.execute(
-            "INSERT INTO raw.tabular_accounts (account_id, account_name, "
+            "INSERT INTO raw.tabular_accounts (source_account_key, account_name, "
             "account_number, source_file, source_type, source_origin, import_id) "
             "VALUES ('card-slug', 'Card', '4444-3333-5678', 'a.csv', 'csv', "
             "'example', 'imp1')"
@@ -1747,27 +1723,6 @@ class TestResolveAccount:
         """An import can name an account that no refresh has built yet."""
         name_account(db, "acct_new", "Fresh Account")
         assert AccountService(db).resolve_account("fresh-account") == "acct_new"
-
-    @pytest.mark.unit
-    @pytest.mark.parametrize("surface", ["cli", "mcp"])
-    def test_each_outcome_is_counted_by_surface(
-        self, named_db: Database, surface: Literal["cli", "mcp"]
-    ) -> None:
-        AccountNamesRepo(named_db).rename("acct_a", "Household", actor="test")
-        svc = AccountService(named_db)
-
-        def count(outcome: str) -> float:
-            return ACCOUNT_REFERENCES_TOTAL.labels(
-                outcome=outcome, surface=surface
-            )._value.get()  # pyright: ignore[reportPrivateUsage]  # prometheus test seam
-
-        before = {o: count(o) for o in ("id", "current_name", "former_name", "missing")}
-        with operation(surface=surface):
-            for reference in ("acct_a", "Household", "joint-checking"):
-                svc.resolve_account(reference)
-            with pytest.raises(AccountNotFoundError):
-                svc.resolve_account("nope")
-        assert {o: count(o) - before[o] for o in before} == dict.fromkeys(before, 1)
 
     @pytest.mark.unit
     @pytest.mark.parametrize("name", ["acct_a", "joint checking", "Household"])
@@ -2042,7 +1997,6 @@ class TestCanonicalTypeOverride:
 def test_type_undo_refresh_failure_reports_committed_restore(
     test_db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from moneybin.services.mutation_context import operation
     from moneybin.services.undo_service import UndoService
 
     monkeypatch.setattr(
@@ -2221,7 +2175,6 @@ def test_classification_stamp_edit_noop_clear_and_undo(
     """Classification changes advance eligibility freshness; renames do not."""
     from datetime import UTC, datetime
 
-    from moneybin.services.mutation_context import operation
     from moneybin.services.undo_service import UndoService
 
     svc = AccountService(test_db)

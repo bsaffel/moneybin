@@ -22,7 +22,6 @@ from typing import Any
 import duckdb
 
 from moneybin.database import Database
-from moneybin.metrics.registry import CATEGORIZE_MATCH_OUTCOME_TOTAL
 from moneybin.services._text import build_match_inputs, normalize_description
 from moneybin.services.categorization._shared import (
     Merchant,
@@ -40,36 +39,17 @@ from moneybin.tables import (
 logger = logging.getLogger(__name__)
 
 
-def _match_shape_label(description_present: bool, memo_present: bool) -> str:
-    """Return the ``shape`` metric label for a matcher call.
-
-    Both ``_match_exemplar`` and ``_match_text`` fire
-    ``CATEGORIZE_MATCH_OUTCOME_TOTAL`` with a label describing which input
-    signals were present. Extracted so the mapping lives in one place.
-    """
-    if description_present and memo_present:
-        return "both"
-    if memo_present:
-        return "memo_only"
-    return "description_only"
-
-
 def _match_exemplar(
     match_text: str,
     merchants: list[Merchant],
-    *,
-    description_present: bool = True,
-    memo_present: bool = False,
 ) -> dict[str, str | None] | None:
     """Match match_text against merchants' oneOf exemplar sets (set membership).
 
     Returns the first merchant whose exemplars contain ``match_text`` exactly.
     Iteration order is the same as ``CategorizationMatcher.fetch_merchants``
     (oneOf first), so exact-string membership fires before pattern-based
-    shapes. Records ``outcome='exemplar'`` on a hit.
+    shapes.
     """
-    shape = _match_shape_label(description_present, memo_present)
-
     if not match_text:
         return None
 
@@ -77,10 +57,10 @@ def _match_exemplar(
         if m.match_type != "oneOf":
             continue
         if m.exemplars and match_text in m.exemplars:
-            CATEGORIZE_MATCH_OUTCOME_TOTAL.labels(outcome="exemplar", shape=shape).inc()
             return {
                 "merchant_id": m.merchant_id,
                 "canonical_name": m.canonical_name,
+                "category_id": m.category_id,
                 "category": m.category,
                 "subcategory": m.subcategory,
                 "strength": "exact" if m.match_type in ("oneOf", "exact") else "fuzzy",
@@ -94,8 +74,6 @@ def _match_text(
     *,
     normalized_description: str = "",
     normalized_memo: str = "",
-    description_present: bool = True,
-    memo_present: bool = False,
 ) -> dict[str, str | None] | None:
     r"""Match a pre-fetched merchant list against the per-field candidate texts.
 
@@ -106,22 +84,16 @@ def _match_text(
     boundary) still match the original field, while ``contains`` and unanchored
     ``regex`` shapes can still hit cross-boundary substrings via ``match_text``.
 
-    description_present and memo_present control the "shape" label on the
-    match-outcome metric so callers can attribute matches by signal source.
-
     Exemplar-only merchants (match_type='oneOf' with raw_pattern=None) are
     skipped — exemplar lookup is handled by :func:`_match_exemplar`, which
     callers invoke first.
     """
-    shape = _match_shape_label(description_present, memo_present)
-
     candidates: list[str] = []
     for text in (match_text, normalized_description, normalized_memo):
         if text and text not in candidates:
             candidates.append(text)
 
     if not candidates:
-        CATEGORIZE_MATCH_OUTCOME_TOTAL.labels(outcome="none", shape=shape).inc()
         return None
 
     for m in merchants:
@@ -129,18 +101,15 @@ def _match_text(
             # Exemplar-only merchants are handled by _match_exemplar.
             continue
         if any(matches_pattern(c, m.raw_pattern, m.match_type) for c in candidates):
-            CATEGORIZE_MATCH_OUTCOME_TOTAL.labels(
-                outcome=m.match_type or "contains", shape=shape
-            ).inc()
             return {
                 "merchant_id": m.merchant_id,
                 "canonical_name": m.canonical_name,
+                "category_id": m.category_id,
                 "category": m.category,
                 "subcategory": m.subcategory,
                 "strength": "exact" if m.match_type in ("oneOf", "exact") else "fuzzy",
             }
 
-    CATEGORIZE_MATCH_OUTCOME_TOTAL.labels(outcome="none", shape=shape).inc()
     return None
 
 
@@ -150,8 +119,6 @@ def match_merchants(
     *,
     normalized_description: str = "",
     normalized_memo: str = "",
-    description_present: bool = True,
-    memo_present: bool = False,
 ) -> dict[str, str | None] | None:
     """Resolve a merchant against the cached merchant list.
 
@@ -160,12 +127,7 @@ def match_merchants(
     specific shape), then pattern-based (exact / contains / regex) per-field
     fallback (see :func:`_match_text` for why per-field is required).
     """
-    hit = _match_exemplar(
-        match_text,
-        merchants,
-        description_present=description_present,
-        memo_present=memo_present,
-    )
+    hit = _match_exemplar(match_text, merchants)
     if hit is not None:
         return hit
     return _match_text(
@@ -173,8 +135,6 @@ def match_merchants(
         merchants,
         normalized_description=normalized_description,
         normalized_memo=normalized_memo,
-        description_present=description_present,
-        memo_present=memo_present,
     )
 
 
@@ -202,8 +162,6 @@ def match_merchant_with_name(
             merchants,
             normalized_description=norm_desc,
             normalized_memo=norm_memo,
-            description_present=bool(description and description.strip()),
-            memo_present=bool(memo and memo.strip()),
         )
         if match_text
         else None
@@ -218,8 +176,6 @@ def match_merchant_with_name(
             merchants,
             normalized_description=norm_name,
             normalized_memo="",
-            description_present=True,
-            memo_present=False,
         )
         # Use the name match when there was no description match at all, or when
         # the name match is EXACT (an exact name match upgrades a fuzzy desc match
@@ -282,7 +238,8 @@ class CategorizationMatcher:
             rows = self._db.execute(
                 f"""
                 SELECT merchant_id, raw_pattern, match_type,
-                       canonical_name, category, subcategory, exemplars
+                       canonical_name, category_id, category, subcategory,
+                       exemplars
                 FROM {MERCHANTS.full_name}
                 ORDER BY
                     {match_shape_case_sql("match_type")} DESC,
@@ -296,7 +253,7 @@ class CategorizationMatcher:
     def fetch_uncategorized_rows(self) -> list[UncategorizedRow] | None:
         """Return rows for uncategorized transactions with a non-empty description, memo, or entity id.
 
-        Single scan shared between the facade's :meth:`apply_rules` and
+        Single scan shared between the orchestrator's ``apply_rules`` and
         :meth:`apply_merchant_categories` when called from
         :meth:`categorize_pending`. Returns ``None`` if the source tables don't
         exist (DB pre-migration); returns ``[]`` when there are no pending rows.
@@ -391,7 +348,7 @@ class CategorizationMatcher:
         """Return the same :class:`UncategorizedRow` projection for an explicit id list.
 
         Id-filtered counterpart to :meth:`fetch_uncategorized_rows`, used by
-        the facade's batch ``categorize_items`` path (``_categorize_items_inner``)
+        the orchestrator's batch ``categorize_items`` path (``_categorize_items_inner``)
         to pre-load rows for a caller-supplied set of transactions rather than a
         "pending" scan — the caller already chose these transactions, so no
         ``pending``/text-content predicate applies here. Same ``with_entity`` /
@@ -433,7 +390,7 @@ class CategorizationMatcher:
                 f"""
                 SELECT rule_id, merchant_pattern, match_type,
                        min_amount, max_amount, account_id,
-                       category, subcategory, created_by
+                       category_id, created_by
                 FROM {CATEGORIZATION_RULES.full_name}
                 WHERE is_active = true
                 ORDER BY priority ASC, created_at ASC
@@ -449,8 +406,8 @@ class CategorizationMatcher:
         amount: float | None,
         account_id: str | None,
         memo: str | None = None,
-    ) -> tuple[str, str, str | None, str] | None:
-        """Return ``(rule_id, category, subcategory, created_by)`` for the first rule that matches.
+    ) -> tuple[str, str, str] | None:
+        """Return ``(rule_id, category_id, created_by)`` for the first rule that matches.
 
         Evaluates each pattern against the canonical ``match_text``
         (description, newline, memo) plus the individual normalized
@@ -473,8 +430,7 @@ class CategorizationMatcher:
                 min_amount,
                 max_amount,
                 rule_account_id,
-                category,
-                subcategory,
+                category_id,
                 created_by,
             ) = rule
             if not any(matches_pattern(c, pattern, match_type) for c in candidates):
@@ -493,7 +449,7 @@ class CategorizationMatcher:
                 continue
             if rule_account_id is not None and account_id != rule_account_id:
                 continue
-            return rule_id, category, subcategory, created_by
+            return rule_id, category_id, created_by
         return None
 
     def find_matching_rule(
@@ -503,11 +459,11 @@ class CategorizationMatcher:
         rules_override: list[tuple[Any, ...]] | None = None,
         txn_row_override: tuple[str, float | None, str | None, str | None]
         | None = None,
-    ) -> tuple[str, str, str | None, str] | None:
+    ) -> tuple[str, str, str] | None:
         """Return the first active rule matching this transaction, or ``None``.
 
-        Result tuple is ``(rule_id, category, subcategory, created_by)``.
-        Single-transaction variant of the facade's :meth:`apply_rules`; lets
+        Result tuple is ``(rule_id, category_id, created_by)``.
+        Single-transaction variant of the orchestrator's ``apply_rules``; lets
         callers (e.g., the auto-rule proposal pipeline) ask "is this transaction
         already covered by an existing rule?" using the canonical match
         semantics instead of re-implementing them.

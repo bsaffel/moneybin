@@ -232,6 +232,16 @@ class SyncRecoveryJobRow:
     inspection_error_code: Annotated[str | None, DataClass.TXN_TYPE]
 
 
+@dataclass(frozen=True, slots=True)
+class SyncEncryptionStatus:
+    """Only public generation references and local custody checks."""
+
+    ready: Annotated[bool, DataClass.TXN_TYPE]
+    generation: Annotated[str | None, DataClass.RECORD_ID]
+    recovery_ready: Annotated[bool, DataClass.TXN_TYPE]
+    pending_generation: Annotated[str | None, DataClass.RECORD_ID]
+
+
 @row_set("connections")
 @dataclass(frozen=True, slots=True)
 class SyncStatusPayload:
@@ -239,6 +249,8 @@ class SyncStatusPayload:
 
     connections: list[SyncConnectionRow]
     recovery_jobs: list[SyncRecoveryJobRow] = field(default_factory=list)
+    encryption: SyncEncryptionStatus | None = None
+    connections_available: Annotated[bool, DataClass.TXN_TYPE] = True
 
 
 # ---------------------------------------------------------------------------
@@ -329,6 +341,8 @@ class SyncGlobalStatusView(BaseModel):
     kind: Annotated[Literal["global"], DataClass.TXN_TYPE] = "global"
     connections: list[SyncConnectionRow]
     recovery_jobs: list[SyncRecoveryJobRow] = Field(default_factory=list)
+    encryption: SyncEncryptionStatus | None = None
+    connections_available: Annotated[bool, DataClass.TXN_TYPE] = True
 
 
 class SyncSessionStatusView(BaseModel):
@@ -411,6 +425,21 @@ class SyncInstitutionDisconnectView(BaseModel):
     purged: Annotated[bool, DataClass.TXN_TYPE] = False
     rows_deleted: Annotated[int, DataClass.AGGREGATE] = 0
     account_links_reversed: Annotated[int, DataClass.AGGREGATE] = 0
+
+
+@dataclass(frozen=True, slots=True)
+class SyncLoginPayload:
+    """Result of ``moneybin sync login``, which waits until sign-in completes.
+
+    ``kind`` and ``status`` match ``SyncAuthView``, what an AI tool polls instead.
+    """
+
+    status: Annotated[Literal["authenticated"], DataClass.TXN_TYPE]
+    server_url: Annotated[str, DataClass.DESCRIPTION]
+    server_address: Annotated[
+        Literal["unchanged", "saved", "replaced"], DataClass.TXN_TYPE
+    ]
+    kind: Annotated[Literal["auth"], DataClass.TXN_TYPE] = "auth"
 
 
 class SyncLogoutView(BaseModel):

@@ -47,7 +47,7 @@ from moneybin.mcp.sharing_consent import (
     open_sharing_gate,
     sharing_gate_scope,
 )
-from moneybin.privacy.classified_envelope import classify
+from moneybin.privacy.classification import classify
 from moneybin.privacy.introspection import PrivacyContractError, derive_tier
 from moneybin.privacy.log import build_tool_call_event, write_privacy_event
 from moneybin.privacy.redaction import has_active_transform, redact_typed
@@ -60,25 +60,11 @@ from moneybin.privacy.sensitivity import (
 )
 from moneybin.privacy.taxonomy import Tier
 from moneybin.protocol.envelope import ResponseEnvelope, build_error_envelope
+from moneybin.protocol.pagination import NEXT_PAGE_ACTION
 from moneybin.services.mutation_context import operation
 from moneybin.services.request_lifetime import RequestLifetime, request_lifetime_scope
 
 logger = logging.getLogger(__name__)
-
-_public_privacy_actor: ContextVar[str | None] = ContextVar(
-    "mcp_public_privacy_actor",
-    default=None,
-)
-
-
-@contextmanager
-def privacy_actor_scope(actor: str | None) -> Generator[None]:
-    """Attribute one registered invocation to an explicit public tool name."""
-    token = _public_privacy_actor.set(actor)
-    try:
-        yield
-    finally:
-        _public_privacy_actor.reset(token)
 
 
 class _UnsetType:
@@ -256,21 +242,6 @@ def _check_envelope(fn_name: str, result: Any) -> ResponseEnvelope[Any]:
     return result
 
 
-def _classify_or_raise(fn_name: str, exc: Exception) -> ResponseEnvelope[Any]:
-    """Convert a classified domain exception to an error envelope, else re-raise.
-
-    Retained for helpers composed *beneath* the public tool boundary
-    (``internal_envelope_adapter``), where the outer ``mcp_tool`` wrapper is
-    still there to catch and classify. The public boundary itself uses
-    ``_classify_or_envelope``, which must never re-raise.
-    """
-    classified = classify_user_error(exc)
-    if classified is None:
-        raise exc
-    logger.error(f"Tool {fn_name} raised {type(exc).__name__}: {classified.code}")
-    return build_error_envelope(error=classified, sensitivity="low")
-
-
 def _classify_or_envelope(fn_name: str, exc: Exception) -> ResponseEnvelope[Any]:
     """Convert any exception to an error envelope, classified where possible.
 
@@ -376,41 +347,22 @@ def _stamp_envelope_sensitivity(
     return dataclasses.replace(envelope, summary=updated)  # pyright: ignore[reportUnknownArgumentType]
 
 
-def internal_envelope_adapter(
-    *, sensitivity: Sensitivity
-) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
-    """Normalize an internal helper without publishing MCP tool metadata.
+def _classify_payload(envelope: ResponseEnvelope[Any]) -> ResponseEnvelope[Any]:
+    """Declare a dynamic tool's tier and classes from its payload's own type.
 
-    Coarse registered tools own timeout, privacy, redaction, and audit behavior.
-    This adapter only preserves the awaitable/error-envelope contract of helpers
-    composed beneath that public boundary.
+    Leaves an envelope that already names its classes, and an error with no
+    payload, as they are. Raises ``PrivacyContractError`` for a payload whose
+    type declares no classes: nothing could mask it or say what it holds.
     """
-
-    def decorator(fn: Callable[..., Any]) -> Callable[..., Any]:
-        is_coro = inspect.iscoroutinefunction(fn)
-        if inspect.isasyncgenfunction(fn) or inspect.isgeneratorfunction(fn):
-            raise TypeError(
-                f"{fn.__name__} is a generator — envelope helpers must return directly"
-            )
-
-        @functools.wraps(fn)
-        async def wrapper(*args: Any, **kwargs: Any) -> ResponseEnvelope[Any]:
-            try:
-                if is_coro:
-                    result = await fn(*args, **kwargs)
-                else:
-                    result = await asyncio.to_thread(fn, *args, **kwargs)
-            except Exception as exc:
-                envelope = _classify_or_raise(fn.__name__, exc)
-            else:
-                envelope = _check_envelope(fn.__name__, result)
-            if envelope.error is None:
-                return _stamp_envelope_sensitivity(envelope, sensitivity)
-            return envelope
-
-        return wrapper
-
-    return decorator
+    if envelope.classes_returned is not None:
+        return envelope
+    if envelope.error is not None and not envelope.data:
+        return envelope
+    classification = classify(type(envelope.data))
+    return dataclasses.replace(
+        _stamp_envelope_sensitivity(envelope, Sensitivity(classification.sensitivity)),
+        classes_returned=classification.classes_returned,
+    )
 
 
 def mcp_tool(
@@ -443,21 +395,17 @@ def mcp_tool(
         max_items: Per-tool override for ``MCPConfig.max_items``. ``None``
             disables the cap. Sentinel ``_UNSET`` inherits from settings.
         dynamic_classification: Per-call classification mode for tools whose
-            return shape is determined at call time (e.g. dynamic SQL). When
-            True, the tool is responsible for setting ``summary.sensitivity``
-            and ``classes_returned`` via ``build_envelope``; the decorator
-            skips static sensitivity stamping and ``redact_typed``, and logs
-            the per-call values from the envelope instead of static closure
-            constants.
+            return shape is determined at call time. The decorator classifies
+            and masks the payload by its runtime type, so the reported tier is
+            the returned view's rather than the widest one the tool can return.
 
-            TRUST CONTRACT — a ``dynamic_classification=True`` tool MUST call
-            ``redact_records`` (from ``moneybin.privacy.redaction``), or run an
-            equivalent masking pass, on EVERY data path before returning. The
-            decorator does NOT redact on its behalf: skipping ``redact_typed``
-            means a tool that forgets ``redact_records`` (or only masks on the
-            success path) returns unmasked CRITICAL data with no safety net.
-            Prefer routing through ``moneybin.privacy.sql_query.execute_sql_query``,
-            which redacts before returning. Static tools must NOT use this flag.
+            A tool passes ``sensitivity`` and ``classes_returned`` to
+            ``build_envelope`` itself only when its payload's type cannot say
+            what this call returned: SQL and report rows, or a list holding just
+            the requested sections. The payload is still masked by type. Rows
+            with no declared type hold nothing to mask by, so those tools must
+            read through masked views or ``redact_records``. Static tools must
+            NOT use this flag.
         maximum_sensitivity: Required ceiling for a dynamic-classification tool.
             This is a declared contract for documentation and admission review;
             it does not replace the tool's per-call classification. Static tools
@@ -478,7 +426,7 @@ def mcp_tool(
 
     Every tool is wrapped with:
     1. Wall-clock timeout guard (unchanged from prior behavior)
-    2. Privacy redaction via ``redact_typed`` (PR 2: CRITICAL masks, unless dynamic_classification)
+    2. Privacy redaction via ``redact_typed`` (CRITICAL masks)
     3. ``privacy.log.jsonl`` event write per call
     """
     if dynamic_classification and maximum_sensitivity is None:
@@ -523,12 +471,11 @@ def mcp_tool(
         # Raises PrivacyContractError if the return type isn't ResponseEnvelope[T]
         # with classified T — unless dynamic_classification=True is set.
         if dynamic_classification:
-            # The exact per-call sensitivity is set by the tool itself and
-            # preserved by the decorator (not stamped over). The explicit
-            # ceiling is metadata for admission and documentation only.
+            # The per-call sensitivity comes from the returned payload. The
+            # explicit ceiling is metadata for admission and documentation only.
             sensitivity = typing.cast(Sensitivity, maximum_sensitivity)
             classes_for_log: list[str] = ["unclassified"]
-            has_critical = False
+            has_critical = False  # decided per call, from the runtime type
         else:
             # derive_tier raises PrivacyContractError naming the *payload type*;
             # re-raise naming the tool too, so a registration-time failure points
@@ -585,7 +532,7 @@ def mcp_tool(
             loop and serialize concurrent tool calls.
 
             For dynamic_classification tools, reads sensitivity and classes from
-            the envelope itself (set by the tool per call). For static tools,
+            the envelope itself (set per call). For static tools,
             sensitivity is also read off the envelope — every call site below
             goes through ``_finish`` (stamp, then emit), so this always sees
             the floored (derived vs. declared) value, never a stale closure
@@ -593,8 +540,8 @@ def mcp_tool(
             (`classes_for_log`), which is a fixed function of the return type
             with no per-call analogue to floor against (MB-157).
             """
-            # Both kinds read sensitivity off the envelope now: a dynamic tool
-            # set it per call, and a static tool's has been floored by
+            # Both kinds read sensitivity off the envelope now: a dynamic tool's
+            # is set per call, and a static tool's has been floored by
             # _stamp_sensitivity on every path that reaches here. Only the data
             # classes still branch.
             ev_sensitivity = env.summary.sensitivity
@@ -609,7 +556,7 @@ def mcp_tool(
             else:
                 ev_classes = classes_for_log
             event = build_tool_call_event(
-                actor=f"mcp.{_public_privacy_actor.get() or fn.__name__}",
+                actor=f"mcp.{fn.__name__}",
                 sensitivity=ev_sensitivity,
                 classes_returned=ev_classes,
                 # Generic envelope type erased; _envelope_row_count handles Any.
@@ -651,13 +598,12 @@ def mcp_tool(
                     from moneybin.mcp.remote.egress import pin_sharing_grant
 
                     pin_sharing_grant(gate)
-                gate.count()
             await _emit_privacy_event(env, gate)
             return env
 
         @functools.wraps(fn)
         async def wrapper(*args: Any, **kwargs: Any) -> ResponseEnvelope[Any]:
-            log_tool_call(_public_privacy_actor.get() or fn.__name__, sensitivity)
+            log_tool_call(fn.__name__, sensitivity)
             gate = open_sharing_gate()
             if (
                 gate is not None
@@ -723,7 +669,7 @@ def mcp_tool(
                 holder_token = _call_conn_holder.set(_conn_for_this_call)
                 try:
                     with (
-                        operation(surface="mcp") as operation_id,
+                        operation() as operation_id,
                         request_lifetime_scope(request_lifetime),
                         sharing_gate_scope(gate),
                     ):
@@ -876,18 +822,24 @@ def mcp_tool(
             # ResponseEnvelope. That's an envelope-contract violation — a
             # MoneyBin bug — but the caller still gets a structured code
             # rather than the bare string mask_error_details would produce.
-            # _check_envelope has already logged the violation.
+            # _check_envelope has already logged the violation. A dynamic payload
+            # that declares no classes is the same kind of bug, and fails the
+            # same way rather than going out claiming ``low``.
             try:
                 envelope = _check_envelope(fn.__name__, result)
+                if dynamic_classification:
+                    envelope = _classify_payload(envelope)
             except TypeError as exc:
                 return await _finish(
                     _build_unclassified_failure_envelope(fn.__name__, exc), gate
                 )
+            except PrivacyContractError as exc:
+                return await _finish(_classify_or_envelope(fn.__name__, exc), gate)
             # Redact CRITICAL fields before returning. Skip the walk entirely
             # for tools whose return type has no CRITICAL field — the result
             # would be value-identical and the dataclass-tree rebuild is the
-            # most expensive thing on the hot path. Dynamic-classification tools
-            # also skip: they already applied redact_records per call.
+            # most expensive thing on the hot path. A dynamic tool's type is only
+            # known now, so it is asked per call (the answer is cached per type).
             #
             # Deliberately NOT gated on `envelope.error is None`. That gate was
             # only safe while every error envelope came from
@@ -897,15 +849,20 @@ def mcp_tool(
             # so skipping on `error` would leave real payload data unwalked.
             # Walking a data=[] error envelope is nearly free.
             if (
-                has_critical
-                and not dynamic_classification
                 # ResponseEnvelope.data type param is erased after the
                 # dataclasses.replace above; pyright can't see it's narrowable.
-                and envelope.data is not None  # pyright: ignore[reportUnknownMemberType]
+                envelope.data is not None  # pyright: ignore[reportUnknownMemberType]
+                and (has_critical or has_active_transform(type(envelope.data)))  # pyright: ignore[reportUnknownMemberType,reportUnknownArgumentType]
             ):
                 # Same reason: envelope.data is `Unknown` after the generic erase.
                 redacted_data = redact_typed(envelope.data, consent=None)  # pyright: ignore[reportUnknownMemberType,reportUnknownArgumentType]
                 envelope = dataclasses.replace(envelope, data=redacted_data)  # pyright: ignore[reportUnknownArgumentType]
+            # The one place a page announces its successor, so no tool words its
+            # own; remote egress approves this exact sentence.
+            if envelope.next_cursor is not None:
+                envelope = dataclasses.replace(  # pyright: ignore[reportUnknownArgumentType]
+                    envelope, actions=[*envelope.actions, NEXT_PAGE_ACTION]
+                )
             # _finish stamps (a no-op for dynamic tools) after redaction; redaction
             # only rewrites `data`, so stamping last is equivalent to stamping
             # first and the audit event sees the redacted envelope.

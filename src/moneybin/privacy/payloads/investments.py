@@ -24,14 +24,9 @@ approximate (see ``.superpowers/sdd/progress.md`` BASE-for-Task-16 note:
 ``TXN_TYPE``/``CURRENCY``/``RECORD_ID`` fields (Tier.LOW) and resolves to
 ``"low"``, matching the spec.
 
-The service layer (``services/investment_service.py``) returns its own
-internal read-result dataclasses (``EventRow``/``HoldingRow``/``LotRow``/
-``RealizedGainRow``/``SecurityRow``, wrapped in ``*Result``) — those carry
-no privacy metadata. The MCP tool boundary (``mcp/tools/investments.py``)
-maps service results into the payloads below via each payload's
-``from_result``/``from_row`` classmethod, the same boundary-mapping pattern
-``accounts_set`` uses for ``AccountSettingsPayload`` (built from
-``AccountSettings.to_dict()``, not by annotating the service dataclass).
+``services/investment_service.py`` builds these rows directly, so there is one
+class per kind of row. A read that can also be degraded returns a ``*Result``
+with the reason beside the rows, and ``from_result`` drops it.
 """
 
 from __future__ import annotations
@@ -62,23 +57,10 @@ from moneybin.temporal import format_utc
 # rather than repeating it.)
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
-
     from moneybin.services.investment_service import (
-        EventRow,
-        EventsResult,
         GainsResult,
-        HoldingRow,
         HoldingsResult,
-        LotRow,
         LotsResult,
-        RealizedGainRow,
-        SecuritiesResult,
-        SecurityRow,
-    )
-    from moneybin.services.price_service import PricesResult
-    from moneybin.services.security_links_service import (
-        PendingSecurityLinkGroup,
     )
 
 # ---------------------------------------------------------------------------
@@ -110,31 +92,6 @@ class InvestmentEventRow:
     currency_code: Annotated[str | None, DataClass.CURRENCY]
     description: Annotated[str | None, DataClass.DESCRIPTION]
 
-    @classmethod
-    def from_row(cls, row: EventRow) -> InvestmentEventRow:
-        """Map one service ``EventRow`` into the surfaced payload row."""
-        return cls(
-            investment_transaction_id=row.investment_transaction_id,
-            account_id=row.account_id,
-            security_id=row.security_id,
-            ticker=row.ticker,
-            security_name=row.security_name,
-            exchange=row.exchange,
-            ticker_shared=row.ticker_shared,
-            trade_date=row.trade_date,
-            settlement_date=row.settlement_date,
-            original_acquisition_date=row.original_acquisition_date,
-            type=row.type,
-            subtype=row.subtype,
-            event_group_id=row.event_group_id,
-            quantity=row.quantity,
-            price=row.price,
-            amount=row.amount,
-            fees=row.fees,
-            currency_code=row.currency_code,
-            description=row.description,
-        )
-
 
 @row_set("rows")
 @dataclass(frozen=True, slots=True)
@@ -145,14 +102,6 @@ class InvestmentEventsPayload:
     # AGGREGATE (Tier.LOW) — rationale in the module-level comment above.
     warnings: Annotated[list[str], DataClass.AGGREGATE] = field(default_factory=list)
 
-    @classmethod
-    def from_result(cls, result: EventsResult) -> InvestmentEventsPayload:
-        """Build the payload from ``InvestmentService.list_events()`` output."""
-        return cls(
-            rows=[InvestmentEventRow.from_row(r) for r in result.rows],
-            warnings=result.warnings,
-        )
-
 
 # ---------------------------------------------------------------------------
 # investments_holdings — current positions (core.dim_holdings)
@@ -162,6 +111,13 @@ class InvestmentEventsPayload:
 @dataclass(frozen=True, slots=True)
 class InvestmentHoldingRow:
     """One current position — cost basis plus the Pillar-C valuation.
+
+    ``market_value``/``unrealized_gain`` are NULL — never zero — whenever
+    ``valuation_status`` is ``unpriced`` or ``withheld``; a zero is
+    indistinguishable from a worthless position. ``unrealized_gain`` is signed
+    (negative below cost); ``market_value`` is not. ``reconciliation_status``
+    is ``unreconciled`` when the account's ledger arrives from two sources; the
+    figures still publish and the read's ``degraded_reason`` carries the caveat.
 
     The six valuation fields mirror the ``core.dim_holdings`` classifications in
     ``privacy/taxonomy.py``: ``market_value``/``unrealized_gain`` are BALANCE
@@ -189,29 +145,6 @@ class InvestmentHoldingRow:
     price_source: Annotated[str | None, DataClass.TXN_TYPE]
     days_since_observed: Annotated[int | None, DataClass.TIMESTAMP_OBSERVABILITY]
     valuation_status: Annotated[str, DataClass.TXN_TYPE]
-
-    @classmethod
-    def from_row(cls, row: HoldingRow) -> InvestmentHoldingRow:
-        """Map one service ``HoldingRow`` into the surfaced payload row."""
-        return cls(
-            account_id=row.account_id,
-            security_id=row.security_id,
-            ticker=row.ticker,
-            security_name=row.security_name,
-            exchange=row.exchange,
-            ticker_shared=row.ticker_shared,
-            quantity=row.quantity,
-            cost_basis=row.cost_basis,
-            average_cost=row.average_cost,
-            reconciliation_status=row.reconciliation_status,
-            currency_code=row.currency_code,
-            market_value=row.market_value,
-            unrealized_gain=row.unrealized_gain,
-            price_date=row.price_date,
-            price_source=row.price_source,
-            days_since_observed=row.days_since_observed,
-            valuation_status=row.valuation_status,
-        )
 
 
 @row_set("rows")
@@ -249,7 +182,7 @@ class InvestmentHoldingsPayload:
     def from_result(cls, result: HoldingsResult) -> InvestmentHoldingsPayload:
         """Build the payload from ``InvestmentService.holdings()`` output."""
         return cls(
-            rows=[InvestmentHoldingRow.from_row(r) for r in result.rows],
+            rows=result.rows,
             warnings=result.warnings,
             max_days_since_observed=result.max_days_since_observed,
             total_market_value=result.total_market_value,
@@ -289,30 +222,6 @@ class InvestmentLotRow:
     is_open: Annotated[bool, DataClass.TXN_TYPE]
     basis_incomplete: Annotated[bool, DataClass.TXN_TYPE]
 
-    @classmethod
-    def from_row(cls, row: LotRow) -> InvestmentLotRow:
-        """Map one service ``LotRow`` into the surfaced payload row."""
-        return cls(
-            lot_id=row.lot_id,
-            account_id=row.account_id,
-            security_id=row.security_id,
-            ticker=row.ticker,
-            security_name=row.security_name,
-            exchange=row.exchange,
-            ticker_shared=row.ticker_shared,
-            acquisition_date=row.acquisition_date,
-            acquisition_type=row.acquisition_type,
-            original_quantity=row.original_quantity,
-            remaining_quantity=row.remaining_quantity,
-            cost_basis_total=row.cost_basis_total,
-            cost_basis_remaining=row.cost_basis_remaining,
-            cost_basis_method=row.cost_basis_method,
-            reconciliation_status=row.reconciliation_status,
-            currency_code=row.currency_code,
-            is_open=row.is_open,
-            basis_incomplete=row.basis_incomplete,
-        )
-
 
 @row_set("rows")
 @dataclass(frozen=True, slots=True)
@@ -327,7 +236,7 @@ class InvestmentLotsPayload:
     def from_result(cls, result: LotsResult) -> InvestmentLotsPayload:
         """Build the payload from ``InvestmentService.lots()`` output."""
         return cls(
-            rows=[InvestmentLotRow.from_row(r) for r in result.rows],
+            rows=result.rows,
             warnings=result.warnings,
         )
 
@@ -362,32 +271,6 @@ class InvestmentGainRow:
     reconciliation_status: Annotated[str, DataClass.TXN_TYPE]
     currency_code: Annotated[str | None, DataClass.CURRENCY]
 
-    @classmethod
-    def from_row(cls, row: RealizedGainRow) -> InvestmentGainRow:
-        """Map one service ``RealizedGainRow`` into the surfaced payload row."""
-        return cls(
-            realized_gain_id=row.realized_gain_id,
-            account_id=row.account_id,
-            security_id=row.security_id,
-            ticker=row.ticker,
-            security_name=row.security_name,
-            exchange=row.exchange,
-            ticker_shared=row.ticker_shared,
-            disposal_txn_id=row.disposal_txn_id,
-            lot_id=row.lot_id,
-            quantity=row.quantity,
-            acquisition_date=row.acquisition_date,
-            disposal_date=row.disposal_date,
-            proceeds=row.proceeds,
-            cost_basis=row.cost_basis,
-            gain_loss=row.gain_loss,
-            term=row.term,
-            cost_basis_method=row.cost_basis_method,
-            basis_incomplete=row.basis_incomplete,
-            reconciliation_status=row.reconciliation_status,
-            currency_code=row.currency_code,
-        )
-
 
 @row_set("rows")
 @dataclass(frozen=True, slots=True)
@@ -402,7 +285,7 @@ class InvestmentGainsPayload:
     def from_result(cls, result: GainsResult) -> InvestmentGainsPayload:
         """Build the payload from ``InvestmentService.gains()`` output."""
         return cls(
-            rows=[InvestmentGainRow.from_row(r) for r in result.rows],
+            rows=result.rows,
             warnings=result.warnings,
         )
 
@@ -428,23 +311,6 @@ class InvestmentSecurityRow:
     is_cash_equivalent: Annotated[bool | None, DataClass.TXN_TYPE]
     currency_code: Annotated[str, DataClass.CURRENCY]
 
-    @classmethod
-    def from_row(cls, row: SecurityRow) -> InvestmentSecurityRow:
-        """Map one service ``SecurityRow`` into the surfaced payload row."""
-        return cls(
-            security_id=row.security_id,
-            name=row.name,
-            security_type=row.security_type,
-            ticker=row.ticker,
-            exchange=row.exchange,
-            cusip=row.cusip,
-            isin=row.isin,
-            figi=row.figi,
-            coingecko_id=row.coingecko_id,
-            is_cash_equivalent=row.is_cash_equivalent,
-            currency_code=row.currency_code,
-        )
-
 
 @row_set("rows")
 @dataclass(frozen=True, slots=True)
@@ -454,14 +320,6 @@ class InvestmentSecuritiesPayload:
     rows: list[InvestmentSecurityRow]
     # AGGREGATE (Tier.LOW) — rationale in the module-level comment above.
     warnings: Annotated[list[str], DataClass.AGGREGATE] = field(default_factory=list)
-
-    @classmethod
-    def from_result(cls, result: SecuritiesResult) -> InvestmentSecuritiesPayload:
-        """Build the payload from ``InvestmentService.list_securities()`` output."""
-        return cls(
-            rows=[InvestmentSecurityRow.from_row(r) for r in result.rows],
-            warnings=result.warnings,
-        )
 
 
 # ---------------------------------------------------------------------------
@@ -561,9 +419,10 @@ InvestmentsCoarsePayload = Annotated[
 class InvestmentRecordPayload:
     """Payload for ``investments_record`` — batch event-recording result.
 
-    ``investment_transaction_ids`` contains rebuilt Golden leg IDs and carries
-    RECORD_ID tier (opaque ids, safe
-    to echo back). ``error_details`` uses ``list[dict[str, str]]`` (not a
+    ``investment_transaction_ids`` are the rebuilt Golden leg ids written, one
+    per event and two for a reinvest (RECORD_ID: opaque, safe to echo back).
+    ``error_details`` holds one ``{"index", "reason"}`` per event skipped for an
+    unresolved or ambiguous security. It uses ``list[dict[str, str]]`` (not a
     typed nested dataclass) so the introspection walker does not recurse
     into per-item content.
     """
@@ -635,53 +494,10 @@ class SecurityLinkPendingGroup:
     provider_name: Annotated[str | None, DataClass.TXN_TYPE]
     candidates: list[SecurityLinkCandidateRow]
 
-    @classmethod
-    def from_domain(cls, g: PendingSecurityLinkGroup) -> SecurityLinkPendingGroup:
-        """Map a service ``PendingSecurityLinkGroup`` into the payload group."""
-        return cls(
-            ref_kind=g.ref_kind,
-            ref_value=g.ref_value,
-            source_type=g.source_type,
-            provider_ticker=g.provider_ticker,
-            provider_name=g.provider_name,
-            candidates=[
-                SecurityLinkCandidateRow(
-                    decision_id=c.decision_id,
-                    candidate_security_id=c.candidate_security_id,
-                    candidate_ticker=c.candidate_ticker,
-                    candidate_name=c.candidate_name,
-                    confidence=c.confidence,
-                    match_reason=c.match_reason,
-                )
-                for c in g.candidates
-            ],
-        )
-
-
-@row_set("groups")
-@dataclass(frozen=True, slots=True)
-class SecurityLinksPendingPayload:
-    """Payload for ``investments securities links pending`` — pending queue grouped by provider ref."""
-
-    groups: list[SecurityLinkPendingGroup]
-    n_pending: Annotated[int, DataClass.AGGREGATE]
-
-    @classmethod
-    def from_service(
-        cls,
-        groups: Iterable[PendingSecurityLinkGroup],
-        n_pending: int,
-    ) -> SecurityLinksPendingPayload:
-        """Build the pending payload from ``SecurityLinksService.pending()`` output."""
-        return cls(
-            groups=[SecurityLinkPendingGroup.from_domain(g) for g in groups],
-            n_pending=n_pending,
-        )
-
 
 @dataclass(frozen=True, slots=True)
 class SecurityLinkHistoryRow:
-    """One past security-link decision (``investments securities links history`` result)."""
+    """One past security-link decision."""
 
     decision_id: Annotated[str, DataClass.RECORD_ID]
     ref_kind: Annotated[str, DataClass.TXN_TYPE]
@@ -718,21 +534,6 @@ class SecurityLinkHistoryRow:
                 else None
             ),
             match_reason=r.get("match_reason"),
-        )
-
-
-@row_set("decisions")
-@dataclass(frozen=True, slots=True)
-class SecurityLinksHistoryPayload:
-    """Payload for ``investments securities links history`` — decision log, newest first."""
-
-    decisions: list[SecurityLinkHistoryRow]
-
-    @classmethod
-    def from_rows(cls, rows: Iterable[dict[str, Any]]) -> SecurityLinksHistoryPayload:
-        """Build the history payload from ``SecurityLinksService.history()`` rows."""
-        return cls(
-            decisions=[SecurityLinkHistoryRow.from_decision_row(r) for r in rows]
         )
 
 
@@ -836,20 +637,3 @@ class InvestmentPricesPayload:
 
     security_id: Annotated[str, DataClass.RECORD_ID]
     rows: list[InvestmentPriceRow]
-
-    @classmethod
-    def from_result(cls, result: PricesResult) -> InvestmentPricesPayload:
-        """Map the service result onto the classified payload."""
-        return cls(
-            security_id=result.security_id,
-            rows=[
-                InvestmentPriceRow(
-                    price_date=row.price_date,
-                    quote_currency=row.quote_currency,
-                    close=row.close,
-                    source_type=row.source_type,
-                    price_basis=row.price_basis,
-                )
-                for row in result.rows
-            ],
-        )

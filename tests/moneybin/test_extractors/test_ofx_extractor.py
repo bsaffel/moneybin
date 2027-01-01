@@ -4,15 +4,15 @@ This module tests the OFX extractor with sample QFX data to ensure proper
 parsing, validation, and data extraction into raw table structures.
 """
 
+import re
 import time
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 
-import polars as pl
 import pytest
 
-from moneybin.extractors.ofx import OFXExtractor, OFXProviderConfig
+from moneybin.extractors.ofx import OFXExtractor
 from moneybin.extractors.ofx.extractor import (
     OFXTransactionSchema,
     _decode_text_field,  # pyright: ignore[reportPrivateUsage]
@@ -45,16 +45,6 @@ def sample_ofx_file() -> Path:
             f"Expected location: tests/fixtures/sample_statement.qfx"
         )
     return fixture_path
-
-
-@pytest.fixture
-def extractor_config(tmp_path: Path) -> OFXProviderConfig:
-    """Create test extraction configuration."""
-    return OFXProviderConfig(
-        raw_data_path=tmp_path / "raw_ofx",
-        preserve_source_files=True,
-        validate_balances=True,
-    )
 
 
 @pytest.mark.unit
@@ -123,23 +113,9 @@ def test_ofx_transaction_schema_validation() -> None:
 
 
 @pytest.mark.unit
-def test_extractor_initialization(extractor_config: OFXProviderConfig) -> None:
-    """Test that OFX extractor initializes correctly."""
-    extractor = OFXExtractor(extractor_config)
-
-    assert extractor.config == extractor_config
-    # raw_data_path is resolved into an extractor instance attribute; the
-    # frozen config itself stays unmutated. Pre-fix this asserted the
-    # mutation on extractor.config.raw_data_path.
-    assert extractor.raw_data_path.exists()
-
-
-@pytest.mark.unit
-def test_extract_from_file_creates_dataframes(
-    sample_ofx_file: Path, extractor_config: OFXProviderConfig
-) -> None:
-    """Test that extraction creates all expected DataFrames."""
-    extractor = OFXExtractor(extractor_config)
+def test_extract_from_file_returns_rows_per_table(sample_ofx_file: Path) -> None:
+    """Test that extraction returns rows for every expected table."""
+    extractor = OFXExtractor()
     results = extractor.extract_from_file(
         sample_ofx_file, import_id=_IMPORT_ID, source_origin=_SOURCE_ORIGIN
     )
@@ -149,18 +125,11 @@ def test_extract_from_file_creates_dataframes(
     assert "transactions" in results
     assert "balances" in results
 
-    # Check that results are DataFrames
-    assert isinstance(results["accounts"], pl.DataFrame)
-    assert isinstance(results["transactions"], pl.DataFrame)
-    assert isinstance(results["balances"], pl.DataFrame)
-
 
 @pytest.mark.unit
-def test_extract_accounts_data(
-    sample_ofx_file: Path, extractor_config: OFXProviderConfig
-) -> None:
+def test_extract_accounts_data(sample_ofx_file: Path) -> None:
     """Test that account data is extracted correctly."""
-    extractor = OFXExtractor(extractor_config)
+    extractor = OFXExtractor()
     results = extractor.extract_from_file(
         sample_ofx_file, import_id=_IMPORT_ID, source_origin=_SOURCE_ORIGIN
     )
@@ -171,14 +140,14 @@ def test_extract_accounts_data(
     assert len(accounts) >= 1
 
     # Check expected columns
-    assert "account_id" in accounts.columns
-    assert "routing_number" in accounts.columns
-    assert "account_type" in accounts.columns
-    assert "institution_org" in accounts.columns
+    assert "source_account_key" in accounts[0]
+    assert "routing_number" in accounts[0]
+    assert "account_type" in accounts[0]
+    assert "institution_org" in accounts[0]
 
     # Check values
-    first_row = accounts.row(0, named=True)
-    assert first_row["account_id"] == "9876543210"
+    first_row = accounts[0]
+    assert first_row["source_account_key"] == "9876543210"
     assert first_row["routing_number"] == "123456789"
     assert first_row["account_type"] == "CHECKING"
 
@@ -197,15 +166,15 @@ class TestCreditCardAccountExtraction:
         return FIXTURES_DIR / "ofx" / "credit_card_sample.ofx"
 
     def test_absent_ofx_fields_are_null_not_empty_string(
-        self, credit_card_ofx_file: Path, extractor_config: OFXProviderConfig
+        self, credit_card_ofx_file: Path
     ) -> None:
         """Fields absent from the file must reach raw as NULL, never ''."""
-        extractor = OFXExtractor(extractor_config)
+        extractor = OFXExtractor()
         results = extractor.extract_from_file(
             credit_card_ofx_file, import_id=_IMPORT_ID, source_origin=_SOURCE_ORIGIN
         )
 
-        row = results["accounts"].row(0, named=True)
+        row = results["accounts"][0]
         # <CCACCTFROM> has no <BANKID>, so routing_number is genuinely absent.
         assert row["routing_number"] is None, (
             f"expected NULL for an absent field, got {row['routing_number']!r}"
@@ -215,7 +184,7 @@ class TestCreditCardAccountExtraction:
         )
 
     def test_credit_card_statement_is_typed_from_its_container(
-        self, credit_card_ofx_file: Path, extractor_config: OFXProviderConfig
+        self, credit_card_ofx_file: Path
     ) -> None:
         """A <CCSTMTRS> statement is a credit card even with no <ACCTTYPE>.
 
@@ -223,21 +192,19 @@ class TestCreditCardAccountExtraction:
         these accounts untyped, which made two cards on one institution render
         the same account_name and hid them from ``accounts --type credit``.
         """
-        extractor = OFXExtractor(extractor_config)
+        extractor = OFXExtractor()
         results = extractor.extract_from_file(
             credit_card_ofx_file, import_id=_IMPORT_ID, source_origin=_SOURCE_ORIGIN
         )
 
-        row = results["accounts"].row(0, named=True)
+        row = results["accounts"][0]
         assert row["account_type"] == "CREDITCARD"
 
 
 @pytest.mark.unit
-def test_extract_transactions_data(
-    sample_ofx_file: Path, extractor_config: OFXProviderConfig
-) -> None:
+def test_extract_transactions_data(sample_ofx_file: Path) -> None:
     """Test that transaction data is extracted correctly."""
-    extractor = OFXExtractor(extractor_config)
+    extractor = OFXExtractor()
     results = extractor.extract_from_file(
         sample_ofx_file, import_id=_IMPORT_ID, source_origin=_SOURCE_ORIGIN
     )
@@ -250,7 +217,7 @@ def test_extract_transactions_data(
     # Check expected columns
     expected_cols = [
         "source_transaction_id",
-        "account_id",
+        "source_account_key",
         "transaction_type",
         "date_posted",
         "amount",
@@ -258,17 +225,17 @@ def test_extract_transactions_data(
         "memo",
     ]
     for col in expected_cols:
-        assert col in transactions.columns
+        assert col in transactions[0]
 
     # Check first transaction (debit)
-    tx1 = transactions.row(0, named=True)
+    tx1 = transactions[0]
     assert tx1["source_transaction_id"] == "TXN001"
     assert tx1["transaction_type"].upper() == "DEBIT"
     assert tx1["amount"] == Decimal("-50.00")
     assert tx1["payee"] == "Coffee Shop"
 
     # Check second transaction (credit)
-    tx2 = transactions.row(1, named=True)
+    tx2 = transactions[1]
     assert tx2["source_transaction_id"] == "TXN002"
     assert tx2["transaction_type"].upper() == "CREDIT"
     assert tx2["amount"] == Decimal("1000.00")
@@ -276,11 +243,9 @@ def test_extract_transactions_data(
 
 
 @pytest.mark.unit
-def test_extract_balances_data(
-    sample_ofx_file: Path, extractor_config: OFXProviderConfig
-) -> None:
+def test_extract_balances_data(sample_ofx_file: Path) -> None:
     """Test that balance data is extracted correctly."""
-    extractor = OFXExtractor(extractor_config)
+    extractor = OFXExtractor()
     results = extractor.extract_from_file(
         sample_ofx_file, import_id=_IMPORT_ID, source_origin=_SOURCE_ORIGIN
     )
@@ -291,23 +256,21 @@ def test_extract_balances_data(
     assert len(balances) >= 1
 
     # Check expected columns
-    assert "account_id" in balances.columns
-    assert "ledger_balance" in balances.columns
-    assert "available_balance" in balances.columns
+    assert "source_account_key" in balances[0]
+    assert "ledger_balance" in balances[0]
+    assert "available_balance" in balances[0]
 
     # Check values
-    first_row = balances.row(0, named=True)
-    assert first_row["account_id"] == "9876543210"
+    first_row = balances[0]
+    assert first_row["source_account_key"] == "9876543210"
     assert first_row["ledger_balance"] == Decimal("5000.00")
     assert first_row["available_balance"] == Decimal("4800.00")
 
 
 @pytest.mark.unit
-def test_extract_nonexistent_file_raises_error(
-    extractor_config: OFXProviderConfig,
-) -> None:
+def test_extract_nonexistent_file_raises_error() -> None:
     """Test that extracting non-existent file raises FileNotFoundError."""
-    extractor = OFXExtractor(extractor_config)
+    extractor = OFXExtractor()
 
     with pytest.raises(FileNotFoundError):
         extractor.extract_from_file(
@@ -318,15 +281,13 @@ def test_extract_nonexistent_file_raises_error(
 
 
 @pytest.mark.unit
-def test_extract_invalid_ofx_raises_error(
-    tmp_path: Path, extractor_config: OFXProviderConfig
-) -> None:
+def test_extract_invalid_ofx_raises_error(tmp_path: Path) -> None:
     """Test that invalid OFX content raises ValueError."""
     # Create file with invalid OFX content
     invalid_file = tmp_path / "invalid.qfx"
     invalid_file.write_text("This is not valid OFX content")
 
-    extractor = OFXExtractor(extractor_config)
+    extractor = OFXExtractor()
 
     with pytest.raises(ValueError, match="Invalid OFX file format"):
         extractor.extract_from_file(
@@ -335,18 +296,16 @@ def test_extract_invalid_ofx_raises_error(
 
 
 @pytest.mark.unit
-def test_extract_preserves_metadata(
-    sample_ofx_file: Path, extractor_config: OFXProviderConfig
-) -> None:
+def test_extract_preserves_metadata(sample_ofx_file: Path) -> None:
     """Test that extraction preserves metadata like source file and extraction time."""
-    extractor = OFXExtractor(extractor_config)
+    extractor = OFXExtractor()
     results = extractor.extract_from_file(
         sample_ofx_file, import_id=_IMPORT_ID, source_origin=_SOURCE_ORIGIN
     )
 
     # Check transactions have metadata
     transactions = results["transactions"]
-    first_tx = transactions.row(0, named=True)
+    first_tx = transactions[0]
 
     assert "source_file" in first_tx
     assert "extracted_at" in first_tx
@@ -358,39 +317,10 @@ def test_extract_preserves_metadata(
     assert time_diff.total_seconds() < 60
 
 
-@pytest.mark.unit
-def test_extracted_transaction_amount_is_decimal(
-    sample_ofx_file: Path, extractor_config: OFXProviderConfig
-) -> None:
-    """Transaction amount column must be pl.Decimal(18,2), not Float64."""
-    extractor = OFXExtractor(extractor_config)
-    results = extractor.extract_from_file(
-        sample_ofx_file, import_id=_IMPORT_ID, source_origin=_SOURCE_ORIGIN
-    )
-
-    transactions = results["transactions"]
-    assert transactions["amount"].dtype == pl.Decimal(precision=18, scale=2)
-
-
-@pytest.mark.unit
-def test_extracted_balance_amounts_are_decimal(
-    sample_ofx_file: Path, extractor_config: OFXProviderConfig
-) -> None:
-    """Balance amount columns must be pl.Decimal(18,2), not Float64."""
-    extractor = OFXExtractor(extractor_config)
-    results = extractor.extract_from_file(
-        sample_ofx_file, import_id=_IMPORT_ID, source_origin=_SOURCE_ORIGIN
-    )
-
-    balances = results["balances"]
-    assert balances["ledger_balance"].dtype == pl.Decimal(precision=18, scale=2)
-    assert balances["available_balance"].dtype == pl.Decimal(precision=18, scale=2)
-
-
 class TestExtractorPopulatesBatchColumns:
-    """extract_from_file populates import_id, source_type, and source_origin in DataFrames."""
+    """extract_from_file populates import_id, source_type, and source_origin on every row."""
 
-    def test_transactions_df_has_import_id_and_source_origin(self) -> None:
+    def test_transaction_rows_have_import_id_and_source_origin(self) -> None:
         fixture = FIXTURES_DIR / "ofx" / "sample_minimal.ofx"
         if not fixture.exists():
             pytest.skip("OFX fixture not present yet")
@@ -403,18 +333,18 @@ class TestExtractorPopulatesBatchColumns:
         )
 
         txns = result["transactions"]
-        assert "import_id" in txns.columns
-        assert "source_origin" in txns.columns
-        assert "source_type" in txns.columns
+        assert "import_id" in txns[0]
+        assert "source_origin" in txns[0]
+        assert "source_type" in txns[0]
         assert all(
             v == "11111111-1111-1111-1111-111111111111"
-            for v in txns["import_id"].to_list()
+            for v in (row["import_id"] for row in txns)
         )
-        assert all(v == "test_bank" for v in txns["source_origin"].to_list())
-        assert all(v == "ofx" for v in txns["source_type"].to_list())
+        assert all(v == "test_bank" for v in (row["source_origin"] for row in txns))
+        assert all(v == "ofx" for v in (row["source_type"] for row in txns))
 
-    def test_all_dataframes_have_import_id_and_source_type(self) -> None:
-        """All three DataFrames carry import_id and source_type."""
+    def test_all_rows_have_import_id_and_source_type(self) -> None:
+        """Rows of all three tables carry import_id and source_type."""
         fixture = FIXTURES_DIR / "ofx" / "sample_minimal.ofx"
         if not fixture.exists():
             pytest.skip("OFX fixture not present yet")
@@ -428,8 +358,8 @@ class TestExtractorPopulatesBatchColumns:
 
         for name in ("accounts", "transactions", "balances"):
             df = result[name]
-            assert "import_id" in df.columns, f"{name} missing import_id"
-            assert "source_type" in df.columns, f"{name} missing source_type"
+            assert "import_id" in df[0], f"{name} missing import_id"
+            assert "source_type" in df[0], f"{name} missing source_type"
 
     def test_institution_org_comes_from_file_not_caller(self) -> None:
         """institution_org comes from <FI><ORG> in the file, not from a caller hint."""
@@ -446,7 +376,7 @@ class TestExtractorPopulatesBatchColumns:
 
         accounts = result["accounts"]
         assert len(accounts) >= 1
-        first = accounts.row(0, named=True)
+        first = accounts[0]
         # The fixture has <ORG>SAMPLE BANK</ORG>
         assert first["institution_org"] == "SAMPLE BANK"
 
@@ -470,7 +400,7 @@ def _txn_row(
     """
     return {
         "source_transaction_id": source_transaction_id,
-        "account_id": account_id,
+        "source_account_key": account_id,
         "transaction_type": transaction_type,
         "date_posted": date_posted,
         "amount": Decimal(amount),
@@ -482,18 +412,16 @@ def _txn_row(
 
 
 @pytest.mark.unit
-def test_extract_disambiguates_shared_fitid_within_file(
-    extractor_config: OFXProviderConfig,
-) -> None:
+def test_extract_disambiguates_shared_fitid_within_file() -> None:
     """Two distinct transactions sharing one FITID must both survive extraction.
 
     Reproduces F1: Chase stamps a foreign purchase (-13.12) and its
     foreign-transaction-fee (-0.39) with one shared FITID on the same day. The
-    raw PK and every dedup layer key on ``(source_transaction_id, account_id)``,
+    raw PK and every dedup layer key on ``(source_transaction_id, source_account_key)``,
     so without repair one of the two distinct transactions is silently dropped.
     """
     fixture = FIXTURES_DIR / "ofx" / "duplicate_fitid_sample.ofx"
-    extractor = OFXExtractor(extractor_config)
+    extractor = OFXExtractor()
     results = extractor.extract_from_file(
         fixture, import_id=_IMPORT_ID, source_origin=_SOURCE_ORIGIN
     )
@@ -501,7 +429,7 @@ def test_extract_disambiguates_shared_fitid_within_file(
     txns = results["transactions"]
     # All three rows survive as distinct records (two share the raw FITID).
     assert len(txns) == 3
-    ids = txns["source_transaction_id"].to_list()
+    ids = [row["source_transaction_id"] for row in txns]
     assert len(set(ids)) == 3, f"ids collided: {ids}"
 
     # The two repaired rows both derive from the shared FITID; the unique row is
@@ -511,7 +439,7 @@ def test_extract_disambiguates_shared_fitid_within_file(
     assert "UNIQUEFITID001" in ids
 
     # Neither amount is lost — the -13.12 purchase survives alongside the fee.
-    amounts = set(txns["amount"].to_list())
+    amounts = {row["amount"] for row in txns}
     assert Decimal("-13.12") in amounts
     assert Decimal("-0.39") in amounts
 
@@ -614,7 +542,7 @@ class TestDisambiguateCollidingFitids:
     def test_same_fitid_different_accounts_untouched(self) -> None:
         """Cross-account FITID reuse (F11) is not an in-account collision.
 
-        ``account_id`` is part of the key at every layer, so the same short
+        ``source_account_key`` is part of the key at every layer, so the same short
         FITID in two different accounts is already distinct — repairing it would
         be wrong. This is the boundary between F1 (in-account data loss, fixed
         here) and F11 (cross-account matching noise, handled elsewhere).
@@ -630,35 +558,31 @@ class TestDisambiguateCollidingFitids:
 
 
 @pytest.mark.unit
-def test_extract_transactions_captures_curdef(
-    sample_ofx_file: Path, extractor_config: OFXProviderConfig
-) -> None:
+def test_extract_transactions_captures_curdef(sample_ofx_file: Path) -> None:
     """Statement-level CURDEF lands on every transaction row's currency_code."""
-    extractor = OFXExtractor(extractor_config)
+    extractor = OFXExtractor()
     results = extractor.extract_from_file(
         sample_ofx_file, import_id=_IMPORT_ID, source_origin=_SOURCE_ORIGIN
     )
 
     transactions = results["transactions"]
-    assert "currency_code" in transactions.columns
+    assert "currency_code" in transactions[0]
     assert len(transactions) == 3
-    for row in transactions.iter_rows(named=True):
+    for row in transactions:
         assert row["currency_code"] == "USD"
 
 
 @pytest.mark.unit
-def test_extract_balances_captures_curdef(
-    sample_ofx_file: Path, extractor_config: OFXProviderConfig
-) -> None:
+def test_extract_balances_captures_curdef(sample_ofx_file: Path) -> None:
     """Statement-level CURDEF lands on the balance row's currency_code."""
-    extractor = OFXExtractor(extractor_config)
+    extractor = OFXExtractor()
     results = extractor.extract_from_file(
         sample_ofx_file, import_id=_IMPORT_ID, source_origin=_SOURCE_ORIGIN
     )
 
     balances = results["balances"]
-    assert "currency_code" in balances.columns
-    first_row = balances.row(0, named=True)
+    assert "currency_code" in balances[0]
+    first_row = balances[0]
     assert first_row["currency_code"] == "USD"
 
 
@@ -761,24 +685,19 @@ def test_ofx_adapter_preserves_offset_boundaries_and_fractional_hours(
 
 def test_ofx_extraction_metadata_and_provider_columns_are_aware(
     sample_ofx_file: Path,
-    extractor_config: OFXProviderConfig,
     host_zone: str,
 ) -> None:
     from datetime import UTC
 
     before = datetime.now(UTC)
-    frames = OFXExtractor(extractor_config).extract_from_file(
+    rows_by_table = OFXExtractor().extract_from_file(
         sample_ofx_file,
         import_id=_IMPORT_ID,
         source_origin=_SOURCE_ORIGIN,
     )
-    for frame in frames.values():
-        assert frame.schema["extracted_at"] == pl.Datetime("us", time_zone="UTC")
-        assert before <= frame["extracted_at"][0] <= datetime.now(UTC)
-    assert frames["transactions"].schema["date_posted"] == pl.Datetime(
-        "us", time_zone="UTC"
-    )
-    assert frames["transactions"]["date_posted"][0] == datetime(
+    for rows in rows_by_table.values():
+        assert before <= rows[0]["extracted_at"] <= datetime.now(UTC)
+    assert rows_by_table["transactions"][0]["date_posted"] == datetime(
         2025, 1, 2, 12, tzinfo=UTC
     )
 
@@ -815,14 +734,13 @@ def test_ofx_source_calendar_dates_survive_utc_normalization(
 
     incoming = incoming_ofx_transactions(parsed)
     assert incoming["9876543210"][0].transaction_date == date(2025, 1, 2)
-    frames = OFXExtractor().extract_from_file(
+    rows_by_table = OFXExtractor().extract_from_file(
         path, import_id=_IMPORT_ID, source_origin=_SOURCE_ORIGIN
     )
-    transaction = frames["transactions"].row(0, named=True)
+    transaction = rows_by_table["transactions"][0]
     assert transaction["date_posted"] == datetime.fromisoformat(expected_instant)
     assert transaction["date_posted_source_date"] == date(2025, 1, 2)
-    assert frames["transactions"].schema["date_posted_source_date"] == pl.Date
-    balance = frames["balances"].row(0, named=True)
+    balance = rows_by_table["balances"][0]
     for instant_column, date_column in (
         ("statement_start_date", "statement_start_source_date"),
         ("statement_end_date", "statement_end_source_date"),
@@ -830,7 +748,6 @@ def test_ofx_source_calendar_dates_survive_utc_normalization(
     ):
         assert balance[instant_column] == datetime.fromisoformat(expected_instant)
         assert balance[date_column] == date(2025, 1, 2)
-        assert frames["balances"].schema[date_column] == pl.Date
     assert path.read_bytes() == source
 
 
@@ -859,10 +776,10 @@ def test_ofx_source_dates_stay_with_rows_when_fitids_repeat(
         date(2025, 1, 15),
         date(2025, 1, 20),
     ]
-    frames = OFXExtractor().extract_from_file(
+    rows_by_table = OFXExtractor().extract_from_file(
         path, import_id=_IMPORT_ID, source_origin=_SOURCE_ORIGIN
     )
-    rows = frames["transactions"].to_dicts()
+    rows = rows_by_table["transactions"]
     assert [row["date_posted_source_date"] for row in rows] == [
         date(2025, 1, 2),
         date(2025, 1, 15),
@@ -900,3 +817,22 @@ def test_ofx_adapter_rejects_unrecognized_explicit_zone(
     )
     with pytest.raises(OfxParserException, match="timezone"):
         parse_ofx_content(source, source_label="synthetic-invalid-offset.ofx")
+
+
+def test_extract_refuses_an_amount_the_raw_tables_cannot_hold(
+    sample_ofx_file: Path,
+) -> None:
+    """``import files --check`` extracts without a database, so nothing later would."""
+    content = sample_ofx_file.read_text()
+    oversized = re.sub(
+        r"<TRNAMT>[^<\s]+", "<TRNAMT>-99999999999999999.99", content, count=1
+    )
+    assert oversized != content
+
+    with pytest.raises(ValueError, match="Invalid OFX file format"):
+        OFXExtractor().extract_from_file(
+            sample_ofx_file,
+            import_id=_IMPORT_ID,
+            source_origin=_SOURCE_ORIGIN,
+            source_bytes=oversized.encode(),
+        )

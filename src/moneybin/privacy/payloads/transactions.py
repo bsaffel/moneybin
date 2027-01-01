@@ -26,7 +26,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Literal
 
 from moneybin.privacy.taxonomy import DataClass
 from moneybin.protocol.row_set import NO_ROW_SET, row_set
@@ -97,13 +97,13 @@ class TransactionAnnotationBatchPayload:
 
 
 # ---------------------------------------------------------------------------
-# transactions_review
+# review
 # ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True, slots=True)
 class ReviewStatusPayload:
-    """Payload for `review` / `transactions_review` — aggregate queue counts only."""
+    """Payload for `review` — aggregate queue counts only."""
 
     matches_pending: Annotated[int, DataClass.AGGREGATE]
     categorize_pending: Annotated[int, DataClass.AGGREGATE]
@@ -274,7 +274,7 @@ class SplitRemovePayload:
 
 
 # ---------------------------------------------------------------------------
-# transactions_matches_pending / transactions_matches_set
+# Pending matches
 # ---------------------------------------------------------------------------
 
 
@@ -292,11 +292,10 @@ class MatchSide:
 
 @dataclass(frozen=True, slots=True)
 class MatchPendingRow:
-    """One pending pair decision (transactions_matches_pending result).
+    """One pending pair decision.
 
     ``transaction_a`` and ``transaction_b`` are what a reviewer decides from;
     either is None when its source row is not loaded.
-    The CLI renders the same queue via `moneybin transactions matches pending`.
 
     ``component_key`` groups edges that belong to the same N-way dedup
     cluster. All pending edges sharing a cluster have the same
@@ -308,9 +307,7 @@ class MatchPendingRow:
     match_tier: Annotated[str | None, DataClass.TXN_TYPE]
     # Nullable, not 0.0-defaulted: an exact-id match records no score, and a
     # zero reads as the engine having compared the pair and found nothing in
-    # common — evidence against the match, where none was gathered. The text
-    # surface has always printed a dash here (`confidence_cell`); JSON says
-    # null.
+    # common — evidence against the match, where none was gathered.
     confidence_score: Annotated[float | None, DataClass.AGGREGATE]
     source_type_a: Annotated[str, DataClass.TXN_TYPE]
     source_transaction_id_a: Annotated[str, DataClass.ACCOUNT_IDENTIFIER]
@@ -322,70 +319,23 @@ class MatchPendingRow:
     transaction_b: MatchSide | None
 
 
-@row_set("matches")
-@dataclass(frozen=True, slots=True)
-class MatchesPendingPayload:
-    """Payload for transactions_matches_pending."""
-
-    matches: list[MatchPendingRow]
-    # Distinct dedup components across the FULL pending dedup queue (not just the
-    # returned page) within the caller's match_type scope — lets the agent gauge
-    # the true N-way cluster total even when the queue is paginated. Rows sharing
-    # a component_key (within `matches`) are copies of one transaction.
-    n_dedup_groups: int
+# ---------------------------------------------------------------------------
+# Match history / transactions_matches_run
+# ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True, slots=True)
-class MatchSetPayload:
-    """Payload for transactions_matches_set — the decision's new state.
-
-    ``transfers_retired`` counts accepted transfers this acceptance reversed:
-    once a dedup component holds both of their legs they name the same physical
-    transaction, which would double-count it in ``core.bridge_transfers``. The
-    reversal is this call's; the invalidation need not be, since the pass walks
-    every accepted transfer. AGGREGATE (Tier.LOW) — a count, naming no
-    transaction. Always zero on a rejection.
-    """
+class MatchUndoPayload:
+    """Result of ``moneybin transactions matches undo``."""
 
     match_id: Annotated[str, DataClass.RECORD_ID]
-    match_status: Annotated[str, DataClass.TXN_TYPE]
-    transfers_retired: Annotated[int, DataClass.AGGREGATE] = 0
-
-
-@row_set("outcomes")
-@dataclass(frozen=True, slots=True)
-class MatchReviewDecisionPayload:
-    """Payload for one CLI review invocation with multiple explicit decisions."""
-
-    outcomes: list[MatchSetPayload]
-
-
-@dataclass(frozen=True, slots=True)
-class MatchBulkSetPayload:
-    """Committed result of ``review --confirm-all`` for transaction matches."""
-
-    requested: Annotated[int, DataClass.AGGREGATE]
-    accepted: Annotated[int, DataClass.AGGREGATE]
-    reversed_by_reconciliation: Annotated[int, DataClass.AGGREGATE]
-    transfers_retired: Annotated[int, DataClass.AGGREGATE]
-    accounting_stale: Annotated[bool, DataClass.TXN_TYPE]
-    accounting_hint: Annotated[str | None, DataClass.DESCRIPTION]
-
-
-# ---------------------------------------------------------------------------
-# transactions_matches_history / transactions_matches_run
-# ---------------------------------------------------------------------------
+    status: Annotated[Literal["reversed"], DataClass.TXN_TYPE]
+    operation_id: Annotated[str, DataClass.RECORD_ID]
 
 
 @dataclass(frozen=True, slots=True)
 class MatchHistoryRow:
-    """One past match decision (transactions_matches_history result).
-
-    ``match_tier`` and the two ``source_type_*`` columns are here because the
-    terminal renders them: `moneybin transactions matches history` prints tier
-    and both sides, and `cli.md` requires the JSON branch to carry every value
-    the text branch displays. They were absent while only MCP read this row.
-    """
+    """One past match decision."""
 
     match_id: Annotated[str, DataClass.RECORD_ID]
     match_type: Annotated[str, DataClass.TXN_TYPE]
@@ -393,19 +343,9 @@ class MatchHistoryRow:
     match_tier: Annotated[str | None, DataClass.TXN_TYPE]
     # Nullable, not 0.0-defaulted: an exact-id match records no score, and a
     # zero reads as the engine having compared the pair and found nothing in
-    # common — evidence against the match, where none was gathered. The text
-    # surface has always printed a dash here (`confidence_cell`); JSON says
-    # null.
+    # common — evidence against the match, where none was gathered.
     confidence_score: Annotated[float | None, DataClass.AGGREGATE]
     decided_by: Annotated[str, DataClass.TXN_TYPE]
     decided_at: Annotated[str | None, DataClass.TIMESTAMP_OBSERVABILITY]
     source_type_a: Annotated[str, DataClass.TXN_TYPE]
     source_type_b: Annotated[str, DataClass.TXN_TYPE]
-
-
-@row_set("matches")
-@dataclass(frozen=True, slots=True)
-class MatchesHistoryPayload:
-    """Payload for transactions_matches_history."""
-
-    matches: list[MatchHistoryRow]

@@ -14,8 +14,8 @@ SELECT
   um.raw_pattern, /* Pattern matched against transaction descriptions; NULL for exemplar-only merchants (match_type='oneOf') */
   um.match_type, /* contains | exact | regex | oneOf */
   um.canonical_name, /* Normalized merchant display name */
-  COALESCE(dc.category, um.category) AS category, /* Default category resolved via category_id FK; falls back to app.user_merchants.category snapshot for orphaned rows */
-  COALESCE(dc.subcategory, um.subcategory) AS subcategory, /* Default subcategory resolved via FK; same fallback as category */
+  dc.category, /* Default category, looked up by category_id */
+  dc.subcategory, /* Default subcategory, looked up by category_id */
   um.created_by, /* 'user' | 'ai' | 'rule' | 'plaid' | 'migration' */
   um.exemplars, /* Exact match_text values for oneOf set-membership lookup */
   um.created_at, /* Timestamp of creation */

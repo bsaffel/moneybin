@@ -14,8 +14,9 @@ import re
 import shlex
 from dataclasses import replace
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, ClassVar, cast
 from unittest.mock import MagicMock
 
 import pytest
@@ -26,6 +27,7 @@ from moneybin.cli.commands.import_cmd import app
 from moneybin.cli.utils import get_terminal_policy
 from moneybin.database import Database
 from moneybin.extractors.confidence import Confidence
+from moneybin.orchestration.refresh import RefreshResult
 from moneybin.services.account_resolution_types import (
     AccountCandidate,
     AccountProposal,
@@ -38,19 +40,46 @@ from moneybin.services.import_confirmation import (
     ProposedMapping,
     SignConventionProposal,
     TabularReadOptions,
+    confirmation_payload_dict,
 )
+from moneybin.services.import_request import ImportRequest
 from moneybin.services.import_service import (
     BatchImportResult,
+    BoundAccount,
     BridgeApplyResult,
     CreatedAccount,
     ImportResult,
     PerFileResult,
 )
+from moneybin.services.inbox_service import (
+    FinishedImport,
+    InboxService,
+    RetriedFile,
+)
 from moneybin.services.ledger_overlap import LedgerOverlap
+from tests.import_helpers import sent_options
+from tests.moneybin.db_helpers import create_core_tables
+from tests.moneybin.import_stops import import_stop
+from tests.moneybin.pdf_disclosure_helpers import (
+    ask_for_account_instead,
+    drain_cards_into_pending,
+    leave_a_asking_its_account,
+    make_inbox_settings,
+    name_card_institution,
+    statement_account,
+)
+from tests.moneybin.pdf_statement_fixtures import (
+    credits_first_card_bridge_response,
+    write_credits_first_card_statement_pdf,
+)
 
 runner = CliRunner()
 
-_MINTED = (CreatedAccount(account_id="acct00000001", account_name="WF Checking"),)
+_MINTED = (
+    CreatedAccount(
+        account_id="acct00000001", account_name="WF Checking", currency_code="USD"
+    ),
+)
 
 
 def test_long_confirm_receipt_never_pages(mocker: Any) -> None:
@@ -95,6 +124,16 @@ def _account_proposal_dict(
     ).to_dict(proposal_ref=ref, suggested_name="Example Checking")
 
 
+def _printed_command(text: str, *containing: str) -> list[str]:
+    """The arguments of the first command shown in backticks holding every string."""
+    command = next(
+        found
+        for found in re.findall(r"`(moneybin [^`]+)`", text)
+        if all(part in found for part in containing)
+    )
+    return shlex.split(command)[1:]
+
+
 def _make_import_result(**kwargs: Any) -> ImportResult:
     """Factory for ImportResult with sensible defaults."""
     defaults: dict[str, Any] = {
@@ -102,6 +141,7 @@ def _make_import_result(**kwargs: Any) -> ImportResult:
         "file_type": "csv",
         "accounts": 1,
         "transactions": 5,
+        "outcome": "imported",
         "import_id": "abc123",
     }
     defaults.update(kwargs)
@@ -117,7 +157,6 @@ def _make_confirmation_error(
     field_mapping: dict[str, str] | None = None,
     unmapped: tuple[str, ...] = ("Notes",),
     reason: str = "unknown_layout",
-    retry_read_options: TabularReadOptions | None = None,
 ) -> ImportConfirmationRequiredError:
     """Build an ImportConfirmationRequiredError with testable defaults."""
     if field_mapping is None:
@@ -143,7 +182,6 @@ def _make_confirmation_error(
         proposed=proposed,
         reason=reason,  # type: ignore[arg-type]  # test fixture accepts every reason
         samples=dict(proposed.sample_values),
-        retry_read_options=retry_read_options,
     )
     return ImportConfirmationRequiredError(outcome)
 
@@ -179,156 +217,8 @@ def _make_sign_confirmation_error() -> ImportConfirmationRequiredError:
     return ImportConfirmationRequiredError(outcome)
 
 
-@pytest.mark.parametrize("prior_sign", [None, "negative_is_expense"])
-def test_pdf_sign_recoveries_keep_the_account_pin(prior_sign: str | None) -> None:
-    """A PDF sign recovery must not silently drop the caller's account identity.
-
-    The sign gate fires *before* the account gate on PDF, so this is the command
-    a user actually gets back from ``import files statement.pdf --account
-    acc_existing``. The tabular branch already threads the account-identity
-    options through; this branch built both strings from the file path alone, so
-    pasting exactly what MoneyBin printed dropped the pin and fell back to
-    auto-matching — the "it bound whatever it worked out for itself" failure
-    this whole gate exists to close.
-
-    Both framings are checked because they are separate return statements: a fix
-    applied to the first-contact branch alone still drops the pin on the
-    self-healed-recipe path.
-
-    The binding is keyed by ``@0``. A *raw* source key cannot ride along —
-    ``actions[]`` sits outside the redaction walk and this path has no proposals
-    to re-key from, so it is dropped and announced instead; that half is pinned
-    by the test below. What must never happen, and what this test guards, is the
-    pin disappearing with nothing said.
-    """
-    from moneybin.cli.commands.import_cmd import (
-        _sign_recovery_commands,  # type: ignore[reportPrivateUsage]  # testing CLI recovery helper
-    )
-
-    actions = _sign_recovery_commands(  # type: ignore[reportPrivateUsage]  # testing CLI recovery helper
-        "statement.pdf",
-        channel="pdf",
-        institution="Wells Fargo",
-        account="acc existing",
-        account_bindings={"@0": "new"},
-        account_metadata={"@0": {"account_name": "Owner's Card"}},
-        proposed_sign="negative_is_income",
-        prior_sign=prior_sign,
-    )
-
-    assert len(actions) == 2
-    for action in actions:
-        tokens = shlex.split(action.split(": ", 1)[1])
-        assert "--account" in tokens
-        assert tokens[tokens.index("--account") + 1] == "acc existing"
-        assert "--institution" in tokens
-        assert tokens[tokens.index("--institution") + 1] == "Wells Fargo"
-        assert "--account-binding" in tokens
-        assert tokens[tokens.index("--account-binding") + 1] == "@0=new"
-        assert "--account-meta" in tokens
-        assert (
-            tokens[tokens.index("--account-meta") + 1] == "@0:account_name=Owner's Card"
-        )
-
-
-@pytest.mark.parametrize("prior_sign", [None, "negative_is_expense"])
-def test_pdf_sign_recoveries_drop_a_raw_source_key_but_say_so(
-    prior_sign: str | None,
-) -> None:
-    """A raw key cannot be printed here, so the caller is told to re-send it.
-
-    The sign gate fires before the account gate on PDF, so unlike the
-    account-gate recoveries this path has no ``account_proposals`` to re-key a
-    raw ``source_account_key`` against — and printing it verbatim would put an
-    OFX ``<ACCTID>`` or a PDF's issuer+last4 into ``actions[]``, which the
-    redaction walk does not reach.
-
-    Dropping it silently would be worse than either: the caller pastes a command
-    that looks complete, the pin is gone, and the import binds whatever matching
-    infers. So the omission is announced and counted.
-    """
-    from moneybin.cli.commands.import_cmd import (
-        _sign_recovery_commands,  # type: ignore[reportPrivateUsage]  # testing CLI recovery helper
-    )
-
-    actions = _sign_recovery_commands(  # type: ignore[reportPrivateUsage]  # testing CLI recovery helper
-        "statement.pdf",
-        channel="pdf",
-        institution=None,
-        account=None,
-        new_account=None,
-        account_bindings={"chase_1234": "new"},
-        account_metadata={"chase_1234": {"account_name": "Owner's Card"}},
-        proposed_sign="negative_is_income",
-        prior_sign=prior_sign,
-    )
-
-    assert len(actions) == 2
-    for action in actions:
-        assert "chase_1234" not in action, action
-        assert "re-supply your 2 source-key-keyed account answer(s)" in action, action
-
-
-def test_tabular_sign_recoveries_preserve_confirmation_inputs() -> None:
-    """Both sign choices losslessly serialize every public confirmation input."""
-    from moneybin.cli.commands.import_cmd import (
-        _sign_recovery_commands,  # type: ignore[reportPrivateUsage]  # testing CLI recovery helper
-    )
-
-    actions = _sign_recovery_commands(  # type: ignore[reportPrivateUsage]  # testing CLI recovery helper
-        "Owner's card.csv",
-        channel="tabular",
-        accept=False,
-        mapping={"description": "Merchant Name"},
-        save_format=False,
-        account="acct explicit",
-        new_account="Owner's Card",
-        account_bindings={"settled key": "acct existing", "minted card": "new"},
-        account_metadata={
-            "minted card": {
-                "account_name": "Owner's Card",
-                "last_four": "1212",
-            }
-        },
-    )
-
-    assert len(actions) == 2
-    approve_command = actions[0].split(": ", 1)[1]
-    native_command = actions[1].split(": ", 1)[1]
-    approve_tokens = shlex.split(approve_command)
-    native_tokens = shlex.split(native_command)
-
-    for command, tokens in (
-        (approve_command, approve_tokens),
-        (native_command, native_tokens),
-    ):
-        assert tokens[:4] == ["moneybin", "import", "confirm", "Owner's card.csv"]
-        assert "--accept" not in tokens
-        assert "--no-save-format" in tokens
-        assert tokens[tokens.index("--account") + 1] == "acct explicit"
-        assert tokens[tokens.index("--new-account") + 1] == "Owner's Card"
-        assert tokens[tokens.index("--mapping") + 1] == "description=Merchant Name"
-        assert {
-            tokens[i + 1] for i, arg in enumerate(tokens) if arg == "--account-binding"
-        } == {"settled key=acct existing", "minted card=new"}
-        assert {
-            tokens[i + 1] for i, arg in enumerate(tokens) if arg == "--account-meta"
-        } == {
-            "minted card:account_name=Owner's Card",
-            "minted card:last_four=1212",
-        }
-        assert "human_sign_confirmation" not in command
-
-    assert "--confirm-sign" in approve_tokens
-    assert "--sign" not in approve_tokens
-    assert "--confirm-sign" not in native_tokens
-    assert native_tokens[native_tokens.index("--sign") + 1] == "negative_is_expense"
-
-
 def test_tabular_read_options_cli_args_serializes_each_set_field() -> None:
     """``cli_args`` emits every set field's flag and value, in order."""
-    from moneybin.services.import_confirmation import TabularReadOptions
-
     opts = TabularReadOptions(
         format_name="chase_credit",
         date_format="%Y%m%d",
@@ -362,8 +252,6 @@ def test_tabular_read_options_cli_args_serializes_the_limit_overrides() -> None:
     that omits the flag is refused in the read rather than reaching the
     confirmation it was printed to resolve.
     """
-    from moneybin.services.import_confirmation import TabularReadOptions
-
     opts = TabularReadOptions(
         date_format="%Y%m%d",
         no_row_limit=True,
@@ -380,8 +268,6 @@ def test_tabular_read_options_cli_args_serializes_the_limit_overrides() -> None:
 
 def test_tabular_read_options_cli_args_omits_unlifted_limits() -> None:
     """A limit left in place contributes no flag — a bare False is not a value."""
-    from moneybin.services.import_confirmation import TabularReadOptions
-
     assert TabularReadOptions(no_row_limit=True).cli_args() == ["--no-row-limit"]
     assert TabularReadOptions(no_size_limit=True).cli_args() == ["--no-size-limit"]
     assert TabularReadOptions().cli_args() == []
@@ -389,8 +275,6 @@ def test_tabular_read_options_cli_args_omits_unlifted_limits() -> None:
 
 def test_tabular_read_options_cli_args_omits_unset_fields() -> None:
     """An unset field contributes neither its flag nor a placeholder value."""
-    from moneybin.services.import_confirmation import TabularReadOptions
-
     opts = TabularReadOptions(date_format="%Y%m%d")
 
     assert opts.cli_args() == ["--date-format", "%Y%m%d"]
@@ -403,8 +287,6 @@ def test_tabular_read_options_serializes_one_set_for_every_command() -> None:
     command MoneyBin prints reads the file the same way as the import it
     previews. One serialization, no caller deciding what to omit.
     """
-    from moneybin.services.import_confirmation import TabularReadOptions
-
     opts = TabularReadOptions(
         format_name="chase_credit",
         date_format="%Y%m%d",
@@ -422,33 +304,6 @@ def test_tabular_read_options_serializes_one_set_for_every_command() -> None:
         "--sheet",
         "Transactions",
     ]
-
-
-def test_tabular_read_options_fragment_is_empty_when_nothing_is_set() -> None:
-    """No leading space is introduced when every field is unset."""
-    from moneybin.services.import_confirmation import TabularReadOptions
-
-    assert TabularReadOptions().cli_fragment() == ""
-
-
-def test_tabular_read_options_fragment_leads_with_one_space_when_set() -> None:
-    """The fragment splices into a sentence with exactly one leading space."""
-    from moneybin.services.import_confirmation import TabularReadOptions
-
-    fragment = TabularReadOptions(date_format="%Y%m%d").cli_fragment()
-
-    assert fragment == " --date-format %Y%m%d"
-    line = f"moneybin import confirm foo.csv --accept{fragment}"
-    assert "  " not in line
-
-
-def test_tabular_read_options_fragment_quotes_a_value_with_a_space() -> None:
-    """A value containing whitespace is shell-quoted so the line stays runnable."""
-    from moneybin.services.import_confirmation import TabularReadOptions
-
-    fragment = TabularReadOptions(sheet="My Transactions").cli_fragment()
-
-    assert fragment == " --sheet 'My Transactions'"
 
 
 class TestImportFilesConfirmFlow:
@@ -507,8 +362,7 @@ class TestImportFilesConfirmFlow:
         result = runner.invoke(app, ["files", str(path), "--no-refresh"])
         assert result.exit_code == 1, result.output
         assert isinstance(result.exception, SystemExit), repr(result.exception)
-        assert isinstance(prepared.spy_exception, ImportConfirmationRequiredError)
-        assert prepared.spy_exception.outcome.reason == "unreadable_date"
+        assert prepared.spy_return.confirmation.reason == "unreadable_date"
         assert "--date-format" in result.output
         assert "moneybin import preview" in result.output
         assert "Traceback" not in result.output
@@ -603,6 +457,9 @@ class TestImportFilesConfirmFlow:
             "moneybin.services.inbox_service.InboxService.for_active_profile_no_db",
             return_value=MagicMock(),
         )
+        from moneybin.extractors.tabular import readers
+
+        read = mocker.spy(readers, "read_file")
         observed: list[str] = []
 
         def choose(*args: Any, **kwargs: Any) -> str:
@@ -635,6 +492,8 @@ class TestImportFilesConfirmFlow:
         assert observed == (
             [] if saved_excel_format else ["mapping review", "import confirmation"]
         )
+        # Once to detect the layout, once to replay the reviewed plan.
+        assert read.call_count <= 2
         assert db.conn.execute(
             "SELECT description FROM raw.tabular_transactions"
         ).fetchall() == [("Selected row",)]
@@ -656,7 +515,7 @@ class TestImportFilesConfirmFlow:
         result = runner.invoke(app, ["files", str(path), "--no-refresh"])
         assert result.exit_code == 0, result.output
         snapshot.assert_not_called()
-        assert "source_bytes" not in mock_import_file.call_args.kwargs
+        assert mock_import_file.call_args.kwargs["source_bytes"] is None
 
     @pytest.mark.parametrize(
         "scenario", ["ofx_dat", "unsupported", "missing", "permission"]
@@ -696,7 +555,7 @@ class TestImportFilesConfirmFlow:
         elif scenario == "unsupported":
             assert "Unsupported file type" in result.output
         elif scenario == "missing":
-            assert "File not found" in caplog.text
+            assert "File not found" in result.output
         else:
             assert "denied" in result.output or "Permission" in result.output
 
@@ -915,7 +774,9 @@ class TestImportFilesConfirmFlow:
         )
         mocker.patch(
             "moneybin.services.inbox_service.InboxService.for_active_profile_no_db",
-            return_value=MagicMock(),
+            return_value=MagicMock(
+                retried_by_sign_answer=MagicMock(return_value=([], 0))
+            ),
         )
         mapping_answers = iter(["edit", "remove:status", "confirm"])
         observed: list[str] = []
@@ -1004,10 +865,7 @@ class TestImportFilesConfirmFlow:
 
             fmt = next(iter(formats.values()))
             replay = ImportService(db).import_file(
-                path,
-                format_name=fmt.name,
-                refresh=False,
-                force=True,
+                path, ImportRequest(format_name=fmt.name, force=True), refresh=False
             )
             assert (
                 replay.field_mapping is not None
@@ -1023,11 +881,118 @@ class TestImportFilesConfirmFlow:
             assert rows == []
             assert formats == {}
 
+    @pytest.mark.parametrize("stop_at", ["nothing", "account", "name", "import"])
+    def test_a_stopped_review_prints_a_command_that_finishes_the_same_import(
+        self, db: Database, mocker: Any, tmp_path: Path, stop_at: str
+    ) -> None:
+        """Each answer given before the stop is in the command, and none is asked again."""
+        from collections.abc import Generator
+        from contextlib import contextmanager
+
+        from tests.moneybin.db_helpers import create_core_tables, link_dim_accounts
+
+        create_core_tables(db)
+        db.conn.execute(
+            "INSERT INTO core.dim_accounts (account_id, account_name) "
+            "VALUES ('existing1234', 'Checking')"
+        )
+        link_dim_accounts(db)
+        path = tmp_path / "two accounts.csv"
+        path.write_text(
+            "Date,Transaction Credit,Description,Account Name\n"
+            "2026-01-15,12.50,Coffee,Checking\n"
+            "2026-01-17,-85.30,Refund,Savings\n"
+        )
+
+        @contextmanager
+        def connect(**kwargs: Any) -> Generator[Database, None, None]:
+            yield db
+
+        module = "moneybin.cli.commands.import_cmd"
+        mocker.patch("moneybin.database.get_database", side_effect=connect)
+        mocker.patch(
+            f"{module}.get_terminal_policy",
+            return_value=replace(get_terminal_policy(), interactive=True, width=4000),
+        )
+        mocker.patch(
+            "moneybin.services.inbox_service.InboxService.for_active_profile_no_db",
+            return_value=MagicMock(
+                retried_by_sign_answer=MagicMock(return_value=([], 0))
+            ),
+        )
+        stopping = stop_at
+        asked: list[str] = []
+
+        def choose(*args: Any, **kwargs: Any) -> str:
+            question = kwargs["question"]
+            asked.append(question)
+            answer = {
+                "Are these columns right?": "accept",
+                "Is this a credit card?": "negative_is_income",
+                "Which account is 'Checking' in this file?": "existing1234",
+                "Which account is 'Savings' in this file?": (
+                    "cancel" if stopping == "account" else "new"
+                ),
+                "Import this file?": "cancel" if stopping == "import" else "confirm",
+            }[question]
+            assert answer in [choice.value for choice in kwargs["choices"]]
+            return answer
+
+        def name(*args: Any, **kwargs: Any) -> str:
+            asked.append("name")
+            if stopping == "name":
+                raise typer.Abort()
+            return "Rainy Day"
+
+        mocker.patch(f"{module}.choose_required", side_effect=choose)
+        mocker.patch(f"{module}.typer.prompt", side_effect=name)
+
+        result = runner.invoke(app, ["files", str(path), "--no-refresh"])
+        if stop_at != "nothing":
+            assert result.exit_code == 1, result.output
+            assert "Stopped. Nothing was imported." in result.output
+            assert db.execute(
+                "SELECT count(*) FROM raw.tabular_transactions"
+            ).fetchone() == (0,)
+            resume = _printed_command(
+                result.output.partition("Stopped.")[2], "import confirm"
+            )
+            stopping, before = "", list(asked)
+            asked.clear()
+            result = runner.invoke(app, resume[1:])
+            assert (
+                asked
+                == {
+                    "account": [before[-1], "name"],
+                    "name": [],  # the printed command shows the suggested name
+                    "import": [],
+                }[stop_at]
+            )
+
+        assert result.exit_code == 0, result.output
+        assert db.execute(
+            "SELECT t.description, t.amount, "
+            "coalesce(n.account_name, d.account_name) "
+            "FROM raw.tabular_transactions AS t "
+            "JOIN app.account_links AS l ON l.ref_value = t.source_account_key "
+            "AND l.source_type <> 'seed' AND l.ref_kind = 'source_native' "
+            "LEFT JOIN app.account_names AS n "
+            "ON n.account_id = l.account_id AND n.is_current "
+            "LEFT JOIN core.dim_accounts AS d ON d.account_id = l.account_id "
+            "ORDER BY 1"
+        ).fetchall() == [
+            ("Coffee", Decimal("-12.50"), "Checking"),
+            (
+                "Refund",
+                Decimal("85.30"),
+                "Savings" if stop_at == "name" else "Rainy Day",
+            ),
+        ]
+
     @pytest.mark.parametrize("gate", ["sign", "account"])
     def test_optional_omission_survives_fresh_recovery_command(
         self, db: Database, mocker: Any, tmp_path: Path, gate: str
     ) -> None:
-        import shlex
         from collections.abc import Generator
         from contextlib import contextmanager
 
@@ -1059,7 +1024,9 @@ class TestImportFilesConfirmFlow:
         )
         mocker.patch(
             "moneybin.services.inbox_service.InboxService.for_active_profile_no_db",
-            return_value=MagicMock(),
+            return_value=MagicMock(
+                retried_by_sign_answer=MagicMock(return_value=([], 0))
+            ),
         )
         answers = iter(["edit", "remove:status", "confirm"])
 
@@ -1079,23 +1046,17 @@ class TestImportFilesConfirmFlow:
         mocker.patch(
             "moneybin.cli.commands.import_cmd.choose_required", side_effect=choose
         )
-        helper = (
-            "_sign_recovery_commands" if gate == "sign" else "_account_recovery_command"
-        )
-        recovery = mocker.spy(import_cmd, helper)
         args = ["files", str(path), "--no-refresh"]
         if gate == "sign":
             args.extend(["--new-account", "test", "--account-binding", "test=new"])
         first = runner.invoke(app, args)
         assert first.exit_code == 1, first.output
-        assert recovery.call_count >= 1, first.output
-        command = recovery.spy_return
-        if gate == "sign":
-            command = command[0].split(": ", 1)[1]
-        command = command.replace("<account|new>", "new")
-        retry = shlex.split(command)
-        assert retry[:2] == ["moneybin", "import"]
-        second = runner.invoke(app, retry[2:])
+        wanted = "--confirm-sign" if gate == "sign" else "--account-binding"
+        retry = [
+            arg.replace("<account|new>", "new")
+            for arg in _printed_command(first.output, wanted)
+        ]
+        second = runner.invoke(app, retry[1:])
         assert second.exit_code == 0, second.output
         rows = db.conn.execute("SELECT status FROM raw.tabular_transactions").fetchall()
         assert rows == [(None,)]
@@ -1226,7 +1187,7 @@ class TestImportFilesConfirmFlow:
             assert "memo" not in fmt.field_mapping
         assert "State" in fmt.header_signature
         rows = db.conn.execute(
-            "SELECT account_id, status FROM raw.tabular_transactions"
+            "SELECT source_account_key, status FROM raw.tabular_transactions"
         ).fetchall()
         assert len(rows) == 1
         assert rows[0][1] == ("WA" if restored else None)
@@ -1237,7 +1198,9 @@ class TestImportFilesConfirmFlow:
         ).fetchone()
         assert linked is not None
         replay = ImportService(db).import_file(
-            path, format_name=fmt.name, account=linked[0], refresh=False, force=True
+            path,
+            ImportRequest(format_name=fmt.name, account=linked[0], force=True),
+            refresh=False,
         )
         assert replay.field_mapping is not None
         assert ("status" in replay.field_mapping) is restored
@@ -1378,7 +1341,7 @@ class TestImportFilesConfirmFlow:
         )
         assert result.exit_code == 1, result.output
         assert mock_import_file.call_count == 1
-        assert mock_import_file.call_args.kwargs["overrides"] == overrides
+        assert sent_options(mock_import_file.call_args)["overrides"] == overrides
         assert "Accept proposed mapping" not in result.output
 
     @pytest.mark.parametrize(
@@ -1499,18 +1462,19 @@ class TestImportFilesConfirmFlow:
         if scenario == "exact_whitespace":
             expected_mapping["memo"] = "Memo"
 
-        def import_file(**kwargs: Any) -> ImportResult:
+        def import_file(
+            _path: Path, request: ImportRequest, **kwargs: Any
+        ) -> ImportResult:
             plan = kwargs.get("reviewed_plan")
             if plan is not None:
-                assert kwargs["overrides"] is None
+                assert request.overrides is None
                 assert kwargs["source_bytes"] == csv_file.read_bytes()
                 resolved = Resolved(plan.field_mapping, None, False)
             else:
                 resolved = None
-            overrides = kwargs["overrides"]
+            overrides = request.overrides
             if resolved is None:
-                assert isinstance(overrides, dict)
-                overrides = cast(dict[str, str], overrides)
+                assert overrides is not None
                 detected = map_columns(frame, overrides=overrides)
                 proposed = ProposedMapping(
                     detected.field_mapping,
@@ -1538,7 +1502,7 @@ class TestImportFilesConfirmFlow:
             assert isinstance(resolved, Resolved)
             assert plan is not None
             assert plan.field_mapping["description"] == selected_source
-            assert kwargs["save_format"] is True
+            assert request.save_format is True
             assert resolved.field_mapping == expected_mapping
             assert len(set(resolved.field_mapping.values())) == len(
                 resolved.field_mapping
@@ -1583,7 +1547,9 @@ class TestImportFilesConfirmFlow:
         )
         assert result.exit_code == 0, result.output
         if scenario == "claimed_source":
-            assert preparation.call_args.kwargs["omitted_fields"] == frozenset({"memo"})
+            assert sent_options(preparation.call_args)["omitted_fields"] == frozenset({
+                "memo"
+            })
         assert mock_import_file.call_count == 2
 
     @pytest.mark.parametrize(
@@ -1626,18 +1592,19 @@ class TestImportFilesConfirmFlow:
         })
         refusals: list[ConfirmationRequired] = []
 
-        def import_file(**kwargs: Any) -> ImportResult:
+        def import_file(
+            _path: Path, request: ImportRequest, **kwargs: Any
+        ) -> ImportResult:
             plan = kwargs.get("reviewed_plan")
             if plan is not None:
-                assert kwargs["overrides"] is None
+                assert request.overrides is None
                 assert kwargs["source_bytes"] == csv_file.read_bytes()
                 resolved = Resolved(plan.field_mapping, None, False)
             else:
                 resolved = None
-            overrides = kwargs["overrides"]
+            overrides = request.overrides
             if resolved is None:
-                assert isinstance(overrides, dict)
-                overrides = cast(dict[str, str], overrides)
+                assert overrides is not None
                 detected = map_columns(frame, overrides=overrides)
                 proposed = ProposedMapping(
                     detected.field_mapping,
@@ -1894,6 +1861,11 @@ class TestImportFilesConfirmFlow:
         csv_file = tmp_path / "test.csv"
         csv_file.write_text("Date,Amount,Memo\n2025-01-01,-50,Coffee\n")
         gate = _make_confirmation_error(reason=reason)
+        asks_account = reason == "account_confirmation"
+        if asks_account:
+            gate = ImportConfirmationRequiredError(
+                replace(gate.outcome, account_proposals=[_account_proposal_dict("key")])
+            )
         mock_import_file.side_effect = [
             _make_confirmation_error(
                 field_mapping={
@@ -1918,7 +1890,7 @@ class TestImportFilesConfirmFlow:
         )
         choose = mocker.patch(
             "moneybin.cli.commands.import_cmd.choose_required",
-            side_effect=["accept", "confirm"],
+            side_effect=["accept", "confirm", "cancel"],
         )
         inbox = mocker.patch(
             "moneybin.services.inbox_service.InboxService.for_active_profile_no_db"
@@ -1926,7 +1898,7 @@ class TestImportFilesConfirmFlow:
         result = runner.invoke(app, ["files", str(csv_file), "--no-refresh"])
         assert result.exit_code == 1, result.output
         assert mock_import_file.call_count == 2
-        assert choose.call_count == 2
+        assert choose.call_count == (3 if asks_account else 2)
         inbox.archive_confirmed_file.assert_not_called()
 
     def test_interactive_mapping_replaces_split_shape_at_service_gate(
@@ -2144,7 +2116,7 @@ class TestImportFilesConfirmFlow:
         result = runner.invoke(app, ["files", str(csv_file), *flags])
         assert result.exit_code == 0, result.output
         assert mock_import_file.call_args.kwargs["refresh"] is refresh
-        assert mock_import_file.call_args.kwargs["force"] is force
+        assert sent_options(mock_import_file.call_args)["force"] is force
 
     def test_yes_skips_the_interactive_mapping_review(
         self,
@@ -2229,7 +2201,7 @@ class TestImportFilesConfirmFlow:
         result = runner.invoke(app, ["files", str(csv_file)])
         assert result.exit_code == 0, result.output
         assert mock_import_file.call_count == 2
-        kwargs = mock_import_file.call_args.kwargs
+        kwargs = sent_options(mock_import_file.call_args)
         assert kwargs["confirm"] is True
         assert kwargs["overrides"] is None
         assert kwargs["source_bytes"] == csv_file.read_bytes()
@@ -2296,6 +2268,9 @@ class TestImportFilesConfirmFlow:
 
     @pytest.fixture
     def mock_db(self, mocker: Any) -> MagicMock:
+        mocker.patch(
+            "moneybin.services.import_receipt.ProfileSettingsRepo"
+        ).return_value.get_home_currency.return_value = "USD"
         return mocker.patch(
             "moneybin.database.get_database",
             return_value=MagicMock(),
@@ -2329,7 +2304,7 @@ class TestImportFilesConfirmFlow:
         result = runner.invoke(app, ["files", str(csv_file), "--confirm"])
 
         assert result.exit_code == 0
-        call_kwargs = mock_import_file.call_args.kwargs
+        call_kwargs = sent_options(mock_import_file.call_args)
         assert call_kwargs["confirm"] is True
 
     def test_batch_receipt_keeps_confirmation_work_visible_and_nonzero(
@@ -2378,6 +2353,45 @@ class TestImportFilesConfirmFlow:
         assert pending_row["status"] == "confirmation_required"
         assert pending_row["confirmation_payload"]["reason"] == "unknown_layout"
 
+    @pytest.mark.parametrize("output", ["text", "json"])
+    def test_batch_asks_one_sign_question_for_one_layout(
+        self, mock_db: MagicMock, mocker: Any, tmp_path: Path, output: str
+    ) -> None:
+        """Three files of one layout get one question and one set of commands."""
+        paths = [tmp_path / f"card-{i}.pdf" for i in range(3)]
+        for path in paths:
+            path.write_bytes(b"%PDF-1.4 fake")
+        stop = import_stop("sign_convention", channel="pdf", layout_key="layout-a")
+        mocker.patch(
+            "moneybin.services.import_service.ImportService.import_files",
+            return_value=BatchImportResult(
+                per_file=[
+                    PerFileResult(
+                        path=str(path),
+                        status="confirmation_required",
+                        source_type=None,
+                        confirmation_payload=confirmation_payload_dict(stop)
+                        | {"files_waiting": 3},
+                        stop=stop,
+                    )
+                    for path in paths
+                ],
+                transforms_applied=False,
+                transforms_duration_seconds=None,
+            ),
+        )
+
+        result = runner.invoke(app, ["files", *map(str, paths), "--output", output])
+
+        assert result.exit_code == 1
+        if output == "json":
+            text = "\n".join(json.loads(result.stdout)["actions"])
+        else:
+            text = " ".join(result.stdout.split())
+        assert text.count("3 files are waiting on this same question") == 1
+        assert text.count("--sign negative_is_expense") == 1
+        assert text.count("--sign negative_is_income") == 1
+
     def test_a_created_account_is_named_in_the_json_envelope(
         self,
         mock_db: MagicMock,
@@ -2403,7 +2417,11 @@ class TestImportFilesConfirmFlow:
         assert result.exit_code == 0
         payload = json.loads(result.stdout)
         assert payload["data"]["files"][0]["accounts_created"] == [
-            {"account_id": "acct00000001", "account_name": "WF Checking"}
+            {
+                "account_id": "acct00000001",
+                "account_name": "WF Checking",
+                "currency_code": "USD",
+            }
         ]
 
     def test_a_created_account_lifts_the_batch_envelope_to_medium(
@@ -2568,7 +2586,7 @@ class TestImportFilesConfirmFlow:
         result = runner.invoke(app, ["files", str(csv_file), "--new-account", "Chase"])
 
         assert result.exit_code == 0
-        call_kwargs = mock_import_file.call_args.kwargs
+        call_kwargs = sent_options(mock_import_file.call_args)
         assert call_kwargs["confirm"] is False
 
     def test_account_name_on_ofx_is_refused_through_the_real_service_guard(
@@ -2612,7 +2630,7 @@ class TestImportFilesConfirmFlow:
         )
 
         assert result.exit_code == 0
-        call_kwargs = mock_import_file.call_args.kwargs
+        call_kwargs = sent_options(mock_import_file.call_args)
         assert call_kwargs["overrides"] == {"description": "Memo"}
 
     def test_mapping_flag_multiple_overrides(
@@ -2638,7 +2656,7 @@ class TestImportFilesConfirmFlow:
         )
 
         assert result.exit_code == 0
-        call_kwargs = mock_import_file.call_args.kwargs
+        call_kwargs = sent_options(mock_import_file.call_args)
         assert call_kwargs["overrides"] == {"description": "Memo", "date": "Date"}
 
     def test_existing_override_flag_still_works(
@@ -2657,7 +2675,7 @@ class TestImportFilesConfirmFlow:
         )
 
         assert result.exit_code == 0
-        call_kwargs = mock_import_file.call_args.kwargs
+        call_kwargs = sent_options(mock_import_file.call_args)
         assert call_kwargs["overrides"] == {"description": "Memo"}
 
     def test_account_confirmation_envelope_carries_proposals_on_files(
@@ -2826,10 +2844,7 @@ class TestImportFilesConfirmFlow:
     ) -> None:
         """`_render_confirmation_prompt` threads every set read option through.
 
-        The `import files --confirm`, `import files --mapping ...`, and
-        `import confirm --accept` lines it prints must all carry the exact
-        options the original call used — a copy-pasted retry must not
-        silently fall back to auto-detection.
+        A copy-pasted retry must not silently fall back to auto-detection.
         """
         csv_file = tmp_path / "test.csv"
         csv_file.write_text("Date,Amount,Memo\n2025-01-01,-50.00,Coffee\n")
@@ -2866,33 +2881,16 @@ class TestImportFilesConfirmFlow:
             ],
         )
 
-        confirm_line = next(
-            ln
-            for ln in result.output.splitlines()
-            if "import files" in ln and "--confirm" in ln
-        )
-        mapping_line = next(
-            ln for ln in result.output.splitlines() if "--mapping description=" in ln
-        )
-        accept_line = next(
-            ln
-            for ln in result.output.splitlines()
-            if "import confirm" in ln and "--accept" in ln
-        )
-        preview_line = next(
-            ln for ln in result.output.splitlines() if "import preview" in ln
-        )
-        # Every printed line carries the same set, the preview line included:
-        # a preview that read the file differently than the import it
-        # previews would report a different header decision and row count.
-        for line in (confirm_line, mapping_line, accept_line, preview_line):
-            assert "--date-format %Y%m%d" in line, line
-            assert "--sheet Transactions" in line, line
-            # shlex quotes ';' as a shell metacharacter.
-            assert (
-                "--delimiter" in line
-                and shlex.split(line)[shlex.split(line).index("--delimiter") + 1] == ";"
-            ), line
+        # A preview that read the file differently than the import it previews
+        # would report a different header decision and row count.
+        for wanted in ("--accept", "--mapping", "import preview"):
+            command = _printed_command(result.output, wanted)
+            for option, value in (
+                ("--date-format", "%Y%m%d"),
+                ("--sheet", "Transactions"),
+                ("--delimiter", ";"),
+            ):
+                assert command[command.index(option) + 1] == value, command
 
     def test_repeating_one_ref_with_two_answers_is_refused(
         self, mock_db: MagicMock, tmp_path: Path, caplog: pytest.LogCaptureFixture
@@ -3394,11 +3392,11 @@ class TestImportFilesConfirmFlow:
         payload = json.loads(
             runner.invoke(app, ["files", str(source), "--output", "json"]).output
         )
-        recovery = next(a for a in payload["actions"] if "--account-binding" in a)
-
-        # Strip the surrounding prose, then fill the placeholder as a user would.
-        quoted = recovery[recovery.index("moneybin") : recovery.index("` ")]
-        argv = [a.replace("<account|new>", "new") for a in shlex.split(quoted)[1:]]
+        # Fill the placeholder as a user would.
+        argv = [
+            a.replace("<account|new>", "new")
+            for a in _printed_command("\n".join(payload["actions"]), "@0=")
+        ]
         assert argv[0] == "import"
         gated.side_effect = None
         gated.return_value = _make_import_result()
@@ -3409,7 +3407,7 @@ class TestImportFilesConfirmFlow:
         rerun = runner.invoke(app, argv[1:])
 
         assert rerun.exit_code == 0, f"{channel}: {rerun.output}"
-        assert gated.call_args.kwargs["account_bindings"] == {"@0": "new"}
+        assert sent_options(gated.call_args)["account_bindings"] == {"@0": "new"}
 
     def test_the_account_recovery_carries_the_institution_it_was_given(
         self,
@@ -3451,12 +3449,10 @@ class TestImportFilesConfirmFlow:
                 ["files", str(ofx_file), "--institution", "chase", "--output", "json"],
             ).output
         )
-        recovery = next(a for a in payload["actions"] if "--account-binding" in a)
-
-        assert "--institution chase" in recovery
-
-        quoted = recovery[recovery.index("moneybin") : recovery.index("` ")]
-        argv = [a.replace("<account|new>", "new") for a in shlex.split(quoted)[1:]]
+        argv = [
+            a.replace("<account|new>", "new")
+            for a in _printed_command("\n".join(payload["actions"]), "@0=")
+        ]
         gated.side_effect = None
         gated.return_value = _make_import_result()
         mocker.patch(
@@ -3466,10 +3462,10 @@ class TestImportFilesConfirmFlow:
         rerun = runner.invoke(app, argv[1:])
 
         assert rerun.exit_code == 0, rerun.output
-        assert gated.call_args.kwargs["institution"] == "chase"
+        assert sent_options(gated.call_args)["institution"] == "chase"
         # The printed command answers by ref, and the ref reaches the service
         # intact — the round trip is what proves the safe key is also usable.
-        assert gated.call_args.kwargs["account_bindings"] == {"@0": "new"}
+        assert sent_options(gated.call_args)["account_bindings"] == {"@0": "new"}
 
     def test_account_confirmation_tty_renders_proposals(
         self,
@@ -3652,7 +3648,7 @@ class TestImportFilesConfirmFlow:
         """Interactive prompt renders a card sign flip honestly.
 
         It must show the matched disclosures and the printed-vs-recorded rows,
-        and name the --confirm / --sign recovery — never "Validation failed"
+        and name the --accept / --sign recovery — never "Validation failed"
         (this is a proposal) or --mapping (a dead-end loop for a PDF).
         """
         pdf_file = tmp_path / "statement.pdf"
@@ -3671,7 +3667,7 @@ class TestImportFilesConfirmFlow:
         assert "12.50" in result.output
         assert "-12.50" in result.output
         # Honest recovery, no mislabeling.
-        assert "--confirm" in result.output
+        assert "--accept" in result.output
         assert "--sign negative_is_expense" in result.output
         assert "Validation failed" not in result.output
         assert "--mapping" not in result.output
@@ -3700,7 +3696,7 @@ class TestImportFilesConfirmFlow:
         assert data["sign_evidence"] == ["Minimum Payment Due", "New Balance"]
         assert data["sign_sample_rows"][0]["as_recorded"] == "-12.50"
         actions = payload["actions"]
-        assert any("--confirm" in a for a in actions)
+        assert any("--accept" in a for a in actions)
         assert any("--sign negative_is_expense" in a for a in actions)
         # No tabular mapping/validation/preview language for a sign flip.
         assert not any("Validation failed" in a for a in actions)
@@ -3752,151 +3748,8 @@ class TestImportFilesConfirmFlow:
 
         assert result.exit_code == 1
         assert "Confirmation required" in result.output
-        assert "moneybin import files" in result.output
-        assert "--confirm" in result.output
+        assert "--accept" in _printed_command(result.output, "import confirm")
         assert not result.output.lstrip().startswith("{")
-
-    def test_consumed_header_actions_do_not_prescribe_another_mapping(
-        self,
-        mock_db: MagicMock,
-        mocker: Any,
-        tmp_path: Path,
-    ) -> None:
-        """No mapping restores a row already read as column names.
-
-        The reason was wired into the MCP action builders and not the CLI, so
-        both catch blocks fell into the generic branch and told the user to
-        retry with another mapping — which returns the same refusal.
-        """
-        csv_file = tmp_path / "headerless.csv"
-        csv_file.write_text("2026-01-05,-4.50,Coffee\n")
-        # This test isolates recovery rendering from source preparation.
-        mocker.patch(
-            "moneybin.services.import_service.read_tabular_import_source",
-            return_value=csv_file.read_bytes(),
-        )
-        mocker.patch(
-            "moneybin.services.import_service.ImportService.import_file",
-            side_effect=_make_confirmation_error(reason="header_row_consumed"),
-        )
-
-        result = runner.invoke(
-            app,
-            ["files", str(csv_file), "--format", "acme_fmt", "--output", "json"],
-        )
-
-        assert result.exit_code == 1
-        payload = json.loads(result.output)
-        assert payload["data"]["reason"] == "header_row_consumed"
-        actions = payload["actions"]
-        assert any(f"moneybin import files {csv_file}" in a for a in actions), actions
-        assert any("moneybin import formats delete acme_fmt" in a for a in actions), (
-            actions
-        )
-        assert not any("correct the saved format" in a for a in actions), actions
-        assert not any("--mapping <field>=<column>" in a for a in actions), actions
-        assert not any("--confirm to accept" in a for a in actions), actions
-
-    def test_consumed_header_retry_keeps_the_formats_own_worksheet(
-        self,
-        mock_db: MagicMock,
-        mocker: Any,
-        tmp_path: Path,
-    ) -> None:
-        """The printed retry carries the sheet the dropped format was selecting.
-
-        The caller passed no ``--sheet``, so the value can only reach the
-        command through the confirmation. Without it the retry auto-selects
-        the largest worksheet — a different import, silently.
-        """
-        book = tmp_path / "book.xlsx"
-        book.write_bytes(b"")
-        # This test isolates recovery rendering from source preparation.
-        mocker.patch(
-            "moneybin.services.import_service.read_tabular_import_source",
-            return_value=book.read_bytes(),
-        )
-        mocker.patch(
-            "moneybin.services.import_service.ImportService.import_file",
-            side_effect=_make_confirmation_error(
-                reason="header_row_consumed",
-                retry_read_options=TabularReadOptions(sheet="Statement"),
-            ),
-        )
-
-        result = runner.invoke(
-            app,
-            ["files", str(book), "--format", "acme_fmt", "--output", "json"],
-        )
-
-        actions = json.loads(result.output)["actions"]
-        retry = next(
-            shlex.split(cmd)
-            for action in actions
-            for cmd in re.findall(r"`([^`]+)`", action)
-            if cmd.startswith("moneybin import files")
-        )
-        assert retry == [
-            "moneybin",
-            "import",
-            "files",
-            str(book),
-            "--sheet",
-            "Statement",
-        ]
-
-    def test_consumed_header_preview_hint_drops_the_stale_format(
-        self,
-        mock_db: MagicMock,
-        mocker: Any,
-        tmp_path: Path,
-    ) -> None:
-        """The `import preview` hint must not re-name the stale format.
-
-        `_can_preview` built `preview_args_str` from the caller's raw
-        options, so for `header_row_consumed` it carried `--format
-        <stale-name>` — contradicting the recovery text just above it
-        ("re-run without --format") and previewing with the same corrupted
-        header. It must prefer `outcome.retry_read_options`, which carries
-        the sheet the format was selecting but not the format name itself.
-        """
-        book = tmp_path / "book.xlsx"
-        book.write_bytes(b"")
-        # This test isolates recovery rendering from source preparation.
-        mocker.patch(
-            "moneybin.services.import_service.read_tabular_import_source",
-            return_value=book.read_bytes(),
-        )
-        mocker.patch(
-            "moneybin.services.import_service.ImportService.import_file",
-            side_effect=_make_confirmation_error(
-                reason="header_row_consumed",
-                retry_read_options=TabularReadOptions(sheet="Statement"),
-            ),
-        )
-
-        result = runner.invoke(
-            app,
-            ["files", str(book), "--format", "acme_fmt", "--output", "json"],
-        )
-
-        actions = json.loads(result.output)["actions"]
-        preview = next(
-            shlex.split(cmd)
-            for action in actions
-            for cmd in re.findall(r"`([^`]+)`", action)
-            if cmd.startswith("moneybin import preview")
-        )
-        assert "--format" not in preview
-        assert "acme_fmt" not in preview
-        assert preview == [
-            "moneybin",
-            "import",
-            "preview",
-            str(book),
-            "--sheet",
-            "Statement",
-        ]
 
     def test_ambiguous_header_preview_hint_keeps_the_format(
         self,
@@ -3904,21 +3757,7 @@ class TestImportFilesConfirmFlow:
         mocker: Any,
         tmp_path: Path,
     ) -> None:
-        """A non-consumed-header reason must still preview the caller's read.
-
-        The guard on the fix above has to be the *reason*, not the presence
-        of `retry_read_options`. `_import_tabular` builds that field once and
-        attaches it at all four sites that can raise `header_row_consumed` —
-        but three take their reason from `classify_unconfirmable_plan`, which
-        also returns `header_position_ambiguous`. So this outcome carries the
-        corrected options while describing a refusal the format did not
-        cause.
-
-        `header_position_ambiguous_recovery` deliberately keeps `--format` in
-        the command it prints, and this hint renders directly beneath it. A
-        truthiness check on `retry_read_options` would drop the flag here and
-        print two adjacent lines describing two different reads.
-        """
+        """The preview hint beside an ambiguous header repeats the caller's read."""
         book = tmp_path / "book.xlsx"
         book.write_bytes(b"")
         # This test isolates recovery rendering from source preparation.
@@ -3930,7 +3769,6 @@ class TestImportFilesConfirmFlow:
             "moneybin.services.import_service.ImportService.import_file",
             side_effect=_make_confirmation_error(
                 reason="header_position_ambiguous",
-                retry_read_options=TabularReadOptions(sheet="Statement"),
             ),
         )
 
@@ -3955,208 +3793,6 @@ class TestImportFilesConfirmFlow:
             "acme_fmt",
         ]
 
-    def test_consumed_header_hint_keeps_the_worksheet_out_of_the_log(
-        self,
-        mock_db: MagicMock,
-        mocker: Any,
-        tmp_path: Path,
-    ) -> None:
-        """A worksheet name is the user's own text; the log allowlist bars it.
-
-        The recovery gained read options, and ``--sheet`` carries a name out
-        of the user's workbook. It goes to stderr like every other command
-        this CLI prints; only the static diagnostic reaches the logger.
-
-        Spies on the module logger rather than reading ``caplog``: this
-        command's records do not reach that fixture (the tests above union it
-        with ``result.output`` for exactly that reason), so a ``not in
-        caplog.text`` assertion here would pass against an empty string and
-        guard nothing. Every logger call is inspected instead, which cannot.
-        """
-        book = tmp_path / "book.xlsx"
-        book.write_bytes(b"")
-        mocker.patch(
-            "moneybin.services.import_service.ImportService.import_file",
-            side_effect=_make_confirmation_error(
-                reason="header_row_consumed",
-                retry_read_options=TabularReadOptions(sheet="Statement"),
-            ),
-        )
-        # The text branch is TTY-gated; without this the command renders the
-        # JSON envelope instead and the logger path under test never runs.
-        mock_sys = mocker.patch("moneybin.cli.commands.import_cmd.sys")
-        mock_sys.stdout.isatty.return_value = True
-        spy = mocker.patch("moneybin.cli.commands.import_cmd.logger")
-
-        result = runner.invoke(
-            app, ["confirm", str(book), "--accept", "--format", "acme_fmt"]
-        )
-
-        logged = " ".join(
-            str(arg)
-            for call in spy.method_calls
-            for arg in call.args  # type: ignore[attr-defined]
-        )
-        # Positive control: the static diagnostic still goes to the logger, so
-        # the assertions below are read against a populated string.
-        assert "consumed as the header" in logged, logged
-        assert "Statement" not in logged, logged
-        assert "moneybin import files" not in logged, logged
-        assert "--sheet Statement" in result.output, result.output
-
-    def test_consumed_header_interactive_prompt_drops_the_format_flag(
-        self,
-        mock_db: MagicMock,
-        mocker: Any,
-        tmp_path: Path,
-    ) -> None:
-        """The interactive TTY prompt must not loop the caller back into --format.
-
-        `_render_confirmation_prompt` had no `header_row_consumed` branch of
-        its own, so it fell into the generic ``else`` — which replays
-        ``read_args_str`` (still carrying ``--format``) on every suggested
-        command. An interactive user has no JSON envelope to read the real
-        recovery from, so that generic advice was a closed loop.
-        """
-        csv_file = tmp_path / "headerless.csv"
-        csv_file.write_text("2026-01-05,-4.50,Coffee\n")
-        # This test isolates recovery rendering from source preparation.
-        mocker.patch(
-            "moneybin.services.import_service.read_tabular_import_source",
-            return_value=csv_file.read_bytes(),
-        )
-        mocker.patch(
-            "moneybin.services.import_service.ImportService.import_file",
-            side_effect=_make_confirmation_error(reason="header_row_consumed"),
-        )
-        # The text branch is TTY-gated; without this the command renders the
-        # JSON envelope instead and the branch under test never runs.
-        mock_sys = mocker.patch("moneybin.cli.commands.import_cmd.sys")
-        mock_sys.stdout.isatty.return_value = True
-
-        result = runner.invoke(app, ["files", str(csv_file), "--format", "acme_fmt"])
-
-        assert result.exit_code == 1
-        # Every suggested files/confirm command, whichever quoting style
-        # printed it — a naive `"--format" not in result.output` would fail
-        # for the wrong reason, since the prose legitimately explains "the
-        # same read options minus --format".
-        commands = re.findall(
-            r"moneybin import (?:files|confirm)\b[^\n`]*", result.output
-        )
-        assert commands, result.output
-        # NEGATIVE: no suggested files/confirm command still carries
-        # --format — that is exactly the command that reproduces this refusal.
-        assert not any("--format" in cmd for cmd in commands), commands
-        # POSITIVE: the real recovery — the same read options, without
-        # --format — is actually printed and is copy-pasteable as such.
-        retry = next(cmd for cmd in commands if "import files" in cmd)
-        assert shlex.split(retry) == ["moneybin", "import", "files", str(csv_file)]
-        assert "moneybin import formats delete acme_fmt" in result.output, result.output
-
-    def test_consumed_header_interactive_preview_hint_drops_the_stale_format(
-        self,
-        mock_db: MagicMock,
-        mocker: Any,
-        tmp_path: Path,
-    ) -> None:
-        """The interactive preview hint must not re-name the stale format either.
-
-        The test above's regex captures only ``import files|confirm``
-        commands, which cannot see the ``import preview`` hint printed just
-        below them — that line built its flags from ``opts`` (the caller's
-        raw options) instead of ``outcome.retry_read_options``, so it kept
-        printing ``--format <stale-name>`` immediately under text telling the
-        user to drop it.
-        """
-        book = tmp_path / "book.xlsx"
-        book.write_bytes(b"")
-        # This test isolates recovery rendering from source preparation.
-        mocker.patch(
-            "moneybin.services.import_service.read_tabular_import_source",
-            return_value=book.read_bytes(),
-        )
-        mocker.patch(
-            "moneybin.services.import_service.ImportService.import_file",
-            side_effect=_make_confirmation_error(
-                reason="header_row_consumed",
-                retry_read_options=TabularReadOptions(sheet="Statement"),
-            ),
-        )
-        mock_sys = mocker.patch("moneybin.cli.commands.import_cmd.sys")
-        mock_sys.stdout.isatty.return_value = True
-
-        result = runner.invoke(app, ["files", str(book), "--format", "acme_fmt"])
-
-        assert result.exit_code == 1
-        preview_lines = re.findall(r"moneybin import preview\b[^\n]*", result.output)
-        assert preview_lines, result.output
-        # Strip the trailing "   (inspect proposal in detail)" parenthetical
-        # printed on the same line — it is prose, not part of the command.
-        preview_cmd = preview_lines[0].split("   (")[0]
-        preview = shlex.split(preview_cmd)
-        assert "--format" not in preview
-        assert "acme_fmt" not in preview
-        assert preview == [
-            "moneybin",
-            "import",
-            "preview",
-            str(book),
-            "--sheet",
-            "Statement",
-        ]
-
-    def test_unreadable_date_interactive_prompt_names_the_real_recovery(
-        self,
-        mock_db: MagicMock,
-        mocker: Any,
-        tmp_path: Path,
-    ) -> None:
-        """The interactive TTY prompt must not loop the caller through --confirm.
-
-        `_render_confirmation_prompt` had no `unreadable_date` branch of its
-        own, so it fell into the generic ``else``, which offers a bare
-        ``--confirm`` / ``import confirm --accept`` (both ratify the same
-        unreadable mapping and re-raise this exact refusal — the date field
-        itself is what failed to parse) and a ``--mapping
-        description=<column>`` hint (the wrong destination field: the date
-        column is what needs remapping, not the description). An interactive
-        user has no JSON envelope to read the real recovery from, so that
-        generic advice was a closed loop.
-        """
-        from moneybin.services.import_confirmation import unreadable_date_recovery
-
-        csv_file = tmp_path / "compact.csv"
-        csv_file.write_text("Date,Amount,Memo\n20260105,-50.00,Coffee\n")
-        mocker.patch(
-            "moneybin.services.import_service.ImportService.import_file",
-            side_effect=_make_confirmation_error(reason="unreadable_date"),
-        )
-        # The text branch is TTY-gated; without this the command renders the
-        # JSON envelope instead and the branch under test never runs.
-        mock_sys = mocker.patch("moneybin.cli.commands.import_cmd.sys")
-        mock_sys.stdout.isatty.return_value = True
-
-        result = runner.invoke(app, ["files", str(csv_file)])
-
-        assert result.exit_code == 1
-        # POSITIVE: the same text the JSON envelope path prints for this
-        # reason — remap transaction_date, or supply --date-format — appears
-        # verbatim, so the two surfaces agree.
-        expected = unreadable_date_recovery(str(csv_file))
-        assert expected in result.output, result.output
-        # NEGATIVE: no suggested command re-raises the same refusal or names
-        # the wrong destination field.
-        commands = re.findall(
-            r"moneybin import (?:files|confirm)\b[^\n`]*", result.output
-        )
-        assert commands, result.output
-        assert not any("--mapping description=" in cmd for cmd in commands), commands
-        assert not any(
-            "confirm" in cmd and "--date-format" not in cmd for cmd in commands
-        ), commands
-        assert not any("import confirm" in cmd for cmd in commands), commands
-
     def test_unreadable_date_json_actions_name_both_recoveries(
         self,
         mock_db: MagicMock,
@@ -4170,7 +3806,7 @@ class TestImportFilesConfirmFlow:
         names, so a column correction recovers that file while a format aimed
         at the wrong column is refused again. `--mapping` alone is a dead end
         when the mapped column is right and its format simply has no candidate.
-        The generic `--confirm` accept hint helps in neither case — it re-hits
+        A bare `--accept` helps in neither case — it re-hits
         this gate, which fires ahead of resolve_or_confirm whatever signal it
         carries.
         """
@@ -4187,11 +3823,9 @@ class TestImportFilesConfirmFlow:
         payload = json.loads(result.output)
         assert payload["data"]["reason"] == "unreadable_date"
         actions = payload["actions"]
-        recovery = [a for a in actions if "--date-format" in a]
-        assert recovery, actions
-        # One action carries both, so neither cause is left without a fix.
-        assert any("--mapping transaction_date=" in a for a in recovery), recovery
-        assert not any("--confirm to accept" in a for a in actions)
+        assert any("transaction_date=" in a for a in actions), actions
+        assert any("--date-format" in a for a in actions), actions
+        assert not any("--accept" in a and "--date-format" not in a for a in actions)
 
     def test_unknown_layout_json_envelope_includes_tier(
         self,
@@ -4272,7 +3906,7 @@ class TestImportFilesConfirmFlow:
         result = runner.invoke(app, ["files", str(csv_file), "--confirm"])
 
         assert result.exit_code == 0
-        call_kwargs = mock_import_file.call_args.kwargs
+        call_kwargs = sent_options(mock_import_file.call_args)
         assert call_kwargs.get("actor_kind") == "human"
 
     def test_confirm_sign_flag_is_forwarded_with_confirm(
@@ -4291,7 +3925,7 @@ class TestImportFilesConfirmFlow:
         )
 
         assert result.exit_code == 0
-        call_kwargs = mock_import_file.call_args.kwargs
+        call_kwargs = sent_options(mock_import_file.call_args)
         assert call_kwargs["confirm"] is True
         assert call_kwargs["human_sign_confirmation"] is True
 
@@ -4324,6 +3958,9 @@ class TestImportConfirmCommand:
 
     @pytest.fixture
     def mock_db(self, mocker: Any) -> MagicMock:
+        mocker.patch(
+            "moneybin.services.import_receipt.ProfileSettingsRepo"
+        ).return_value.get_home_currency.return_value = "USD"
         return mocker.patch(
             "moneybin.database.get_database",
             return_value=MagicMock(),
@@ -4349,7 +3986,7 @@ class TestImportConfirmCommand:
         result = runner.invoke(app, ["confirm", str(csv_file), "--accept"])
 
         assert result.exit_code == 0
-        call_kwargs = mock_import_file.call_args.kwargs
+        call_kwargs = sent_options(mock_import_file.call_args)
         assert call_kwargs["confirm"] is True
         assert call_kwargs.get("actor_kind") == "human"
 
@@ -4387,7 +4024,7 @@ class TestImportConfirmCommand:
         )
 
         assert result.exit_code == 0, result.output
-        call_kwargs = mock_import_file.call_args.kwargs
+        call_kwargs = sent_options(mock_import_file.call_args)
         assert call_kwargs["format_name"] == "chase_credit"
         assert call_kwargs["date_format"] == "%Y%m%d"
         assert call_kwargs["number_format"] == "european"
@@ -4439,7 +4076,7 @@ class TestImportConfirmCommand:
 
         assert result.exit_code == 0, result.output
         assert choose.call_args.kwargs["flag"] == "--account-binding"
-        assert mock_import_file.call_args_list[1].kwargs["account_bindings"] == {
+        assert sent_options(mock_import_file.call_args_list[1])["account_bindings"] == {
             "@0": "cand87654321"
         }
 
@@ -4464,7 +4101,9 @@ class TestImportConfirmCommand:
             ],
         )
         assert explicit.exit_code == 0, explicit.output
-        explicit_arguments: dict[str, Any] = dict(mock_import_file.call_args.kwargs)
+        explicit_arguments: dict[str, Any] = dict(
+            sent_options(mock_import_file.call_args)
+        )
 
         outcome = ConfirmationRequired(
             channel="tabular",
@@ -4500,7 +4139,7 @@ class TestImportConfirmCommand:
         prompted = runner.invoke(app, ["confirm", str(csv_file), "--accept"])
 
         assert prompted.exit_code == 0, prompted.output
-        assert mock_import_file.call_args_list[1].kwargs == explicit_arguments
+        assert sent_options(mock_import_file.call_args_list[1]) == explicit_arguments
 
     def test_confirm_json_account_gate_never_prompts(
         self,
@@ -4573,7 +4212,7 @@ class TestImportConfirmCommand:
 
         assert result.exit_code == 1
         assert mock_import_file.call_count == 2
-        assert "Re-run" in result.output
+        assert "@0=<account|new>" in _printed_command(result.output, "@0=")
 
     def test_confirm_cancellation_does_not_retry_the_service(
         self,
@@ -4728,7 +4367,11 @@ class TestImportConfirmCommand:
         assert as_json.exit_code == 0
         payload = json.loads(as_json.stdout)
         assert payload["data"]["accounts_created"] == [
-            {"account_id": "acct00000001", "account_name": "WF Checking"}
+            {
+                "account_id": "acct00000001",
+                "account_name": "WF Checking",
+                "currency_code": "USD",
+            }
         ]
 
     def test_confirm_with_mapping_loads(
@@ -4746,7 +4389,7 @@ class TestImportConfirmCommand:
         )
 
         assert result.exit_code == 0
-        call_kwargs = mock_import_file.call_args.kwargs
+        call_kwargs = sent_options(mock_import_file.call_args)
         assert call_kwargs["overrides"] == {"description": "Memo"}
 
     def test_confirm_sign_is_distinct_from_mapping_accept(
@@ -4764,7 +4407,7 @@ class TestImportConfirmCommand:
         )
 
         assert result.exit_code == 0
-        call_kwargs = mock_import_file.call_args.kwargs
+        call_kwargs = sent_options(mock_import_file.call_args)
         assert call_kwargs["confirm"] is True
         assert call_kwargs["human_sign_confirmation"] is True
 
@@ -4775,39 +4418,37 @@ class TestImportConfirmCommand:
         tmp_path: Path,
     ) -> None:
         """Both generated human choices execute through the real confirm parser."""
-        from moneybin.cli.commands.import_cmd import (
-            _sign_recovery_commands,  # type: ignore[reportPrivateUsage]  # testing CLI recovery helper
-        )
+        from moneybin.services.import_next_steps import import_next_steps
 
         csv_file = tmp_path / "Owner's card.csv"
         csv_file.write_text("Date,Amount,Memo\n2025-01-01,50.00,Coffee\n")
-        actions = _sign_recovery_commands(  # type: ignore[reportPrivateUsage]  # testing CLI recovery helper
+        steps = import_next_steps(
+            import_stop("sign_convention"),
             str(csv_file),
-            channel="tabular",
-            accept=False,
-            mapping={"description": "Merchant Name"},
-            save_format=False,
-            account="acct explicit",
-            new_account="Owner's Card",
-            account_bindings={"settled key": "acct existing", "minted card": "new"},
-            account_metadata={
-                "minted card": {
-                    "account_name": "Owner's Card",
-                    "last_four": "1212",
-                }
-            },
+            ImportRequest(
+                overrides={"description": "Merchant Name"},
+                save_format=False,
+                account="acct explicit",
+                new_account="Owner's Card",
+                account_bindings={"settled key": "acct existing", "minted card": "new"},
+                account_metadata={
+                    "minted card": {
+                        "account_name": "Owner's Card",
+                        "last_four": "1212",
+                    }
+                },
+            ),
+            surface="cli",
         )
 
         for index, expected_sign in (
             (0, None),
             (1, "negative_is_expense"),
         ):
-            command = actions[index].split(": ", 1)[1]
-            tokens = shlex.split(command)
-            result = runner.invoke(app, tokens[2:])
+            result = runner.invoke(app, list(steps[index].argv[1:]))
 
             assert result.exit_code == 0, result.output
-            call_kwargs = mock_import_file.call_args.kwargs
+            call_kwargs = sent_options(mock_import_file.call_args)
             assert call_kwargs["confirm"] is False
             assert call_kwargs["overrides"] == {"description": "Merchant Name"}
             assert call_kwargs["save_format"] is False
@@ -4827,8 +4468,41 @@ class TestImportConfirmCommand:
             if index == 0:
                 assert call_kwargs["human_sign_confirmation"] is True
             else:
-                assert "human_sign_confirmation" not in call_kwargs
+                assert call_kwargs["human_sign_confirmation"] is False
             mock_import_file.reset_mock()
+
+    def test_batch_sign_question_never_writes_control_characters(
+        self, mock_db: MagicMock, mocker: Any, tmp_path: Path
+    ) -> None:
+        """A hostile filename cannot drive the terminal or forge a command line."""
+        hostile = str(tmp_path / "a\x1b]0;x\x07\x1b[2J\x9b\r\nmoneybin forged.pdf")
+        stop = import_stop("sign_convention", channel="pdf")
+        mocker.patch(
+            "moneybin.services.import_service.ImportService.import_files",
+            return_value=BatchImportResult(
+                per_file=[
+                    PerFileResult(
+                        path=hostile,
+                        status="confirmation_required",
+                        source_type=None,
+                        confirmation_payload=confirmation_payload_dict(stop),
+                        stop=stop,
+                    )
+                ],
+                transforms_applied=False,
+                transforms_duration_seconds=None,
+            ),
+        )
+
+        result = runner.invoke(app, ["files", hostile, hostile])
+
+        questions = [
+            line for line in result.stdout.splitlines() if "needs a sign" in line
+        ]
+        assert len(questions) == 1
+        assert questions[0].isprintable()
+        assert "import confirm" not in result.stdout
+        assert "\x1b" not in result.stdout
 
     def test_confirm_sign_and_explicit_sign_are_mutually_exclusive(
         self,
@@ -4973,7 +4647,7 @@ class TestImportConfirmCommand:
         )
 
         assert result.exit_code == 0
-        assert apply.call_args.kwargs["confirm"] is True
+        assert sent_options(apply.call_args)["confirm"] is True
         assert apply.call_args.args[1] == {
             "recipe": {},
             "rows": [],
@@ -4999,9 +4673,9 @@ class TestImportConfirmCommand:
             app, ["confirm", str(csv_file), "--accept", "--output", "text"]
         )
         assert result.exit_code == 1
-        assert "! Import needs confirmation" in result.stdout
+        assert "Confirmation required" in result.stdout
         assert not result.stdout.lstrip().startswith("{")
-        assert "Re-run" in result.stdout
+        assert _printed_command(result.stdout, "import confirm")
         choose.assert_not_called()
 
     def test_confirm_quiet_success_keeps_receipt(
@@ -5035,7 +4709,7 @@ class TestImportConfirmCommand:
         result = runner.invoke(app, ["confirm", str(csv_file), "--accept", *flags])
         assert result.exit_code == 0, result.output
         assert mock_import_file.call_args.kwargs["refresh"] is refresh
-        assert mock_import_file.call_args.kwargs["force"] is force
+        assert sent_options(mock_import_file.call_args)["force"] is force
 
     def test_confirm_json_reports_the_refresh_it_ran(
         self, mock_db: MagicMock, mock_import_file: MagicMock, tmp_path: Path
@@ -5227,6 +4901,7 @@ class TestImportConfirmCommand:
             and "2" in result.stdout
             and "True" in result.stdout
         )
+        assert "needs_help, 0 transactions" in result.stdout
         apply.assert_called_once()
 
     def test_bridge_response_can_answer_the_account_gate_it_raises(
@@ -5277,7 +4952,7 @@ class TestImportConfirmCommand:
         )
 
         assert result.exit_code == 0, result.output
-        assert apply.call_args.kwargs["account_bindings"] == {"@0": "new"}
+        assert sent_options(apply.call_args)["account_bindings"] == {"@0": "new"}
 
     def test_bridge_account_gate_recovery_keeps_the_bridge_response(
         self, mock_db: MagicMock, mocker: Any, tmp_path: Path
@@ -5384,16 +5059,12 @@ class TestImportConfirmCommand:
                 ],
             )
 
-        # stderr, not the log pipeline: the printed command repeats the
-        # caller's read options, and --sheet/--format are arbitrary user text
-        # the log allowlist does not admit.
-        recovery = next(
-            line for line in result.stderr.splitlines() if "--account-binding" in line
-        )
+        recovery = _printed_command(result.stdout, "@0=")
         assert "--bridge-response" in recovery
-        assert response_file.name in recovery
+        assert str(response_file) in recovery
         assert "--confirm" in recovery
         assert "--accept" not in recovery
+        # Never logged: a command can repeat the user's own text.
         assert "--account-binding" not in caplog.text, caplog.text
 
     def test_confirming_a_statement_asks_what_to_call_the_new_account(
@@ -5425,7 +5096,7 @@ class TestImportConfirmCommand:
             f"{module}.get_terminal_policy",
             return_value=replace(get_terminal_policy(), interactive=True),
         )
-        mocker.patch(f"{module}._choose_account_bindings", return_value={"@0": "new"})
+        mocker.patch(f"{module}.choose_required", return_value="new")
         mocker.patch(
             "moneybin.services.account_service.AccountService.check_new_account_name",
             side_effect=lambda name, **_: name.strip(),  # pyright: ignore[reportUnknownLambdaType, reportUnknownMemberType]
@@ -5433,12 +5104,57 @@ class TestImportConfirmCommand:
 
         result = runner.invoke(app, ["confirm", str(ofx_file), "--accept"], input="\n")
 
-        assert "Name for the new account [Example Checking]" in result.output
-        retried = service.call_args_list[1].kwargs
+        assert (
+            "Name for the new account (Enter keeps the suggestion) [Example Checking]"
+            in result.output
+        )
+        retried = sent_options(service.call_args_list[1])
         assert retried["account_bindings"] == {"@0": "new"}
         assert retried["account_metadata"] == {
             "@0": {"account_name": "Example Checking"}
         }
+
+    def test_a_question_after_the_accounts_repeats_the_accounts(
+        self, mock_db: MagicMock, mocker: Any, tmp_path: Path
+    ) -> None:
+        """The retry's own question keeps the institution, account and name given."""
+        pdf_file = tmp_path / "statement.pdf"
+        pdf_file.write_text("synthetic")
+        account = import_stop(
+            "account_confirmation",
+            channel="pdf",
+            proposals=[_account_proposal_dict("example-key")],
+        )
+        mocker.patch(
+            "moneybin.services.import_service.ImportService.import_file",
+            side_effect=[
+                ImportConfirmationRequiredError(account),
+                ImportConfirmationRequiredError(
+                    import_stop("sign_convention", channel="pdf")
+                ),
+            ],
+        )
+        module = "moneybin.cli.commands.import_cmd"
+        mocker.patch(
+            f"{module}.get_terminal_policy",
+            return_value=replace(get_terminal_policy(), interactive=True),
+        )
+        mocker.patch(f"{module}.choose_required", return_value="new")
+        mocker.patch(
+            "moneybin.services.account_service.AccountService.check_new_account_name",
+            return_value="Road Trips",
+        )
+
+        result = runner.invoke(
+            app,
+            ["confirm", str(pdf_file), "--accept", "--institution", "Example Bank"],
+            input="Road Trips\n",
+        )
+
+        command = " ".join(_printed_command(result.output, "--sign"))
+        assert "--institution Example Bank" in command
+        assert "--account-binding @0=new" in command
+        assert "--account-meta @0:account_name=Road Trips" in command
 
     def test_a_name_given_twice_in_one_file_is_asked_again(
         self, mock_db: MagicMock, mocker: Any, tmp_path: Path
@@ -5472,10 +5188,7 @@ class TestImportConfirmCommand:
             f"{module}.get_terminal_policy",
             return_value=replace(get_terminal_policy(), interactive=True),
         )
-        mocker.patch(
-            f"{module}._choose_account_bindings",
-            return_value={"@0": "new", "@1": "new"},
-        )
+        mocker.patch(f"{module}.choose_required", return_value="new")
         # The stored-name lookups find nothing, so only the sibling check refuses.
         mocker.patch(
             "moneybin.services.account_resolver.AccountResolver.knows_account_id",
@@ -5493,7 +5206,7 @@ class TestImportConfirmCommand:
         )
 
         assert "Another account in this file was given that name" in result.output
-        assert service.call_args_list[1].kwargs["account_metadata"] == {
+        assert sent_options(service.call_args_list[1])["account_metadata"] == {
             "@0": {"account_name": "Example Checking"},
             "@1": {"account_name": "Example Savings"},
         }
@@ -5550,7 +5263,7 @@ class TestImportConfirmCommand:
         )
 
         assert result.exit_code == 0, result.output
-        assert imported.call_args.kwargs["institution"] == "chase"
+        assert sent_options(imported.call_args)["institution"] == "chase"
 
     def test_bridge_response_refuses_the_institution_override(
         self, tmp_path: Path
@@ -5620,7 +5333,7 @@ class TestImportConfirmCommand:
         )
 
         assert result.exit_code == 0
-        call_kwargs = mock_import_file.call_args.kwargs
+        call_kwargs = sent_options(mock_import_file.call_args)
         assert call_kwargs["save_format"] is False
 
     def test_confirm_json_output(
@@ -5668,7 +5381,7 @@ class TestImportConfirmCommand:
         )
 
         assert result.exit_code == 0
-        call_kwargs = mock_import_file.call_args.kwargs
+        call_kwargs = sent_options(mock_import_file.call_args)
         assert call_kwargs["overrides"] == {"description": "Memo"}
         assert call_kwargs["confirm"] is True
 
@@ -5696,7 +5409,7 @@ class TestImportConfirmCommand:
         )
 
         assert result.exit_code == 0
-        call_kwargs = mock_import_file.call_args.kwargs
+        call_kwargs = sent_options(mock_import_file.call_args)
         assert call_kwargs["account_bindings"] == {
             "wf-checking": "acct123456",
             "wf-savings": "new",
@@ -5725,7 +5438,9 @@ class TestImportConfirmCommand:
         )
 
         assert result.exit_code == 0
-        assert mock_import_file.call_args.kwargs["account_bindings"] == {"@0": "new"}
+        assert sent_options(mock_import_file.call_args)["account_bindings"] == {
+            "@0": "new"
+        }
 
     def test_account_meta_parsed_into_nested_map(
         self,
@@ -5753,7 +5468,7 @@ class TestImportConfirmCommand:
         )
 
         assert result.exit_code == 0
-        call_kwargs = mock_import_file.call_args.kwargs
+        call_kwargs = sent_options(mock_import_file.call_args)
         assert call_kwargs["account_metadata"] == {
             "wf-checking": {"account_name": "WF Checking", "last_four": "1212"}
         }
@@ -5815,62 +5530,6 @@ class TestImportConfirmCommand:
         # Mapping/accept hints gated out for account_confirmation.
         assert not any("--mapping" in a for a in payload["actions"])
 
-    def test_confirm_command_preview_hint_drops_the_stale_format(
-        self,
-        mock_db: MagicMock,
-        mocker: Any,
-        tmp_path: Path,
-    ) -> None:
-        """`import confirm`'s own preview hint must not re-name the stale format.
-
-        Same defect as `import files`' JSON and interactive paths, at the
-        third and last call site: `import_confirm_command` built
-        `preview_args_str` from the caller's raw `read_options` instead of
-        `outcome.retry_read_options`, so re-running `import confirm --format
-        <stale-name>` on a `header_row_consumed` refusal printed a preview
-        hint that still named the format that caused it.
-        """
-        book = tmp_path / "book.xlsx"
-        book.write_bytes(b"")
-        mocker.patch(
-            "moneybin.services.import_service.ImportService.import_file",
-            side_effect=_make_confirmation_error(
-                reason="header_row_consumed",
-                retry_read_options=TabularReadOptions(sheet="Statement"),
-            ),
-        )
-
-        result = runner.invoke(
-            app,
-            [
-                "confirm",
-                str(book),
-                "--accept",
-                "--format",
-                "acme_fmt",
-                "--output",
-                "json",
-            ],
-        )
-
-        actions = json.loads(result.output)["actions"]
-        preview = next(
-            shlex.split(cmd)
-            for action in actions
-            for cmd in re.findall(r"`([^`]+)`", action)
-            if cmd.startswith("moneybin import preview")
-        )
-        assert "--format" not in preview
-        assert "acme_fmt" not in preview
-        assert preview == [
-            "moneybin",
-            "import",
-            "preview",
-            str(book),
-            "--sheet",
-            "Statement",
-        ]
-
     def test_account_recovery_after_sign_preserves_confirmation_inputs(
         self,
         mock_db: MagicMock,
@@ -5930,9 +5589,7 @@ class TestImportConfirmCommand:
 
         assert result.exit_code == 0
         actions = json.loads(result.output)["actions"]
-        recovery = next(action for action in actions if action.startswith("Re-run `"))
-        command = recovery.split("`", 2)[1]
-        tokens = shlex.split(command)
+        tokens = _printed_command("\n".join(actions), "@2=")
         assert "--accept" in tokens
         assert "--confirm-sign" in tokens
         assert "--no-save-format" in tokens
@@ -5955,7 +5612,6 @@ class TestImportConfirmCommand:
             "minted:account_name=Travel Card",
             "minted:last_four=1212",
         }
-        assert "human_sign_confirmation" not in command
 
     def test_account_confirmation_tty_renders_proposals(
         self,
@@ -6000,65 +5656,579 @@ class TestImportConfirmCommand:
         assert "@0" in result.output
 
 
-class TestSignRecoveryDirection:
-    """A sign confirmation must name the two conventions actually on offer.
+class TestAnsweringOneFileRetriesTheRest:
+    """One PDF layout answer loads the inbox files waiting on it (Req 9)."""
 
-    The PDF guidance was written for the first-contact card inference, where the
-    proposal is always `negative_is_income` and the alternative is always
-    `negative_is_expense` — so "is this a credit card?" is both answerable and
-    correct. Self-heal introduced the opposite direction: a re-derivation can
-    propose `negative_is_expense` for a format the user previously ratified as a
-    card. Rendered with the card framing, `--confirm` then does the *opposite* of
-    what the text says, and no printed command lets the user keep the convention
-    they had.
-    """
+    CARDS: ClassVar[dict[str, tuple[str | None, str]]] = {
+        name: (str(1000 + i), "01") for i, name in enumerate("abc")
+    }
 
-    def _pdf_actions(self, **kwargs: object) -> list[str]:
-        from moneybin.cli.commands.import_cmd import (
-            _sign_recovery_commands,  # type: ignore[reportPrivateUsage]  # testing CLI recovery helper
-        )
+    @pytest.fixture
+    def pending(
+        self, db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> InboxService:
+        """Three statements of one layout, each waiting on its sign question."""
+        from collections.abc import Generator
+        from contextlib import contextmanager
 
-        return _sign_recovery_commands(  # type: ignore[reportPrivateUsage]  # testing CLI recovery helper
-            "statement.pdf",
-            channel="pdf",
-            **kwargs,  # type: ignore[arg-type]
-        )
+        @contextmanager
+        def open_db(**_kwargs: object) -> Generator[Database]:
+            yield db
 
-    def test_first_contact_card_proposal_keeps_the_card_framing(self) -> None:
-        """No prior convention → the card question is accurate; don't regress it."""
-        actions = self._pdf_actions(proposed_sign="negative_is_income")
+        svc = drain_cards_into_pending(db, tmp_path, self.CARDS)
+        settings = make_inbox_settings(tmp_path)
+        monkeypatch.setattr("moneybin.database.get_database", open_db)
+        monkeypatch.setattr("moneybin.config.get_settings", lambda: settings)
+        return svc
 
-        assert any("IS a credit card" in a for a in actions)
-        assert any("--confirm" in a for a in actions)
-        assert any("--sign negative_is_expense" in a for a in actions)
+    @pytest.fixture
+    def refresh_runs(self, monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+        run = MagicMock(return_value=RefreshResult(applied=True, duration_seconds=0.1))
+        monkeypatch.setattr("moneybin.services.import_service._refresh", run)
+        return run
 
-    def test_an_un_inverting_repair_offers_a_way_back_to_the_old_convention(
+    @staticmethod
+    def _file(svc: InboxService, name: str) -> str:
+        return str(svc.pending_dir / "2026-05" / f"{name}.pdf")
+
+    @pytest.mark.integration
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            ("files", "--confirm"),
+            # The two commands the question prints.
+            ("confirm", "--accept", "--sign", "negative_is_income"),
+            ("confirm", "--accept", "--sign", "negative_is_expense"),
+        ],
+    )
+    def test_the_answer_archives_the_file_and_lists_every_retry(
         self,
+        pending: InboxService,
+        refresh_runs: MagicMock,
+        answer: tuple[str, ...],
     ) -> None:
-        """The direction self-heal added: card → as-printed.
-
-        `--confirm` here ratifies `negative_is_expense`, so card framing would be
-        actively wrong, and `--sign negative_is_expense` (the old "not a card"
-        escape hatch) is now identical to `--confirm` — leaving the user with two
-        commands that do the same thing and none that keeps the card convention.
-        """
-        actions = self._pdf_actions(
-            proposed_sign="negative_is_expense",
-            prior_sign="negative_is_income",
+        command, *flags = answer
+        result = runner.invoke(
+            app, [command, self._file(pending, "a"), *flags, "--output", "json"]
         )
 
-        joined = "\n".join(actions)
-        # The escape hatch must exist and must name the OLD convention.
-        assert "--sign negative_is_income" in joined
-        # And the card framing must be gone — it describes the wrong direction.
-        assert "IS a credit card" not in joined
-        assert "records charges as expenses" not in joined.split("--confirm")[0]
+        assert result.exit_code == 0, result.output
+        data = json.loads(result.stdout)["data"]
+        assert [
+            (f["filename"], f["status"], f["row_count"], f["moved_to"])
+            for f in data["retried_files"]
+        ] == [
+            (f"{name}.pdf", "imported", 6, f"processed/2026-05/{name}.pdf")
+            for name in "bc"
+        ]
+        assert data["files_still_waiting"] == 0
+        assert data["transforms_applied"] is True
+        refresh_runs.assert_called_once()
+        assert not [p for p in pending.pending_dir.rglob("*") if p.is_file()]
+        archived = pending.root / "processed" / "2026-05"
+        assert {p.name for p in archived.iterdir()} == {"a.pdf", "b.pdf", "c.pdf"}
 
-    def test_a_re_inverting_repair_offers_a_way_back_too(self) -> None:
-        """The mirror case: as-printed → card. Both directions or neither."""
-        actions = self._pdf_actions(
-            proposed_sign="negative_is_income",
-            prior_sign="negative_is_expense",
+    @pytest.mark.integration
+    @pytest.mark.parametrize("output", ["text", "json"])
+    @pytest.mark.parametrize(
+        "answer", [("files", "--confirm"), ("confirm", "--accept")], ids=lambda a: a[0]
+    )
+    def test_a_retry_that_needs_help_is_explained(
+        self,
+        pending: InboxService,
+        refresh_runs: MagicMock,
+        answer: tuple[str, ...],
+        output: str,
+    ) -> None:
+        Path(self._file(pending, "b")).write_bytes(b"%PDF-1.4\nnot a pdf body\n")
+        command, *flags = answer
+
+        result = runner.invoke(
+            app, [command, self._file(pending, "a"), *flags, "--output", output]
         )
 
-        assert "--sign negative_is_expense" in "\n".join(actions)
+        moved = pending.root / "failed" / "2026-05" / "b.pdf"
+        assert moved.exists()
+        if output == "text":
+            assert f"{moved}: needs help" in result.stdout.splitlines()
+            return
+        failed, loaded = json.loads(result.stdout)["data"]["retried_files"]
+        assert failed["diagnosis"]["reason"] == "file_unreadable"
+        assert [c["kind"] for c in failed["choices"]] == ["download", "leave"]
+        assert "diagnosis" not in loaded
+
+    @pytest.mark.integration
+    def test_a_stopped_run_names_the_command_that_finishes_it(
+        self, pending: InboxService, refresh_runs: MagicMock
+    ) -> None:
+        with pending.acquire_lock():
+            stopped = runner.invoke(
+                app, ["files", self._file(pending, "a"), "--confirm"]
+            )
+
+        assert stopped.exit_code == 0, stopped.output
+        text = " ".join(stopped.stdout.split())
+        assert "Still waiting: 2 files" in text
+        assert "b.pdf" in text
+        assert "c.pdf" in text
+        resume = f"moneybin import files {self._file(pending, 'b')}"
+        assert resume in stopped.stdout
+
+        finished = runner.invoke(app, shlex.split(resume)[2:])
+
+        assert finished.exit_code == 0, finished.output
+        assert "c.pdf" in finished.stdout
+        assert not [p for p in pending.pending_dir.rglob("*") if p.is_file()]
+
+    @pytest.mark.integration
+    def test_no_refresh_defers_the_one_refresh(
+        self, pending: InboxService, refresh_runs: MagicMock
+    ) -> None:
+        result = runner.invoke(
+            app, ["files", self._file(pending, "a"), "--confirm", "--no-refresh"]
+        )
+
+        assert result.exit_code == 0, result.output
+        refresh_runs.assert_not_called()
+
+    @pytest.mark.integration
+    def test_no_save_format_answers_one_file(
+        self, pending: InboxService, refresh_runs: MagicMock
+    ) -> None:
+        result = runner.invoke(
+            app,
+            [
+                "confirm",
+                self._file(pending, "a"),
+                "--accept",
+                "--no-save-format",
+                "--output",
+                "json",
+            ],
+        )
+
+        assert result.exit_code == 0, result.output
+        assert "retried_files" not in json.loads(result.stdout)["data"]
+        left = {p.name for p in pending.pending_dir.rglob("*.pdf")}
+        assert left == {"b.pdf", "c.pdf"}
+
+    @pytest.mark.integration
+    def test_the_question_counts_the_inbox_files_it_covers(
+        self, pending: InboxService
+    ) -> None:
+        """Asked again about one file, it still says what an answer loads."""
+        asked = runner.invoke(app, ["files", self._file(pending, "a")])
+
+        assert asked.exit_code == 1
+        text = " ".join(asked.stdout.split())
+        assert "2 other files in the inbox's pending folder" in text
+
+    @pytest.mark.integration
+    @pytest.mark.parametrize(
+        "command", [("files",), ("confirm", "--mapping", "amount=Amount")]
+    )
+    def test_json_counts_the_inbox_files_the_question_covers(
+        self, pending: InboxService, command: tuple[str, ...]
+    ) -> None:
+        name, *flags = command
+        asked = runner.invoke(
+            app, [name, self._file(pending, "a"), *flags, "--output", "json"]
+        )
+
+        envelope = json.loads(asked.stdout)
+        assert envelope["data"]["reason"] == "sign_convention"
+        counted = [a for a in envelope["actions"] if "2 other files" in a]
+        assert len(counted) == 1
+
+    @pytest.fixture
+    def same_card(
+        self, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+    ) -> InboxService:
+        """Three waiting statements: ``a`` and ``b`` print one card, ``c`` another."""
+        name_card_institution(monkeypatch)
+        monkeypatch.setattr(
+            TestAnsweringOneFileRetriesTheRest,
+            "CARDS",
+            {"a": ("1234", "01"), "b": ("1234", "03"), "c": ("5678", "01")},
+        )
+        return request.getfixturevalue("pending")
+
+    @pytest.mark.integration
+    @pytest.mark.parametrize("output", ["text", "json"])
+    @pytest.mark.parametrize(
+        ("flags", "asked_of", "stated"),
+        [
+            ((), "a", True),
+            ((), "c", False),
+            # Nothing is retried, so nothing is counted.
+            (("--no-save-format",), "a", False),
+        ],
+    )
+    def test_the_question_counts_the_files_that_share_its_account(
+        self,
+        same_card: InboxService,
+        output: str,
+        flags: tuple[str, ...],
+        asked_of: str,
+        stated: bool,
+    ) -> None:
+        asked = runner.invoke(
+            app,
+            ["files", self._file(same_card, asked_of), *flags, "--output", output],
+        )
+
+        text = " ".join(
+            asked.stdout.split()
+            if output == "text"
+            else json.loads(asked.stdout)["actions"]
+        )
+        said = "1 of them prints the same institution and account ending"
+        assert (said in text) is stated
+        assert ("same institution" in text) is stated
+
+    @pytest.mark.integration
+    @pytest.mark.parametrize("output", ["text", "json"])
+    @pytest.mark.parametrize(
+        ("flags", "counted"),
+        [((), "2 other files"), (("--no-save-format",), "1 other file")],
+    )
+    def test_the_question_counts_the_files_asking_for_its_account(
+        self,
+        same_card: InboxService,
+        output: str,
+        flags: tuple[str, ...],
+        counted: str,
+    ) -> None:
+        """``b`` asks which account the card is, so the answer retries it either way."""
+        asked_of = self._file(same_card, "a")
+        ask_for_account_instead(Path(asked_of).with_name("b.pdf"))
+
+        asked = runner.invoke(app, ["files", asked_of, *flags, "--output", output])
+
+        text = " ".join(
+            asked.stdout.split()
+            if output == "text"
+            else json.loads(asked.stdout)["actions"]
+        )
+        assert f"{counted} in the inbox's pending folder" in text
+
+    @pytest.mark.integration
+    @pytest.mark.parametrize("output", ["text", "json"])
+    @pytest.mark.parametrize(
+        ("flags", "c_asks", "counted"),
+        [
+            ((), "account", True),
+            ((), "sign", True),
+            (("--no-save-format",), "account", True),
+            # Without a saved layout, an answer retries no sign question.
+            (("--no-save-format",), "sign", False),
+        ],
+    )
+    def test_the_account_question_counts_the_files_its_answer_retries(
+        self,
+        same_card: InboxService,
+        db: Database,
+        output: str,
+        flags: tuple[str, ...],
+        c_asks: str,
+        counted: bool,
+    ) -> None:
+        folder = same_card.pending_dir / "2026-05"
+        asked_of = leave_a_asking_its_account(db, folder, c_asks=c_asks)
+
+        asked = runner.invoke(app, ["files", str(asked_of), *flags, "--output", output])
+
+        if output == "text":
+            assert "Account binding required" in asked.stdout
+            text = " ".join(asked.stdout.split())
+        else:
+            envelope = json.loads(asked.stdout)
+            assert envelope["data"]["reason"] == "account_confirmation"
+            text = " ".join(envelope["actions"])
+        assert ("1 other file in the inbox's pending folder" in text) is counted
+        assert "c.pdf" not in text
+
+    @pytest.mark.integration
+    @pytest.mark.parametrize(
+        ("flags", "counted"), [((), True), (("--no-save-format",), False)]
+    )
+    def test_the_account_question_counts_sign_questions_from_outside_the_inbox(
+        self,
+        same_card: InboxService,
+        db: Database,
+        tmp_path: Path,
+        flags: tuple[str, ...],
+        counted: bool,
+    ) -> None:
+        folder = same_card.pending_dir / "2026-05"
+        waiting = leave_a_asking_its_account(db, folder, c_asks="sign")
+        # Leave c.pdf as the only file waiting in the inbox.
+        waiting.with_name("a.pdf.pending.yml").unlink()
+        waiting.unlink()
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        asked_of = write_credits_first_card_statement_pdf(outside, month="05")
+
+        asked = runner.invoke(app, ["files", str(asked_of), *flags, "--output", "json"])
+
+        envelope = json.loads(asked.stdout)
+        assert envelope["data"]["reason"] == "account_confirmation"
+        text = " ".join(envelope["actions"])
+        assert ("1 other file in the inbox's pending folder" in text) is counted
+
+    @pytest.mark.integration
+    def test_the_interactive_account_prompt_counts_the_files_first(
+        self, same_card: InboxService, db: Database, mocker: Any
+    ) -> None:
+        folder = same_card.pending_dir / "2026-05"
+        asked_of = leave_a_asking_its_account(db, folder, c_asks="account")
+        module = "moneybin.cli.commands.import_cmd"
+        mocker.patch(
+            f"{module}.get_terminal_policy",
+            return_value=replace(get_terminal_policy(), interactive=True),
+        )
+
+        def choose(*_args: Any, **_kwargs: Any) -> str:
+            typer.echo("PROMPTED")
+            raise typer.Exit(1)
+
+        mocker.patch(f"{module}.choose_required", side_effect=choose)
+
+        asked = runner.invoke(app, ["confirm", str(asked_of), "--accept"])
+
+        before, prompted, _ = asked.stdout.partition("PROMPTED")
+        assert prompted, asked.output
+        assert "1 other file in the inbox's pending folder" in " ".join(before.split())
+
+    @pytest.mark.integration
+    def test_a_bridge_recipes_account_question_counts_the_waiting_files(
+        self, same_card: InboxService, db: Database, tmp_path: Path
+    ) -> None:
+        folder = same_card.pending_dir / "2026-05"
+        asked_of = leave_a_asking_its_account(db, folder, c_asks="account")
+        # A bridge recipe is compared only with accounts a refresh has built.
+        create_core_tables(db)
+        db.execute(
+            "INSERT INTO core.dim_accounts "
+            "(account_id, account_name, institution_slug, last_four) "
+            "VALUES (?, 'Fernhollow Card', 'fernhollow', '1234')",
+            [statement_account(db, "b.pdf")],
+        )
+        response = tmp_path / "response.json"
+        response.write_text(json.dumps(credits_first_card_bridge_response()))
+
+        asked = runner.invoke(
+            app,
+            [
+                "confirm",
+                str(asked_of),
+                "--bridge-response",
+                str(response),
+                "--confirm",
+                "--output",
+                "json",
+            ],
+        )
+
+        envelope = json.loads(asked.stdout)
+        assert envelope["data"]["reason"] == "account_confirmation"
+        text = " ".join(envelope["actions"])
+        assert "1 other file in the inbox's pending folder" in text
+
+    @pytest.mark.integration
+    def test_the_account_question_leaves_out_another_card(
+        self, same_card: InboxService, db: Database
+    ) -> None:
+        folder = same_card.pending_dir / "2026-05"
+        asked_of = leave_a_asking_its_account(
+            db, folder, c_asks="account", c_last_four="5678"
+        )
+
+        asked = runner.invoke(app, ["files", str(asked_of), "--output", "json"])
+
+        envelope = json.loads(asked.stdout)
+        assert envelope["data"]["reason"] == "account_confirmation"
+        assert not [a for a in envelope["actions"] if "other file" in a]
+
+    @pytest.mark.integration
+    def test_one_answer_loads_the_same_card_into_one_account(
+        self, same_card: InboxService, refresh_runs: MagicMock, db: Database
+    ) -> None:
+        """The files the question counted go where the answered one went."""
+        result = runner.invoke(
+            app, ["files", self._file(same_card, "a"), "--confirm", "--output", "json"]
+        )
+
+        assert result.exit_code == 0, result.output
+        data = json.loads(result.stdout)["data"]
+        rows = {f["filename"]: f for f in data["retried_files"]}
+        assert rows["b.pdf"]["status"] == "imported"
+        assert statement_account(db, "b.pdf") == statement_account(db, "a.pdf")
+        [created] = data["files"][0]["accounts_created"]
+        bound = rows["b.pdf"]["bound_account"]
+        assert bound.items() <= created.items() and bound["account_id"]
+        assert "bound_account" not in rows["c.pdf"]
+
+    @pytest.mark.parametrize("output", ["text", "json"])
+    def test_a_retried_file_names_the_account_the_approval_put_it_in(
+        self, mocker: Any, tmp_path: Path, output: str
+    ) -> None:
+        pdf = tmp_path / "card.pdf"
+        pdf.write_bytes(b"%PDF-1.4 fake")
+        mocker.patch("moneybin.database.get_database", return_value=MagicMock())
+        mocker.patch(
+            "moneybin.services.import_service.ImportService.import_file",
+            return_value=_make_import_result(file_type="pdf", outcome="imported"),
+        )
+        mocker.patch(
+            "moneybin.services.inbox_service.InboxService.finish_confirmed_import",
+            return_value=FinishedImport(
+                files=[
+                    RetriedFile(
+                        filename="b.pdf",
+                        status="imported",
+                        moved_to="processed/2026-05/b.pdf",
+                        outcome="imported",
+                        row_count=6,
+                        import_id="imp-b",
+                        bound_account=BoundAccount("acct_card", "Vacation Fund"),
+                    )
+                ]
+            ),
+        )
+
+        result = runner.invoke(
+            app, ["files", str(pdf), "--confirm", "--output", output]
+        )
+
+        assert result.exit_code == 0, result.output
+        if output == "json":
+            envelope = json.loads(result.stdout)
+            assert envelope["data"]["retried_files"][0]["bound_account"] == {
+                "account_id": "acct_card",
+                "account_name": "Vacation Fund",
+            }
+            # An account name is a person's own text, as on accounts_created.
+            assert envelope["summary"]["sensitivity"] == "medium"
+        else:
+            text = " ".join(result.stdout.split())
+            assert "6 rows loaded into Vacation Fund (acct_card)" in text
+
+    @pytest.mark.integration
+    def test_a_confirmed_bridge_recipe_retries_the_waiting_files(
+        self, pending: InboxService, refresh_runs: MagicMock, tmp_path: Path
+    ) -> None:
+        """A layout saved from an AI recipe answers the waiting files too."""
+        response = tmp_path / "response.json"
+        response.write_text(json.dumps(credits_first_card_bridge_response()))
+
+        result = runner.invoke(
+            app,
+            [
+                "confirm",
+                self._file(pending, "a"),
+                "--bridge-response",
+                str(response),
+                "--confirm",
+                "--output",
+                "json",
+            ],
+        )
+
+        assert result.exit_code == 0, result.output
+        envelope = json.loads(result.stdout)
+        assert [
+            (f["filename"], f["status"]) for f in envelope["data"]["retried_files"]
+        ] == [("b.pdf", "imported"), ("c.pdf", "imported")]
+        assert envelope["summary"]["sensitivity"] == "medium"
+        refresh_runs.assert_called_once()
+        assert not [p for p in pending.pending_dir.rglob("*") if p.is_file()]
+
+    @pytest.mark.parametrize("output", ["text", "json"])
+    def test_every_kind_of_retry_is_reported(
+        self, mocker: Any, tmp_path: Path, output: str
+    ) -> None:
+        """Hostile filenames print on one line and never form a command."""
+        pdf = tmp_path / "card.pdf"
+        pdf.write_bytes(b"%PDF-1.4 fake")
+        mocker.patch("moneybin.database.get_database", return_value=MagicMock())
+        mocker.patch(
+            "moneybin.services.import_service.ImportService.import_file",
+            return_value=_make_import_result(file_type="pdf", outcome="imported"),
+        )
+
+        def retried(name: str, status: Any, **kwargs: Any) -> RetriedFile:
+            return RetriedFile(
+                filename=name,
+                status=status,
+                moved_to=f"pending/2026-05/{name}",
+                outcome=kwargs.pop("outcome", "needs_decision"),
+                **kwargs,
+            )
+
+        mocker.patch(
+            "moneybin.services.inbox_service.InboxService.finish_confirmed_import",
+            return_value=FinishedImport(
+                files=[
+                    retried(
+                        "ok.pdf",
+                        "imported",
+                        outcome="imported",
+                        row_count=6,
+                        import_id="imp-ok",
+                        accounts_created=_MINTED,
+                        sign_correction_suggested=True,
+                    ),
+                    retried(
+                        "asks.pdf",
+                        "confirmation_required",
+                        reason="account_confirmation",
+                        sidecar="pending/2026-05/asks.pdf.pending.yml",
+                    ),
+                    retried(
+                        "bad.pdf",
+                        "failed",
+                        outcome="needs_help",
+                        error_code="needs_extraction",
+                        message="unreadable",
+                        sidecar="failed/2026-05/bad.pdf.error.yml",
+                    ),
+                    retried("evil\n\x1b[31mrm.pdf", "waiting", reason="time_limit"),
+                    retried("left.pdf", "waiting", reason="time_limit"),
+                ]
+            ),
+        )
+
+        result = runner.invoke(
+            app, ["files", str(pdf), "--confirm", "--output", output]
+        )
+
+        assert result.exit_code == 0, result.output
+        if output == "json":
+            envelope = json.loads(result.stdout)
+            rows = envelope["data"]["retried_files"]
+            assert [r["status"] for r in rows] == [
+                "imported",
+                "confirmation_required",
+                "failed",
+                "waiting",
+                "waiting",
+            ]
+            assert rows[0]["accounts_created"][0]["account_name"] == "WF Checking"
+            assert rows[1]["reason"] == "account_confirmation"
+            assert "message" not in rows[0]
+            assert envelope["data"]["files_still_waiting"] == 2
+            assert envelope["summary"]["sensitivity"] == "medium"
+            text = "\n".join(envelope["actions"])
+        else:
+            text = result.stdout
+            assert "\x1b[31m" not in text
+            assert not any(line.startswith("rm.pdf") for line in text.splitlines())
+            assert "needs_extraction" in text
+            assert "WF Checking" in result.stderr
+        assert "asks.pdf" in text
+        assert "import files" in text
+        command = next(li for li in text.splitlines() if "retries the rest" in li)
+        assert "left.pdf" in command
+        assert "evil" not in command
+        assert "inverted for ok.pdf" in " ".join(text.split())

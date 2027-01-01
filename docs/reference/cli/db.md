@@ -18,9 +18,6 @@ Usage: `moneybin db [OPTIONS] COMMAND [ARGS]...`
 | [`moneybin db info`](#moneybin-db-info) | Display database metadata: file size, tables, encryption status, versions. |
 | [`moneybin db backup`](#moneybin-db-backup) | Create a verified encrypted backup after closing database writers. |
 | [`moneybin db restore`](#moneybin-db-restore) | Restore database from a backup file. |
-| [`moneybin db reissue-account-ids`](#moneybin-db-reissue-account-ids) | Replace account ids that may be account numbers with random ones. |
-| [`moneybin db lock`](#moneybin-db-lock) | Clear the cached encryption key from OS keychain. |
-| [`moneybin db unlock`](#moneybin-db-unlock) | Derive key from passphrase and cache in OS keychain. |
 | [`moneybin db ps`](#moneybin-db-ps) | Show processes holding the MoneyBin database file open. |
 | [`moneybin db kill`](#moneybin-db-kill) | Kill processes holding the MoneyBin database file open. |
 | [`moneybin db key`](#moneybin-db-key) | Manage the encryption key for the active profile's database |
@@ -30,9 +27,7 @@ Usage: `moneybin db [OPTIONS] COMMAND [ARGS]...`
 
 Create a new encrypted database with all schemas initialized.
 
-By default, generates a random 256-bit encryption key and stores it
-in the OS keychain (auto-key mode). Use --passphrase for passphrase-
-based key derivation via Argon2id.
+Generates a random 256-bit encryption key and stores it in the OS keychain.
 
 Usage: `moneybin db init [OPTIONS]`
 
@@ -41,7 +36,6 @@ Usage: `moneybin db init [OPTIONS]`
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `--database, -d` | path |  | Path to DuckDB database file (default: profile config) |
-| `--passphrase` | flag |  | Use passphrase-based key derivation instead of auto-generated key |
 | `--yes, -y` | flag |  | Skip confirmation prompts |
 
 ## moneybin db shell
@@ -116,7 +110,7 @@ Usage: `moneybin db info [OPTIONS]`
 | `--database, -d` | path |  | Path to DuckDB database file (default: profile config) |
 | `-o, --output` | one of `text`, `json` | `text` | Output format: 'text' (human-readable) or 'json' (machine-readable). |
 | `-q, --quiet` | flag |  | Suppress optional status lines and progress; preserve results and recovery. |
-| `--limit, -n` | int (≥ 0) | `20` | Tables to list in text output, largest first; 0 lists every table. |
+| `--limit, -n` | int (≥ 0) | `20` | Maximum rows to return, largest tables first; 0 lists all |
 | `--no-pager` | flag |  | Print the complete text result directly instead of opening a pager. |
 
 ## moneybin db backup
@@ -135,6 +129,9 @@ Usage: `moneybin db backup [OPTIONS]`
 
 Restore database from a backup file.
 
+A backup made with a different key (before a key rotation, or on another
+machine) prompts for that key and is re-encrypted with the current one.
+
 Before validation, stop other processes and close connections using either
 the source or destination database. Keep them closed through replacement
 and any recovery. This offline prerequisite means no other database users,
@@ -150,35 +147,6 @@ Usage: `moneybin db restore [OPTIONS]`
 | `--yes, -y` | flag |  | Skip confirmation prompt |
 | `--recover` | flag |  | Reconcile a completed interrupted restore using retained recovery evidence |
 | `--latest` | flag |  | Auto-select the most recent backup (non-interactive) |
-
-## moneybin db reissue-account-ids
-
-Replace account ids that may be account numbers with random ones.
-
-Older versions could store a source's account number as an account id, which
-is shown unmasked. This gives each such account a new id and updates
-everything that refers to it: balances, settings, investments, transactions,
-links and history. It cannot be undone, so a backup is made first.
-
-Usage: `moneybin db reissue-account-ids [OPTIONS]`
-
-**Options**
-
-| Option | Type | Default | Description |
-|---|---|---|---|
-| `--yes, -y` | flag |  | Skip confirmation prompt |
-
-## moneybin db lock
-
-Clear the cached encryption key from OS keychain.
-
-Usage: `moneybin db lock [OPTIONS]`
-
-## moneybin db unlock
-
-Derive key from passphrase and cache in OS keychain.
-
-Usage: `moneybin db unlock [OPTIONS]`
 
 ## moneybin db ps
 

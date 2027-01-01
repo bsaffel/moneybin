@@ -49,7 +49,6 @@ class PlanningResult:
 
     proposals: tuple[Proposal, ...]
     suppressed_relationships: tuple[str, ...]
-    suppressed_bands: tuple[EvidenceBand, ...]
 
 
 def _groups(
@@ -256,7 +255,7 @@ def evaluate_plan(
     drafts: dict[
         Candidate, tuple[str, tuple[dict[str, Any], ...], tuple[dict[str, Any], ...]]
     ] = {}
-    suppressed: dict[str, EvidenceBand] = {}
+    suppressed: set[str] = set()
     for members in _groups(set(nodes) - blocked, neighbors):
         selected = set(members)
         supersedes = tuple(
@@ -305,7 +304,7 @@ def evaluate_plan(
         if choices is None:
             continue
         if is_rejected:
-            suppressed[relationship] = band
+            suppressed.add(relationship)
             continue
         drafts[Candidate(members, band, supersedes)] = (
             relationship,
@@ -371,5 +370,4 @@ def evaluate_plan(
     return PlanningResult(
         tuple(proposals),
         tuple(sorted(suppressed)),
-        tuple(suppressed[key] for key in sorted(suppressed)),
     )

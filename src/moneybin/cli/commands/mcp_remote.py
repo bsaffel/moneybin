@@ -14,6 +14,8 @@ import typer
 from pydantic import JsonValue
 
 from moneybin import error_codes
+from moneybin.cli.commands.mcp_setup import remote_setup
+from moneybin.cli.filters import limit_option
 from moneybin.cli.output import (
     OutputFormat,
     emit_human_result,
@@ -26,6 +28,7 @@ from moneybin.cli.output import (
 from moneybin.cli.render import build_summary, compose_human_result
 from moneybin.cli.utils import (
     format_cli_failure,
+    format_cli_hint,
     get_terminal_policy,
     handle_cli_errors,
     terminal_safe_text,
@@ -38,9 +41,10 @@ if TYPE_CHECKING:
     from moneybin.services.remote_access.control_client import RemoteOperatorClient
 
 app = typer.Typer(
-    help="Start or control this profile's remote session", no_args_is_help=True
+    help="Guide local assistant setup or control this profile's remote session.",
+    no_args_is_help=True,
 )
-
+app.command("setup")(remote_setup)
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +62,8 @@ def _control_errors(output: OutputFormat) -> Generator[None, None, None]:
 
             policy = get_terminal_policy(settings=CLISettings())
             logger.error(format_cli_failure(error.message, policy=policy))
+            if error.hint:
+                typer.echo(format_cli_hint(error.hint, policy=policy), err=True)
             raise typer.Exit(1) from error
 
 
@@ -240,9 +246,7 @@ def remote_status(
 
 @app.command("connections")
 def remote_connections(
-    limit: int = typer.Option(
-        5, "--limit", min=1, max=5, help="Recipients per page (1–5)"
-    ),
+    limit: int = limit_option(5, max=5),
     cursor: str | None = typer.Option(
         None, "--cursor", help="Opaque cursor from the previous page"
     ),
@@ -274,34 +278,46 @@ def remote_connections(
 
 @app.command("unlock")
 def remote_unlock(
-    duration: str = typer.Option(
-        ...,
+    duration: str | None = typer.Option(
+        None,
         "--duration",
         help="Positive integer with s, m, or h (e.g. 1h); bounded by profile maximum",
     ),
     output: OutputFormat = output_option,
 ) -> None:
-    """Approve a finite unlock lease at a local interactive terminal."""
-    match = re.fullmatch(r"([1-9][0-9]{0,8})([smh])", duration)
-    if match is None:
+    """Resume access for this Mac session or specify a shorter time limit."""
+    match = re.fullmatch(r"([1-9][0-9]{0,8})([smh])", duration or "")
+    if duration is not None and match is None:
         raise typer.BadParameter("Invalid unlock duration.", param_hint="--duration")
-    seconds = int(match[1]) * {"s": 1, "m": 60, "h": 3600}[match[2]]
+    seconds = (
+        None
+        if match is None
+        else int(match[1]) * {"s": 1, "m": 60, "h": 3600}[match[2]]
+    )
     with _control_errors(output):
         client, settings = _operator()
-        if seconds > settings.mcp.remote.unlock_lease_seconds:
+        if seconds is not None and seconds > settings.mcp.remote.unlock_lease_seconds:
             raise typer.BadParameter(
                 "Unlock duration exceeds this profile's maximum.",
                 param_hint="--duration",
             )
         if not _confirm(
-            prompt=f"Unlock remote access for {seconds} seconds?",
+            prompt=(
+                f"Resume remote access for {settings.profile} until this Mac locks, sleeps or MoneyBin stops?"
+                if seconds is None
+                else f"Unlock remote access for {seconds} seconds?"
+            ),
             yes=False,
             output=output,
             settings=settings,
         ):
             _render({"cancelled": True}, output, settings)
             return
-        _render(_request(client.unlock(seconds)), output, settings)
+        _render(
+            _request(client.resume() if seconds is None else client.unlock(seconds)),
+            output,
+            settings,
+        )
 
 
 @app.command("lock")

@@ -25,12 +25,15 @@ from __future__ import annotations
 import pytest
 
 from moneybin.connectors.sync_models import PlaidSyncDataResponse
+from moneybin.database import Database
 from moneybin.extractors.account_identity import SourceAccount
 from moneybin.extractors.plaid import PlaidExtractor
+from moneybin.privacy.payloads.merchants import MerchantLinksRunPayload
 from moneybin.services.account_resolver import AccountResolver
 from moneybin.services.audit_service import AuditService
 from moneybin.services.categorization.applier import MatchApplier
-from moneybin.services.merchant_resolver import HarvestResult, MerchantResolver
+from moneybin.services.merchant_resolver import MerchantResolver
+from tests.moneybin.db_helpers import ensure_category
 from tests.scenarios._runner.loader import Scenario, SetupSpec
 from tests.scenarios._runner.runner import scenario_env
 from tests.scenarios._runner.steps import run_step
@@ -131,6 +134,17 @@ _PAYLOAD_CONFLICT: dict[str, object] = {
 }
 
 
+def _create_merchant(db: Database, merchant_id: str) -> None:
+    db.execute(
+        """
+        INSERT INTO app.user_merchants
+            (merchant_id, canonical_name, match_type, created_by)
+        VALUES (?, ?, 'oneOf', 'user')
+        """,
+        [merchant_id, merchant_id],
+    )
+
+
 @pytest.mark.scenarios
 @pytest.mark.slow
 def test_harvest_binds_existing_categorizations() -> None:
@@ -193,11 +207,11 @@ def test_harvest_binds_existing_categorizations() -> None:
         # Direct path via MatchApplier, not CategorizationService: the latter
         # would trigger the Task 7 resolver and bind ent_seeded during
         # categorization, leaving nothing for harvest to backfill.
+        _create_merchant(db, "m_seeded")
         applier = MatchApplier(db, audit=AuditService(db))
         outcome = applier.write_categorization(
             transaction_id=gold_id,
-            category=category,
-            subcategory=None,
+            category_id=ensure_category(db, category),
             categorized_by="user",
             merchant_id="m_seeded",
         )
@@ -219,7 +233,7 @@ def test_harvest_binds_existing_categorizations() -> None:
         assert result2.bound == 0, (
             f"Second harvest run must be idempotent (bound=0); got bound={result2.bound}"
         )
-        assert isinstance(result, HarvestResult)
+        assert isinstance(result, MerchantLinksRunPayload)
 
 
 @pytest.mark.scenarios
@@ -289,10 +303,10 @@ def test_harvest_routes_conflict_to_review() -> None:
             (gold_id_a, "m_conflict_a"),
             (gold_id_b, "m_conflict_b"),
         ]:
+            _create_merchant(db, merchant_id)
             outcome = applier.write_categorization(
                 transaction_id=gold_id,
-                category=category,
-                subcategory=None,
+                category_id=ensure_category(db, category),
                 categorized_by="user",
                 merchant_id=merchant_id,
             )
@@ -315,7 +329,7 @@ def test_harvest_routes_conflict_to_review() -> None:
         assert len(pending_after_first) >= 1, (
             "harvest must route the conflict to app.merchant_link_decisions"
         )
-        assert isinstance(result, HarvestResult)
+        assert isinstance(result, MerchantLinksRunPayload)
 
         # Second run must be idempotent on the conflict path too: the dedup
         # guard in _propose skips re-proposing an already-pending conflict, so

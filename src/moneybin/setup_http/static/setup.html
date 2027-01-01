@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Assistant setup · MoneyBin</title>
+  <link rel="stylesheet" href="/setup.css">
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <svg width="26" height="26" viewBox="0 0 48 48" aria-hidden="true">
+        <defs><mask id="slot"><rect width="48" height="48" fill="white"/><rect x="12" y="23.5" width="24" height="4.5" rx="2.25" fill="black"/></mask></defs>
+        <rect width="48" height="48" rx="11" fill="var(--mark-plate)" mask="url(#slot)"/>
+        <circle cx="24" cy="13" r="6.5" fill="var(--mark-coin)"/>
+      </svg>
+      <span>Money<span>Bin</span></span>
+    </div>
+    <div id="identity" hidden>Profile <strong id="profile"></strong></div>
+  </header>
+  <main>
+    <noscript>Enable JavaScript and restart setup, or use the terminal commands.</noscript>
+    <div id="wizard" hidden>
+      <div class="overline">Assistant setup &nbsp; / &nbsp; <span id="step"></span></div>
+      <section id="assistant" hidden>
+        <h1 id="choose" tabindex="-1">Choose an assistant</h1>
+        <p>Review the next steps for this profile. You decide what to run in your terminal.</p>
+        <fieldset aria-labelledby="choose">
+          <label><input type="radio" name="assistant" value="claude" checked><span>Claude</span></label>
+          <label><input type="radio" name="assistant" value="chatgpt"><span>ChatGPT</span></label>
+        </fieldset>
+      </section>
+      <section id="goal" hidden>
+        <h1 id="purpose" tabindex="-1">How will you use <span id="recipient"></span>?</h1>
+        <fieldset aria-labelledby="purpose">
+          <label><input type="radio" name="goal" value="local" checked><span>Local assistant<small>Review a desktop installation on this Mac.</small></span></label>
+          <label><input type="radio" name="goal" value="snapshot"><span>Snapshot export<small>Review one redacted report. No upload or live refresh.</small></span></label>
+          <label><input type="radio" name="goal" id="live" value="live" disabled><span>Live access<small id="availability">Unavailable. This wizard cannot publish a server or grant access.</small></span></label>
+        </fieldset>
+        <p>Checking fixes your choices for this launch. To change them afterward, cancel and restart.</p>
+      </section>
+      <section id="guide" hidden>
+        <h1 id="stage" tabindex="-1">Check this Mac</h1>
+        <p id="scope"></p>
+        <dl id="findings"></dl>
+        <p id="exposure"></p>
+        <pre id="address" hidden></pre>
+        <button id="copy" hidden>Copy MCP URL</button>
+        <details id="sign-in">
+          <summary>Protect your sign-in</summary>
+          <p>Complete private enrollment in Pocket ID. Add a backup passkey on a second device. Never paste a password, secret or client ID here.</p>
+        </details>
+        <dialog id="consent" aria-labelledby="review-title">
+          <button id="cancel-review">Cancel setup <kbd>esc</kbd></button>
+          <div class="overline">Offline simulation</div>
+          <h2 id="review-title" tabindex="-1" autofocus></h2>
+          <p id="verified"></p>
+          <h3>Report connection</h3>
+          <p id="operation"></p>
+          <p id="classes"></p>
+          <p><span id="connection-end"></span><br>
+            Review expires <time id="review-end"></time></p>
+          <h3>Remembered sharing permission</h3>
+          <p id="standing"></p>
+          <p id="disclosure"></p>
+          <p>Revoking this permission withdraws all remote access for this profile.</p>
+          <p>Decline limits this connection to Low aggregate reports until <time id="decline-end"></time> if otherwise permitted.
+            It keeps any existing sharing permission. Neither choice unlocks the profile.</p>
+          <nav aria-label="Sharing decision">
+            <button id="allow">Allow</button>
+            <button id="decline">Decline</button>
+          </nav>
+        </dialog>
+        <div id="lease" hidden>
+          <p id="decision"></p>
+          <p>Unlocking applies to this profile’s entire running service, including other approved connections.
+            It replaces any current unlock and never renews automatically.</p>
+          <p>Access stops when this Mac locks, sleeps, switches users or signs out,
+            or when MoneyBin stops or loses track of the session. Resume locally to restore access.</p>
+          <fieldset>
+            <legend>How long should access last?</legend>
+            <label><input type="radio" name="duration" value="session" checked>This Mac session</label>
+            <label><input type="radio" name="duration" value="timer">Set a timer</label>
+            <div id="timer" hidden>
+              <label>Duration in seconds
+                <input id="seconds" type="number" min="1" required aria-describedby="limit">
+              </label>
+              <small id="limit"></small>
+            </div>
+          </fieldset>
+        </div>
+      </section>
+      <section id="checks" hidden>
+        <h1 id="checked" tabindex="-1">Check this profile</h1>
+        <p id="selection"></p>
+        <p id="result"></p>
+        <details>
+          <summary>What this check covers</summary>
+          <p>MoneyBin checks local profile registration from the <span id="environment"></span>. It does not open your database or contact the assistant.</p>
+          <p>Account eligibility and compatibility with your assistant environment remain unverified.</p>
+        </details>
+      </section>
+      <section id="review" hidden>
+        <h1 id="handoff" tabindex="-1"></h1>
+        <div id="local" hidden>
+          <p>Preview the desktop configuration. To install it, run the same command without <code>--print</code> and review the confirmation.</p>
+          <p id="shared" hidden>ChatGPT desktop shares this configuration with Codex. Web access is unavailable.</p>
+          <p>Once installed, the assistant can send tool results to its provider. Verify the connection in the desktop app.</p>
+        </div>
+        <div id="snapshot" hidden>
+          <p>Review export options. Choose one report, narrow its parameters and keep the redacted default. Check the local file before sharing it.</p>
+          <p>Capture is unverified. An uploaded cloud copy survives disconnect and will not refresh. No tunnel or identity enrollment is needed.</p>
+        </div>
+        <p>Use the same terminal and <code>--home</code> option, if supplied.</p>
+        <pre id="command"></pre>
+        <p>Finish closes this review without running the command.</p>
+      </section>
+    </div>
+    <section id="recovery" hidden aria-labelledby="after-setup">
+      <h2 id="after-setup">After closing setup</h2>
+      <p>In this simulation, closing the page keeps configured sign-in, publication,
+        approvals and any active unlock. The owner can stop the service.
+        A new Mac session requires a local Resume.</p>
+      <p>For a configured service, use <code id="operator"></code> in the same terminal
+        with the original home option, followed by one of these commands.</p>
+      <ul>
+        <li><code>status</code> checks the lock. <code>lock</code> ends the unlock for everyone on this profile.</li>
+        <li>Find a grant ID with <code>connections</code>, then confirm <code>revoke --grant ID</code> to withdraw that grant.</li>
+        <li><code>disable</code> stops the service and keeps it off after restart.</li>
+      </ul>
+    </section>
+    <p id="status" role="status" aria-atomic="true"></p>
+    <nav id="actions" aria-label="Setup controls" hidden>
+      <button id="back" hidden>Back</button>
+      <button id="again" hidden>Check again</button>
+      <button id="next"></button>
+      <button id="publish" aria-describedby="status address" hidden>Simulate publication</button>
+      <button id="unlock" hidden>Resume for this Mac session</button>
+      <button id="finish" hidden>Finish</button>
+      <button id="cancel">Cancel setup</button>
+    </nav>
+  </main>
+  <footer><span>Vault · No data shared by setup</span><span>local only · no telemetry · AGPL</span></footer>
+  <script src="/bootstrap.js"></script>
+</body>
+</html>

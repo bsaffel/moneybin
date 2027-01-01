@@ -8,7 +8,6 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
-from time import perf_counter
 from typing import TYPE_CHECKING, Final, Protocol, cast
 
 from pydantic import JsonValue
@@ -39,8 +38,6 @@ from moneybin.exports.snapshot import (
     prepared_table_checksum,
 )
 from moneybin.metrics.registry import (
-    EXPORT_DURATION_SECONDS,
-    EXPORT_RECEIPT_FAILURES_TOTAL,
     EXPORT_RUNS_TOTAL,
 )
 from moneybin.reports._framework.catalog import (
@@ -73,6 +70,8 @@ logger = logging.getLogger(__name__)
 #: class-derived so no two can collide on one name.
 _REDACTED_COLUMN_NAME: Final = "redacted_column"
 _REDACTED_PARAMETER_NAME: Final = "redacted_parameter"
+#: What a redacted export publishes for a saved report's parameter value.
+_WITHHELD_VALUE: Final = "*****"
 
 
 class _SheetsPublisher(Protocol):
@@ -156,7 +155,6 @@ class ExportService:
             ),
             "redaction_mode": _bounded_label(command.redaction_mode, _REDACTION_MODES),
         }
-        started_at = perf_counter()
         try:
             from moneybin.config import get_settings
             from moneybin.database import get_database
@@ -246,10 +244,6 @@ class ExportService:
             EXPORT_RUNS_TOTAL.labels(**labels, outcome="success").inc()
             cls._record_receipt(receipt, actor=actor, lifetime=lifetime)
             return receipt
-        finally:
-            EXPORT_DURATION_SECONDS.labels(**labels).observe(
-                perf_counter() - started_at
-            )
 
     @classmethod
     def _record_receipt(
@@ -277,8 +271,7 @@ class ExportService:
         an error and discard the caller's only copy of the receipt — prompting
         a re-run that publishes a *second* artifact. The receipt is lost from
         the audit log either way; this keeps the loss to the thing that
-        actually failed, logs it, and counts it in
-        ``EXPORT_RECEIPT_FAILURES_TOTAL``.
+        actually failed, and logs it.
         """
         from moneybin.database import get_database
         from moneybin.errors import exception_origin
@@ -369,13 +362,6 @@ class ExportService:
                     },
                 )
         except Exception as exc:  # never fail a published export
-            # A swallowed failure still has to be countable: the run itself
-            # reports outcome="success" (correctly — the artifact is
-            # published), so without this the only signal is a log line.
-            EXPORT_RECEIPT_FAILURES_TOTAL.labels(
-                destination_kind=destination.kind,
-                reason=type(exc).__name__,
-            ).inc()
             # Type and origin, never the message or traceback: a lock or
             # attach failure carries the database path. Same boundary rule as mcp/decorator.py.
             logger.error(
@@ -392,10 +378,6 @@ class ExportService:
         from moneybin.errors import UserError
         from moneybin.repositories.export_destinations_repo import (
             ExportDestinationsRepo,
-        )
-        from moneybin.services.entity_reference import (
-            AmbiguousEntity,
-            MissingEntity,
         )
 
         kind, separator, name = reference.partition(":")
@@ -424,17 +406,6 @@ class ExportService:
             )
 
         resolved = ExportDestinationsRepo(self._db).resolve(name)
-        if isinstance(resolved, MissingEntity):
-            raise UserError(
-                "Export destination not found.",
-                code=error_codes.MUTATION_NOT_FOUND,
-            )
-        if isinstance(resolved, AmbiguousEntity):
-            raise UserError(
-                "Export destination reference is ambiguous.",
-                code=error_codes.MUTATION_AMBIGUOUS,
-                details={"candidate_ids": list(resolved.candidate_ids)},
-            )
         if resolved.kind != destination_kind:
             raise UserError(
                 f"Export destination is configured as {resolved.kind}, "
@@ -647,6 +618,7 @@ class ExportService:
             # Artifact exports are complete-or-fail. Interactive MCP response
             # caps never limit durable export contents.
             limit=None,
+            hide_account_numbers=redaction_mode == "redacted",
         )
         # Only a saved report's names and SQL are the author's own text, and only a
         # redacted artifact has to withhold them. One predicate for both: they are
@@ -699,7 +671,10 @@ class ExportService:
             # its own class map, so an undeclared key is an invariant violation
             # here rather than a name that quietly keeps itself.
             snapshot_parameters = {
-                published_parameters[name]: value
+                # A saved report's parameter has no class to mask it by.
+                published_parameters[name]: _WITHHELD_VALUE
+                if withhold_authored
+                else value
                 for name, value in redact_report_parameters(
                     spec,
                     execution.parameters,
@@ -736,18 +711,11 @@ class ExportService:
             freshness=None,
             graduation_eligibility=None,
             semantics=cast(dict[str, object], asdict(execution.semantics)),
-            # Drift, unlike freshness, is already in hand: the catalog carries
-            # R4's verdict for every user-tier row it built.
             degraded=status.degraded or execution.degraded_reason is not None,
-            # The drift sentence names the columns that moved, and those are the
-            # author's own — the same text the header rename and the withheld SQL
-            # keep out of a redacted artifact. The code says a stale class map
-            # from an unreadable row without repeating any of them. The caveat
-            # the catalog attached beneath this call (#409) names no author text,
-            # so a durable artifact of an inflated total carries it either way.
+            # Neither reason names the author's own text, so a redacted artifact
+            # carries both.
             degraded_reason=merged_degraded_reason(
-                status.degraded_code if withhold_authored else status.degraded_reason,
-                execution.degraded_reason,
+                status.degraded_reason, execution.degraded_reason
             ),
         )
         tables = (table,)
@@ -771,6 +739,10 @@ class ExportService:
                 receipt=receipt.as_mapping(),
             ),
         )
+        if spec.is_saved:
+            # Its rows were masked as they were read, and its classes only label
+            # them: masking again would hide a count of account numbers.
+            return replace(snapshot, redaction_mode=redaction_mode)
         return apply_export_redaction(snapshot, redaction_mode)
 
 

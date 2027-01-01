@@ -1,0 +1,1 @@
+AI apps and `moneybin transactions list` now filter transactions the same way. The `transactions` tool takes several `accounts` and `categories` (replacing `account` and `category`) and an `uncategorized` filter. A page cursor saved before upgrading must be restarted from the first page.

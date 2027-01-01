@@ -457,7 +457,7 @@ class TestMCPBulkCreate:
         from mcp import ClientSession
         from mcp.client.stdio import StdioServerParameters, stdio_client
 
-        from tests.e2e.conftest import FAST_ARGON2_ENV
+        from tests.e2e.conftest import SUBPROCESS_ENV
 
         home = tmp_path_factory.mktemp("e2e_curation_mcp")
         env = make_workflow_env_fast(
@@ -468,7 +468,7 @@ class TestMCPBulkCreate:
         server_params = StdioServerParameters(
             command="uv",  # uv is on PATH in dev environments
             args=["run", "moneybin", "mcp", "serve"],
-            env={**os.environ, **FAST_ARGON2_ENV, **env},
+            env={**os.environ, **SUBPROCESS_ENV, **env},
         )
 
         entries = [

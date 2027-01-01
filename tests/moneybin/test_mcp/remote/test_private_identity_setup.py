@@ -24,6 +24,7 @@ from moneybin.mcp.remote.ingress import TailscaleIngress
 from moneybin.secrets import REMOTE_MCP_OIDC_CLIENT_SECRET
 from moneybin.services.remote_access.identity_setup import (
     IdentitySetupError,
+    IdentitySetupReceipt,
     PreparedIdentitySetup,
     create_identity_setup,
     resume_identity_setup,
@@ -31,6 +32,7 @@ from moneybin.services.remote_access.identity_setup import (
 from moneybin.services.remote_access.models import ProfileBootstrap
 from moneybin.services.remote_access.pocket import PocketOwnerSpec
 from moneybin.services.remote_access.supervisor import ProfileOwnership
+from tests.moneybin.test_mcp.remote import SOCKET_ROOT
 from tests.moneybin.test_mcp.remote.test_identity_setup import MemorySecrets
 from tests.moneybin.test_mcp.remote.test_pocket import (
     CLIENT,
@@ -48,7 +50,7 @@ ENCRYPTION = "synthetic-encryption-key"
 def isolated(
     monkeypatch: pytest.MonkeyPatch,
 ) -> Iterator[tuple[ProfileBootstrap, Path]]:
-    with tempfile.TemporaryDirectory(prefix="mb-one-", dir="/private/tmp") as name:
+    with tempfile.TemporaryDirectory(prefix="mb-one-", dir=SOCKET_ROOT) as name:
         root = Path(name)
         # Fixture output must not pollute the strict resumable provider namespace.
         (root / "diagnostics").mkdir(mode=0o700)
@@ -105,6 +107,7 @@ async def run_setup(
     *,
     startup_timeout: float = 10,
     config_override: RemoteMCPConfig | None = None,
+    verify_receipt: IdentitySetupReceipt | None = None,
 ) -> Any:
     from moneybin.mcp.remote.private_identity_setup import provision_private_identity
 
@@ -132,6 +135,7 @@ async def run_setup(
         }),
         store=store,
         startup_timeout=startup_timeout,
+        verify_receipt=verify_receipt,
     )
 
 
@@ -147,20 +151,76 @@ def assert_reaped(state: Path) -> None:
         os.kill(pid, 0)
 
 
-async def test_provision_then_resume_exact_credentials_and_reap_children(
-    isolated: tuple[ProfileBootstrap, Path], capfd: pytest.CaptureFixture[str]
+async def test_check_passkeys_on_resume_reaps_private_child(
+    isolated: tuple[ProfileBootstrap, Path],
 ) -> None:
+    from moneybin.services.remote_access.identity_setup import VerifiedOwnerEnrollment
+
     bootstrap, executable = isolated
     store = MemorySecrets()
     with create_identity_setup(
         bootstrap=bootstrap, owner_id=OWNER, client_id=CLIENT
     ) as (owner, prepared):
+        receipt = await run_setup(
+            prepared, owner, recipe_for(bootstrap, owner, executable), store
+        )
+        assert isinstance(receipt, IdentitySetupReceipt)
+    store.events.clear()
+    with resume_identity_setup(bootstrap=bootstrap) as (owner, prepared):
+        proof = await run_setup(
+            prepared,
+            owner,
+            recipe_for(bootstrap, owner, executable),
+            store,
+            verify_receipt=receipt,
+        )
+        assert proof == VerifiedOwnerEnrollment(receipt, 1)
+        assert_reaped(bootstrap.state_dir)
+    assert "write" not in store.events
+    assert not (bootstrap.state_dir / "pocket.sock").exists()
+
+
+@pytest.mark.parametrize("slash", [False, True])
+async def test_provision_then_resume_exact_credentials_and_reap_children(
+    isolated: tuple[ProfileBootstrap, Path],
+    capfd: pytest.CaptureFixture[str],
+    slash: bool,
+) -> None:
+    bootstrap, executable = isolated
+    supplied = (
+        bootstrap.model_copy(
+            update={"identity_issuer": bootstrap.identity_issuer + "/"}
+        )
+        if slash
+        else bootstrap
+    )
+    store = MemorySecrets()
+    with create_identity_setup(
+        bootstrap=supplied, owner_id=OWNER, client_id=CLIENT
+    ) as (owner, prepared):
         journal = (
             bootstrap.state_dir / "identity-data/setup-journal.json"
         ).read_bytes()
-        recipe = recipe_for(bootstrap, owner, executable)
+        recipe = recipe_for(supplied, owner, executable)
+        assert (
+            recipe.pocket_environment(SecretStr(ENCRYPTION))["APP_URL"]
+            == bootstrap.identity_issuer
+        )
         try:
-            receipt = await run_setup(prepared, owner, recipe, store)
+            receipt = await run_setup(
+                prepared,
+                owner,
+                recipe,
+                store,
+                config_override=RemoteMCPConfig(
+                    resource_url=supplied.resource_url,
+                    identity_issuer=supplied.identity_issuer,
+                    state_dir=supplied.state_dir,
+                    upstream_client_id=CLIENT,
+                    stop_grace_seconds=0.25,
+                    metadata_timeout_seconds=5,
+                ),
+            )
         except IdentitySetupError:
             error_path = diagnostic(bootstrap.state_dir, "synthetic-child-error.txt")
             if error_path.exists():
@@ -300,8 +360,17 @@ async def test_startup_and_provider_failures_reap_exact_child_keep_journal(
 
 async def test_cancel_during_provision_stops_and_reaps_before_propagating(
     isolated: tuple[ProfileBootstrap, Path],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     bootstrap, executable = isolated
+    entered = asyncio.Event()
+    provision = PreparedIdentitySetup.provision
+
+    async def observe_provision(self: PreparedIdentitySetup, **kwargs: Any) -> Any:
+        entered.set()
+        return await provision(self, **kwargs)
+
+    monkeypatch.setattr(PreparedIdentitySetup, "provision", observe_provision)
     with create_identity_setup(
         bootstrap=bootstrap, owner_id=OWNER, client_id=CLIENT
     ) as (owner, prepared):
@@ -315,9 +384,8 @@ async def test_cancel_during_provision_stops_and_reaps_before_propagating(
             )
         )
         async with asyncio.timeout(10):
-            while not (bootstrap.state_dir / "pocket.sock").exists():
-                await asyncio.sleep(0.01)
-            await asyncio.sleep(0.05)
+            await entered.wait()
+        assert not task.done()
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
@@ -772,6 +840,7 @@ async def test_enrolled_provision_and_resume_private_child(
                 ),
                 startup_timeout=10,
             )
+            assert isinstance(result, IdentitySetupReceipt)
             assert result.secret_id == SECRET_ID
             assert_reaped(bootstrap.state_dir)
             key = load_enrollment(store, prepared.journal).encryption_key

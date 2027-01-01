@@ -26,6 +26,7 @@ at "Total:".
 from __future__ import annotations
 
 import logging
+from decimal import Decimal
 from typing import Any
 
 import pytest
@@ -34,12 +35,11 @@ from moneybin.database import Database
 from moneybin.extractors.pdf.auto_derive import derive_recipe, recipe_polarity_fits
 from moneybin.extractors.pdf.ir import PdfDocument, PdfTable
 from moneybin.extractors.pdf.metadata import DEFAULT_ANCHORS, StatementMetadata
-from moneybin.extractors.pdf.recipe import Recipe
-from moneybin.extractors.pdf.routing import route_forced_recipe, route_pdf_import
-from moneybin.metrics.registry import (
-    PDF_RECIPE_HIT_TOTAL,
-    PDF_REPLAY_GUARD_FAILURE_TOTAL,
-    PDF_SELF_HEAL_TOTAL,
+from moneybin.extractors.pdf.recipe import FieldExtraction, Recipe, RegionAnchors
+from moneybin.extractors.pdf.routing import (
+    _replay_metadata_anchors,  # pyright: ignore[reportPrivateUsage]  # the upgrade rule is the unit
+    route_forced_recipe,
+    route_pdf_import,
 )
 from moneybin.repositories.pdf_formats_repo import PdfFormatsRepo
 
@@ -667,39 +667,17 @@ def test_forced_recipe_keeps_complete_account_id_review_only(db: Database) -> No
     assert decision.metadata.account_id_complete is False
 
 
-def test_forced_recipe_does_not_emit_replay_metrics(db: Database) -> None:
-    """A successful bridge apply is not a replay — replay KPIs must not move."""
-    recipe = Recipe.model_validate(_valid_recipe_dict())
-    doc = _standard_doc()
-
-    hit_before = PDF_RECIPE_HIT_TOTAL.labels(outcome="replay_success")._value.get()  # type: ignore[reportPrivateUsage]
-    route_forced_recipe(doc, recipe)
-    hit_after = PDF_RECIPE_HIT_TOTAL.labels(outcome="replay_success")._value.get()  # type: ignore[reportPrivateUsage]
-
-    assert hit_after == hit_before
-
-
 def test_forced_recipe_reconcile_fail_is_not_replay_guard(db: Database) -> None:
-    """A bridge recipe that fails reconciliation reports the non-replay reason.
-
-    A replay failure (saved recipe drifted) is a different signal than a
-    bridge proposal that doesn't tie out: the former trips the replay guard
-    and its metric, the latter is just an invalid proposal. route_forced_recipe
-    must report ``reconciliation_failed`` (not ``replay_reconciliation_failed``)
-    and leave the replay-guard counter untouched.
-    """
+    """A bridge proposal that doesn't tie out is not a saved recipe that drifted."""
     recipe = Recipe.model_validate(_valid_recipe_dict())
     # opening=1000, closing=9999 → expected_delta 8999, rows net 100 → mismatch.
     doc = _standard_doc(opening="1000.00", closing="9999.00")
 
-    guard_before = PDF_REPLAY_GUARD_FAILURE_TOTAL._value.get()  # type: ignore[reportPrivateUsage]
     decision = route_forced_recipe(doc, recipe)
-    guard_after = PDF_REPLAY_GUARD_FAILURE_TOTAL._value.get()  # type: ignore[reportPrivateUsage]
 
     assert decision.outcome == "seed"
     assert decision.reason == "reconciliation_failed"
     assert decision.replay_guard_failed is False
-    assert guard_after == guard_before
 
 
 # ---------------------------------------------------------------------------
@@ -1426,7 +1404,7 @@ def test_replay_failure_re_derives_and_recovers_the_dropped_row(
     assert decision.matched_format_name == "chase_checking_pdf"
     assert len(decision.rows) == 3
     assert decision.rederived_reason is not None
-    assert "stopped reconciling" in decision.rederived_reason
+    assert "could not place every row" in decision.rederived_reason
 
 
 def _frozen_anchor_recipe_dict() -> dict[str, Any]:
@@ -1491,12 +1469,9 @@ def test_replay_capturing_a_digitless_account_id_re_derives(db: Database) -> Non
     and the broken recipe would otherwise survive every future statement.
     """
     _save_chase_format(db, recipe=_frozen_anchor_recipe_dict())
-    before = PDF_SELF_HEAL_TOTAL.labels(outcome="repaired")._value.get()  # type: ignore[reportPrivateUsage]
 
     decision = route_pdf_import(_masked_account_doc(), db)
 
-    after = PDF_SELF_HEAL_TOTAL.labels(outcome="repaired")._value.get()  # type: ignore[reportPrivateUsage]
-    assert after == before + 1
     assert decision.outcome == "transactions"
     assert decision.rederived is True
     # The same saved format, repaired — not a first-contact save under a new name.
@@ -1519,13 +1494,10 @@ def test_replay_capturing_a_digitful_account_id_does_not_re_derive(
     positive test above would still pass.
     """
     _save_chase_format(db, recipe=_frozen_anchor_recipe_dict())
-    before = PDF_SELF_HEAL_TOTAL.labels(outcome="repaired")._value.get()  # type: ignore[reportPrivateUsage]
 
     decision = route_pdf_import(_standard_doc(), db)
 
     # Self-heal was never entered at all, so no outcome was recorded.
-    after = PDF_SELF_HEAL_TOTAL.labels(outcome="repaired")._value.get()  # type: ignore[reportPrivateUsage]
-    assert after == before
     assert decision.outcome == "transactions"
     assert decision.rederived is False
     assert decision.metadata.account_id == "1234"
@@ -1549,12 +1521,9 @@ def test_replay_is_not_re_derived_when_the_account_id_cannot_gain_a_digit(
     identity never improves. The same reasoning excludes a *missing* id.
     """
     _save_chase_format(db, recipe=_frozen_anchor_recipe_dict())
-    before = PDF_SELF_HEAL_TOTAL.labels(outcome="no_identity_gain")._value.get()  # type: ignore[reportPrivateUsage]
 
     decision = route_pdf_import(_fully_masked_account_doc(), db)
 
-    after = PDF_SELF_HEAL_TOTAL.labels(outcome="no_identity_gain")._value.get()  # type: ignore[reportPrivateUsage]
-    assert after == before + 1
     assert decision.outcome == "transactions"
     assert decision.rederived is False
     assert decision.rederived_reason is None
@@ -1632,14 +1601,11 @@ def test_self_heal_falls_back_to_seed_when_the_document_is_underivable(
             )
         ],
     )
-    before = PDF_SELF_HEAL_TOTAL.labels(outcome="underivable")._value.get()  # type: ignore[reportPrivateUsage]
 
     decision = route_pdf_import(doc, db)
 
     assert decision.outcome == "seed"
     assert decision.rederived is False
-    after = PDF_SELF_HEAL_TOTAL.labels(outcome="underivable")._value.get()  # type: ignore[reportPrivateUsage]
-    assert after == before + 1
 
 
 @pytest.mark.parametrize("source", ["manual", "bridge"])
@@ -1744,43 +1710,6 @@ def test_first_contact_reconciliation_failure_is_not_a_heal(db: Database) -> Non
     assert decision.rederived is False
 
 
-def test_a_repaired_replay_is_distinguishable_from_a_seeded_one_in_metrics(
-    db: Database,
-) -> None:
-    """The guard counter fires before the repair, so it counts triggers, not outcomes.
-
-    Without a separate self-heal counter a fleet where every replay failure heals
-    looks identical to one where every failure seeds — which is the only number
-    that says whether this rung works.
-    """
-    _save_chase_format(db, recipe=_stale_recipe_dict())
-    before = PDF_SELF_HEAL_TOTAL.labels(outcome="repaired")._value.get()  # type: ignore[reportPrivateUsage]
-
-    route_pdf_import(_subdollar_doc(), db)
-
-    after = PDF_SELF_HEAL_TOTAL.labels(outcome="repaired")._value.get()  # type: ignore[reportPrivateUsage]
-    assert after == before + 1
-
-
-def test_a_sign_changing_repair_is_counted_separately_from_a_clean_one(
-    db: Database,
-) -> None:
-    """A repair awaiting ratification must not read as a completed repair.
-
-    Both land rows in the same shape; only the label says one is still waiting
-    on a human. Collapsing them would hide every pending polarity flip.
-    """
-    _save_chase_format(
-        db, recipe=_stale_recipe_dict("negative_is_income", sign_ratified=True)
-    )
-    label = PDF_SELF_HEAL_TOTAL.labels(outcome="repaired_pending_sign")
-    before = label._value.get()  # type: ignore[reportPrivateUsage]
-
-    route_pdf_import(_subdollar_doc(), db)
-
-    assert label._value.get() == before + 1  # type: ignore[reportPrivateUsage]
-
-
 def test_a_sign_changing_repair_is_surfaced_rather_than_refused(
     db: Database,
 ) -> None:
@@ -1819,3 +1748,248 @@ def test_a_repair_that_keeps_the_convention_carries_no_sign_change(
 
     assert decision.rederived is True
     assert decision.rederived_from_sign is None
+
+
+def test_a_replay_no_recipe_can_complete_keeps_its_unplaced_rows(
+    db: Database,
+) -> None:
+    """Re-derivation that also leaves the row out changes nothing: still no load."""
+    _save_chase_format(db)
+    doc = _standard_doc()
+    doc.text_lines.insert(9, "01/22/2024  Shop  12.34  1,234.56")
+
+    decision = route_pdf_import(doc, db)
+
+    assert decision.outcome == "seed"
+    assert decision.reason == "replay_reconciliation_failed"
+    assert decision.replay_guard_failed is True
+    assert decision.rederived is False
+    assert [(r.line, r.cause) for r in decision.unplaced] == [
+        (10, "more columns than the layout has")
+    ]
+    assert decision.rows_read == 3
+
+
+def test_a_repair_that_cuts_the_row_out_of_the_table_is_declined(
+    db: Database,
+) -> None:
+    """The fresh end anchor ends the table above the row the replay reported."""
+    _save_chase_format(db)
+    doc = _standard_doc()
+    doc.text_lines[9:9] = ["Total Fees  0.00", "01/25/2024 Lost 73.19"]
+    # The premise: on its own, the fresh recipe loads two rows and sees no gap.
+    fresh = derive_recipe(doc, StatementMetadata(None, None, None, None, None))
+    assert fresh is not None
+    alone = route_forced_recipe(doc, fresh)
+    assert (alone.outcome, len(alone.rows)) == ("transactions", 2)
+
+    decision = route_pdf_import(doc, db)
+
+    assert decision.outcome == "seed"
+    assert decision.rederived is False
+    assert [(r.page, r.line) for r in decision.unplaced] == [(1, 11)]
+
+
+def test_an_account_repair_that_loses_a_row_loads_the_complete_replay(
+    db: Database,
+) -> None:
+    """The fresh recipe refuses an amount the saved one reads, so the replay stands."""
+    recipe = _frozen_anchor_recipe_dict()
+    recipe["fields"] = [
+        {**f, "pattern": r"[+-]?[\d,]+\.\d{2}"} if f["name"] == "Amount" else f
+        for f in recipe["fields"]
+    ]
+    days = [f"01/{day}/2024  Shop  -1.00" for day in range(10, 15)]
+    lines = _standard_text_lines(closing="1145.00")
+    lines[1] = "Account Number: XXXX XXXX XXXX 1234"
+    # The derived Amount pattern takes no plus sign.
+    lines[9:9] = [*days, "01/25/2024  Refund  +50.00"]
+    doc = _make_doc(text_lines=lines, tables=[_standard_table()])
+    _save_chase_format(db, recipe=recipe)
+
+    decision = route_pdf_import(doc, db)
+
+    assert decision.outcome == "transactions"
+    assert decision.unplaced == ()
+    assert decision.rederived is False
+    assert len(decision.rows) == 8
+    fresh = derive_recipe(doc, StatementMetadata(None, None, None, None, None))
+    assert fresh is not None
+    assert len(route_forced_recipe(doc, fresh).unplaced) == 1
+
+
+def test_first_contact_names_the_odd_width_row_that_blocked_derivation(
+    db: Database, caplog: pytest.LogCaptureFixture
+) -> None:
+    """With no layout to replay, the error still points at the row that broke it."""
+    doc = PdfDocument(
+        source_file="sample.pdf",
+        page_count=2,
+        text_lines=[
+            "SAMPLE CARD",
+            "Minimum Payment Due: $25.00",
+            "Opening/Closing Date   12/23/24 - 01/22/25",
+            "Date of",
+            "Transaction   Merchant Name or Description   $ Amount",
+            "12/24   COFFEE SHOP   25.00",
+            "12/26   SAMPLE VENDOR   40.00   1,234.56",
+            "01/15   BOOKSTORE   15.00",
+        ],
+        line_positions=[(1, 1), (1, 2), (1, 3), (1, 4), (1, 5), (1, 6), (2, 1), (2, 2)],
+    )
+
+    with caplog.at_level(logging.DEBUG):
+        decision = route_pdf_import(doc, db)
+
+    assert decision.outcome == "seed"
+    assert decision.reason_detail == (
+        "transaction_table_underivable: 1 of 3 rows could not be placed "
+        "(page 2, line 1: more columns than the layout has)"
+    )
+    assert "SAMPLE VENDOR" not in caplog.text
+    assert "1,234.56" not in caplog.text
+
+
+def test_a_debit_credit_statement_keeps_the_bare_reason(db: Database) -> None:
+    """Its columns, not one row, stop derivation, so no row is named."""
+    doc = PdfDocument(
+        source_file="sample.pdf",
+        text_lines=[
+            "Date   Description   Withdrawals   Deposits",
+            "01/02/2024   COFFEE SHOP   4.50",
+            "01/05/2024   PAYROLL DEPOSIT   2000.00",
+            "01/09/2024   GROCERY MART   73.21   0.00",
+        ],
+    )
+
+    decision = route_pdf_import(doc, db)
+
+    assert decision.reason_detail == "transaction_table_underivable"
+
+
+# ---------------------------------------------------------------------------
+# Printed balance signs
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("sign_convention", "doc", "opening", "closing"),
+    [
+        (
+            "negative_is_income",
+            _card_statement_doc(opening="25.00 CR", closing="75.00"),
+            Decimal("-25.00"),
+            Decimal("75.00"),
+        ),
+        (
+            "negative_is_expense",
+            _standard_doc(opening="25.00 CR", closing="125.00"),
+            Decimal("25.00"),
+            Decimal("125.00"),
+        ),
+    ],
+)
+def test_recipe_sign_convention_decides_what_cr_means(
+    sign_convention: str, doc: PdfDocument, opening: Decimal, closing: Decimal
+) -> None:
+    decision = route_forced_recipe(doc, _recipe(sign_convention))
+
+    assert decision.outcome == "transactions"
+    assert decision.metadata.opening_balance == opening
+    assert decision.metadata.closing_balance == closing
+
+
+def test_negative_balances_keep_their_sign_when_rows_net_to_zero(
+    db: Database,
+) -> None:
+    """Reconciliation passes with or without the signs, so it cannot guard them."""
+    _save_chase_format(
+        db,
+        recipe={
+            **_valid_recipe_dict(),
+            "metadata_anchors": _legacy_default_metadata_anchors(),
+        },
+    )
+    text_lines = [
+        line.replace("Paycheck  150.00", "Refund  50.00")
+        for line in _standard_text_lines("-1000.00", "-1000.00")
+    ]
+    table = _standard_table([
+        ["01/15/2024", "Coffee Shop", "-50.00"],
+        ["01/20/2024", "Refund", "50.00"],
+    ])
+
+    decision = route_pdf_import(_make_doc(text_lines, [table]), db)
+
+    assert decision.outcome == "transactions"
+    assert decision.metadata.opening_balance == Decimal("-1000.00")
+    assert decision.metadata.closing_balance == Decimal("-1000.00")
+
+
+def test_customised_balance_anchors_are_kept_and_read_the_sign(db: Database) -> None:
+    anchors = [
+        {
+            "name": "opening_balance",
+            "pattern": r"Funds\s+at\s+start:\s+\$?([\d,]+\.\d{2})",
+            "cast": "decimal",
+        },
+        {
+            "name": "closing_balance",
+            "pattern": r"Funds\s+at\s+end:\s+\$?([\d,]+\.\d{2})",
+            "cast": "decimal",
+        },
+    ]
+    _save_chase_format(db, recipe={**_valid_recipe_dict(), "metadata_anchors": anchors})
+    text_lines = [
+        line.replace("Beginning Balance: $1000.00", "Funds at start: -$100.00").replace(
+            "Ending Balance: $1100.00", "Funds at end: $0.00"
+        )
+        for line in _standard_text_lines()
+    ]
+
+    decision = route_pdf_import(_make_doc(text_lines, [_standard_table()]), db)
+
+    assert decision.outcome == "transactions"
+    assert decision.metadata.opening_balance == Decimal("-100.00")
+    assert decision.recipe is not None
+    assert decision.recipe.metadata_anchors is not None
+    assert [a.pattern for a in decision.recipe.metadata_anchors] == [
+        a["pattern"] for a in anchors
+    ]
+
+
+def test_a_detected_recipe_frozen_before_the_period_end_fix_takes_the_new_anchor() -> (
+    None
+):
+    """Its frozen patterns still count as the defaults, and period_end is replaced."""
+    frozen = dict(DEFAULT_ANCHORS)
+    frozen["period_end"] = [
+        r"(?:through|to|–|-)\s+(\d{2}/\d{2}/\d{4})\s*$",
+        r"To:\s+(\d{2}/\d{2}/\d{4})",
+        r"Opening/Closing\s+Date\s+\d{2}/\d{2}/\d{2}\s*-\s*(\d{2}/\d{2}/\d{2})\b",
+    ]
+    legacy_fields = (
+        "account_id",
+        "period_start",
+        "period_end",
+        "opening_balance",
+        "closing_balance",
+    )
+    recipe = Recipe(
+        metadata_anchors=[
+            FieldExtraction(name=name, pattern=pattern, cast="str")
+            for name in legacy_fields
+            for pattern in frozen[name]
+        ],
+        row_region=RegionAnchors(start_anchor="Date", end_anchor="Total:"),
+        row_split=r"\s{2,}",
+        fields=[FieldExtraction(name="date", pattern=r"(.*)", cast="date")],
+        sign_convention="negative_is_expense",
+        routing="transactions",
+    )
+
+    anchors = _replay_metadata_anchors(recipe, "detected")
+
+    assert anchors is not None
+    assert anchors["period_end"] == DEFAULT_ANCHORS["period_end"]
+    assert anchors["routing_number"] == DEFAULT_ANCHORS["routing_number"]

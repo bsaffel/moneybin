@@ -23,28 +23,6 @@ from moneybin.repositories.base import BaseRepo
 from moneybin.services.audit_service import AuditEvent
 from moneybin.tables import MATCH_DECISIONS
 
-_MATCH_DECISIONS_COLUMNS = (
-    "match_id",
-    "source_transaction_id_a",
-    "source_type_a",
-    "source_origin_a",
-    "source_transaction_id_b",
-    "source_type_b",
-    "source_origin_b",
-    "account_id",
-    "confidence_score",
-    "match_signals",
-    "match_type",
-    "match_tier",
-    "account_id_b",
-    "match_status",
-    "match_reason",
-    "decided_by",
-    "decided_at",
-    "reversed_at",
-    "reversed_by",
-)
-
 
 @dataclass(frozen=True)
 class RepointAccountResult:
@@ -62,39 +40,34 @@ class RepointAccountResult:
     accepted_transfers_retired: int
 
 
-# Columns stored as JSON-encoded text. Reads decode them to Python objects so the
-# audit ``before``/``after`` payload carries nested JSON, not a doubly-encoded
-# string (``AuditService`` json.dumps the whole payload). Writes json.dumps once.
-_JSON_COLUMNS = frozenset({"match_signals"})
-
-
-def _decode_row(row: tuple[Any, ...]) -> dict[str, Any]:
-    """Map a fetched row to a column → value dict, decoding JSON columns."""
-    out: dict[str, Any] = {}
-    for col, val in zip(_MATCH_DECISIONS_COLUMNS, row, strict=True):
-        if col in _JSON_COLUMNS and isinstance(val, str):
-            out[col] = json.loads(val)
-        else:
-            out[col] = val
-    return out
-
-
 class MatchDecisionsRepo(BaseRepo):
     """Audited CRUD over ``app.match_decisions``."""
 
-    repository = "match_decisions"
-
     table_ref = MATCH_DECISIONS
     pk_columns = ("match_id",)
-
-    def _fetch_row(self, match_id: str) -> dict[str, Any] | None:
-        return self._fetch_one(
-            MATCH_DECISIONS,
-            _MATCH_DECISIONS_COLUMNS,
-            "match_id",
-            match_id,
-            decode=_decode_row,
-        )
+    columns = (
+        "match_id",
+        "source_transaction_id_a",
+        "source_type_a",
+        "source_origin_a",
+        "source_transaction_id_b",
+        "source_type_b",
+        "source_origin_b",
+        "account_id",
+        "confidence_score",
+        "match_signals",
+        "match_type",
+        "match_tier",
+        "account_id_b",
+        "match_status",
+        "match_reason",
+        "decided_by",
+        "decided_at",
+        "reversed_at",
+        "reversed_by",
+    )
+    json_columns = frozenset({"match_signals"})
+    watermark_columns = ("decided_at", "reversed_at")
 
     def insert(
         self,
@@ -125,7 +98,7 @@ class MatchDecisionsRepo(BaseRepo):
         stored as JSON. The caller supplies ``match_id`` (a fresh truncated UUID).
         """
         with self._transaction(in_outer_txn=in_outer_txn):
-            self._db.execute(
+            return self._audited_write(
                 f"""
                 INSERT INTO {MATCH_DECISIONS.full_name} (
                     match_id, source_transaction_id_a, source_type_a,
@@ -156,13 +129,9 @@ class MatchDecisionsRepo(BaseRepo):
                     match_reason,
                     decided_by,
                 ],
-            )
-            after = self._fetch_row(match_id)
-            return self._emit_audit(
-                action="match_decision.insert",
-                target=(*self._audit_target, match_id),
+                key=match_id,
                 before=None,
-                after=self._serialize_for_audit(after),
+                action="match_decision.insert",
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )
@@ -183,21 +152,16 @@ class MatchDecisionsRepo(BaseRepo):
         Raises ``ValueError`` when no match with this id exists.
         """
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._require(self._fetch_row(match_id), "match_id", match_id)
-            self._db.execute(
+            return self._audited_write(
                 f"""
                 UPDATE {MATCH_DECISIONS.full_name}
                 SET match_status = ?, decided_by = ?, decided_at = CURRENT_TIMESTAMP
                 WHERE match_id = ?
                 """,  # noqa: S608  # TableRef + parameterized values
                 [status, decided_by, match_id],
-            )
-            after = self._fetch_row(match_id)
-            return self._emit_audit(
+                key=match_id,
+                before=self._require_row(match_id),
                 action="match_decision.update_status",
-                target=(*self._audit_target, match_id),
-                before=self._serialize_for_audit(before),
-                after=self._serialize_for_audit(after),
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )
@@ -218,13 +182,13 @@ class MatchDecisionsRepo(BaseRepo):
         ``reason`` replaces ``match_reason``; the audit row keeps the original.
         """
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._require(self._fetch_row(match_id), "match_id", match_id)
+            before = self._require_row(match_id)
             if before["match_status"] != "pending":
                 raise ValueError(
                     f"match_decisions.retire_pending: match {match_id} is "
                     f"{before['match_status']!r}; only a pending match can be retired"
                 )
-            self._db.execute(
+            return self._audited_write(
                 f"""
                 UPDATE {MATCH_DECISIONS.full_name}
                 SET match_status = 'rejected', decided_by = 'system',
@@ -232,13 +196,9 @@ class MatchDecisionsRepo(BaseRepo):
                 WHERE match_id = ?
                 """,  # noqa: S608  # TableRef + parameterized values
                 [reason, match_id],
-            )
-            after = self._fetch_row(match_id)
-            return self._emit_audit(
+                key=match_id,
+                before=before,
                 action="match_decision.retire_pending",
-                target=(*self._audit_target, match_id),
-                before=self._serialize_for_audit(before),
-                after=self._serialize_for_audit(after),
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )
@@ -298,7 +258,7 @@ class MatchDecisionsRepo(BaseRepo):
             events: list[AuditEvent] = []
             accepted_transfers_retired = 0
             for (match_id,) in rows:
-                before = self._require(self._fetch_row(match_id), "match_id", match_id)
+                before = self._require_row(match_id)
                 # A transfer whose other leg is already the survivor has both
                 # endpoints collapsing onto one account. Re-keying it would
                 # write account_id == account_id_b: an accepted row then
@@ -314,8 +274,9 @@ class MatchDecisionsRepo(BaseRepo):
                 collapsed = (
                     before["match_type"] == "transfer" and other == to_account_id
                 )
-                self._db.execute(
-                    f"""
+                events.append(
+                    self._audited_write(
+                        f"""
                     UPDATE {MATCH_DECISIONS.full_name}
                     SET account_id = CASE WHEN account_id = ? THEN ? ELSE account_id END,
                         account_id_b = CASE
@@ -323,21 +284,16 @@ class MatchDecisionsRepo(BaseRepo):
                         END
                     WHERE match_id = ?
                     """,  # noqa: S608  # TableRef + parameterized values
-                    [
-                        from_account_id,
-                        to_account_id,
-                        from_account_id,
-                        to_account_id,
-                        match_id,
-                    ],
-                )
-                after = self._fetch_row(match_id)
-                events.append(
-                    self._emit_audit(
+                        [
+                            from_account_id,
+                            to_account_id,
+                            from_account_id,
+                            to_account_id,
+                            match_id,
+                        ],
+                        key=match_id,
+                        before=before,
                         action="match_decision.repoint_account",
-                        target=(*self._audit_target, match_id),
-                        before=self._serialize_for_audit(before),
-                        after=self._serialize_for_audit(after),
                         actor=actor,
                         parent_audit_id=parent_audit_id,
                     )
@@ -358,9 +314,8 @@ class MatchDecisionsRepo(BaseRepo):
                     #
                     # Returned rather than counted here: nothing in this loop is
                     # durable until whoever owns the transaction commits, and a
-                    # metric incremented as the row is written outlives the
-                    # rollback that takes the reversal back. `AccountLinksService`
-                    # feeds the counter once its commit lands.
+                    # report made as the row is written outlives the rollback
+                    # that takes the reversal back.
                     accepted_transfers_retired += 1
                 if status in ("accepted", "rejected"):
                     events.append(
@@ -413,14 +368,14 @@ class MatchDecisionsRepo(BaseRepo):
         would silently dequeue a review item with no decision ever recorded.
         """
         with self._transaction(in_outer_txn=in_outer_txn):
-            before = self._require(self._fetch_row(match_id), "match_id", match_id)
+            before = self._require_row(match_id)
             if before["match_status"] not in ("accepted", "rejected"):
                 raise ValueError(
                     "match_decisions.reverse: cannot reverse match "
                     f"{match_id} with status {before['match_status']!r}; only "
                     "accepted/rejected decisions can be reversed"
                 )
-            self._db.execute(
+            return self._audited_write(
                 f"""
                 UPDATE {MATCH_DECISIONS.full_name}
                 SET reversed_at = CURRENT_TIMESTAMP, reversed_by = ?,
@@ -428,63 +383,29 @@ class MatchDecisionsRepo(BaseRepo):
                 WHERE match_id = ?
                 """,  # noqa: S608  # TableRef + parameterized values
                 [reversed_by, match_id],
-            )
-            after = self._fetch_row(match_id)
-            return self._emit_audit(
+                key=match_id,
+                before=before,
                 action="match_decision.reverse",
-                target=(*self._audit_target, match_id),
-                before=self._serialize_for_audit(before),
-                after=self._serialize_for_audit(after),
                 actor=actor,
                 parent_audit_id=parent_audit_id,
             )
 
-    def accept_ids(
-        self,
-        match_ids: tuple[str, ...],
-        *,
-        decided_by: str,
-        actor: str,
-        in_outer_txn: bool = False,
-    ) -> list[str]:
-        """Accept exactly the supplied pending decisions in caller order.
+    def _delete_by_pk(self, row: dict[str, Any]) -> dict[str, Any] | None:
+        """Mark an undone merge reversed instead of deleting its row.
 
-        Verify every id before the first write so a stale or incomplete batch
-        cannot leave a partial set of audited decisions behind.
+        ``BaseRepo.undo_event`` reaches here for a decision the matcher accepted
+        as it wrote it. The kept row is what tells the next run to ask about the
+        pair instead of merging it again; a proposal nobody decided still goes.
         """
-        if not match_ids:
-            return []
-        if len(set(match_ids)) != len(match_ids):
-            raise ValueError("match_decisions.accept_ids: duplicate match ids")
-        with self._transaction(in_outer_txn=in_outer_txn):
-            placeholders = ", ".join("?" for _ in match_ids)
-            rows = self._db.execute(
-                f"""
-                SELECT match_id, match_status, reversed_at
-                FROM {MATCH_DECISIONS.full_name}
-                WHERE match_id IN ({placeholders})
-                """,  # noqa: S608  # TableRef + generated parameter placeholders
-                list(match_ids),
-            ).fetchall()
-            current = {
-                str(match_id): (status, reversed_at)
-                for match_id, status, reversed_at in rows
-            }
-            invalid = [
-                match_id
-                for match_id in match_ids
-                if current.get(match_id) != ("pending", None)
-            ]
-            if invalid:
-                raise ValueError(
-                    "match_decisions.accept_ids: every match must still be pending"
-                )
-            for match_id in match_ids:
-                self.update_status(
-                    match_id,
-                    status="accepted",
-                    decided_by=decided_by,
-                    actor=actor,
-                    in_outer_txn=True,
-                )
-        return list(match_ids)
+        if row["match_status"] != "accepted":
+            return super()._delete_by_pk(row)
+        self._db.execute(
+            f"""
+            UPDATE {MATCH_DECISIONS.full_name}
+            SET reversed_at = CURRENT_TIMESTAMP, reversed_by = 'user',
+                match_status = 'reversed'
+            WHERE match_id = ?
+            """,  # noqa: S608  # TableRef + parameterized values
+            [row["match_id"]],
+        )
+        return self._read_row(str(row["match_id"]))

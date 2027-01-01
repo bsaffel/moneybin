@@ -13,7 +13,7 @@ import logging
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 import typer
 
@@ -25,6 +25,7 @@ from moneybin.adapters.pdf_disclosure_adapters import (
     pre_grant_text,
     remembered_notice,
 )
+from moneybin.adapters.pdf_disclosure_audit import record_disclosure
 from moneybin.cli.output import OutputFormat, emit_human_result, render_or_json
 from moneybin.cli.render import build_summary, compose_human_result, render_rows
 from moneybin.cli.utils import (
@@ -34,7 +35,7 @@ from moneybin.cli.utils import (
 )
 from moneybin.database import get_database
 from moneybin.errors import UserError
-from moneybin.privacy.classified_envelope import classify
+from moneybin.privacy.classification import classify
 from moneybin.privacy.disclosure import AIHost, disclosure_request_id, risk_statement
 from moneybin.privacy.payloads.imports import (
     ImportAIAssistanceRequiredPayload,
@@ -44,8 +45,12 @@ from moneybin.protocol.envelope import build_envelope
 from moneybin.services.import_confirmation import (
     AIAssistanceRequired,
     ConfirmationRequired,
-    DisclosureApproval,
     DisclosureConsent,
+)
+from moneybin.services.import_service import (
+    outcome_fields,
+    outcome_phrase,
+    stop_outcome,
 )
 
 logger = logging.getLogger(__name__)
@@ -57,34 +62,6 @@ class CLIConsent:
 
     consent: DisclosureConsent
     pending: tuple[AIAssistanceRequired, ...]
-
-
-def _record(
-    host: AIHost,
-    pending: Sequence[AIAssistanceRequired],
-    *,
-    outcome: Literal["approved", "declined", "expired"],
-    approved_via: DisclosureApproval,
-    remembered: bool = False,
-    grant_id: str | None = None,
-    refusal_code: str | None = None,
-    binding_id: str | None = None,
-    released: bool = False,
-) -> None:
-    from moneybin.services.import_service import ImportService
-
-    with get_database(read_only=False) as db:
-        ImportService(db).record_disclosure_decision(
-            host=host,
-            outcome=outcome,
-            approved_via=approved_via,
-            remembered=remembered,
-            grant_id=grant_id,
-            pending=pending,
-            refusal_code=refusal_code,
-            binding_id=binding_id,
-            released=released,
-        )
 
 
 def _receipt(title: str, pairs: Sequence[tuple[str, str]]) -> None:
@@ -118,7 +95,7 @@ def obtain_cli_disclosure_consent(
     one_time = frozenset({proposal.file_sha256})
 
     if allow_ai_disclosure is not None and allow_ai_disclosure != request_id:
-        _record(
+        record_disclosure(
             host,
             pending,
             outcome="expired",
@@ -177,7 +154,7 @@ def obtain_cli_disclosure_consent(
             default=False,
             err=True,
         ):
-            _record(
+            record_disclosure(
                 host,
                 pending,
                 outcome="declined",
@@ -189,6 +166,7 @@ def obtain_cli_disclosure_consent(
                 [
                     ("File", source.name),
                     ("Result", "Nothing from the document was sent"),
+                    ("Would import", outcome_phrase(**outcome_fields("needs_help"))),
                 ],
             )
             return None
@@ -223,7 +201,7 @@ def settle_cli_disclosure(obtained: CLIConsent, *, released: bool) -> str | None
     if not released and consent.approved_via == "remembered":
         return None
     grant_id = consent.grant_id if released else None
-    _record(
+    record_disclosure(
         consent.host,
         obtained.pending,
         outcome="approved",
@@ -289,6 +267,7 @@ def _emit_ai_assistance_required(
                     "status": "ai_assistance_required",
                     "channel": "pdf",
                     "consent_request": request,
+                    **outcome_fields("needs_help"),
                 },
                 actions=[
                     "MoneyBin could not parse this PDF locally and needs AI help. "
@@ -315,6 +294,7 @@ def _emit_ai_assistance_required(
             ("AI host", host_label),
             ("Request id", request_id),
             ("Result", "Nothing from the document was sent"),
+            ("Would import", outcome_phrase(**outcome_fields("needs_help"))),
         ],
     )
     typer.echo(_safe(statement))
@@ -356,6 +336,7 @@ def emit_released_bridge(
                     "score": outcome.confidence.score,
                     "reason": outcome.reason,
                     "bridge_payload": payload,
+                    **outcome_fields(stop_outcome(outcome)),
                 },
                 actions=[
                     *([notice] if notice else []),
@@ -372,7 +353,11 @@ def emit_released_bridge(
         return
     _receipt(
         "PDF released for AI-assisted extraction",
-        [("File", source.name), ("Reason", outcome.reason)],
+        [
+            ("File", source.name),
+            ("Reason", outcome.reason),
+            ("Would import", outcome_phrase(**outcome_fields(stop_outcome(outcome)))),
+        ],
     )
     typer.echo(_safe(str(payload.get("document_text", ""))))
     for table in payload.get("tables_preview", []):

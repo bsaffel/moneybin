@@ -27,6 +27,7 @@ logger = logging.getLogger(__name__)
 __all__ = ["setup_observability", "flush_metrics", "finish_cli_metrics"]
 
 _atexit_registered = False
+_flushed = False
 
 
 def setup_observability(
@@ -99,8 +100,9 @@ def setup_observability(
 def flush_metrics() -> None:
     """Flush all metrics to DuckDB.
 
-    This is best-effort — if the database is unavailable, metrics are lost
-    for this session (they'll be re-accumulated on next run).
+    This is best-effort — if the database is unavailable, this session's
+    metrics are lost. Only the first successful flush writes: ``stats`` adds the
+    rows up, and ``mcp serve`` reaches both call paths below.
 
     Only flushes if a write connection was opened this session — never flushes
     for read-only sessions. This avoids opening a write lock at exit purely to
@@ -110,6 +112,9 @@ def flush_metrics() -> None:
     - CLI sessions: registered as an atexit hook in setup_observability().
     - MCP sessions: called inside mcp/server.py:close_db().
     """
+    global _flushed
+    if _flushed:
+        return
     try:
         from moneybin.database import database_was_written, get_database
         from moneybin.metrics.persistence import flush_to_duckdb
@@ -118,6 +123,7 @@ def flush_metrics() -> None:
             return
         with get_database(read_only=False, max_wait=2.0) as db:
             flush_to_duckdb(db)
+        _flushed = True
     except Exception:  # best-effort shutdown flush; DB may be unavailable
         logger.debug("Metrics flush on exit failed", exc_info=True)
 

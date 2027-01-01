@@ -29,6 +29,7 @@ from moneybin.reports.definitions._shared import (
     net_worth_sync_scope,
     resolve_date_range,
 )
+from moneybin.reports.definitions._withheld_total import explain_withheld_net_worth
 from moneybin.tables import REPORTS_NET_WORTH
 
 _REPORT_ID = "core:net_worth"
@@ -93,8 +94,8 @@ def _default_columns(parameters: Mapping[str, Any]) -> tuple[str, ...]:
     only asked for the trend.
 
     `unanchored_account_count` is not a default either: it would push the
-    unbucketed row past the width bound. A NULL `net_worth` beside
-    `unpriced_currency_count` 0 is the reader's cue to look for it.
+    unbucketed row past the width bound. The note under the table names the cause of
+    every NULL `net_worth` (`explain_withheld_net_worth`).
     """
     if parameters.get("interval") is not None:
         return (
@@ -152,20 +153,6 @@ def _recompute_net_worth_and_change(rows: list[dict[str, Any]], currency: str) -
     report_id=_REPORT_ID,
     name="net_worth",
     view=REPORTS_NET_WORTH,
-    classes={
-        "home_currency_code": DataClass.CURRENCY,
-        "balance_date": DataClass.TXN_DATE,
-        "account_count": DataClass.AGGREGATE,
-        "carried_forward_count": DataClass.AGGREGATE,
-        "currency_count": DataClass.AGGREGATE,
-        "unpriced_currency_count": DataClass.AGGREGATE,
-        "unanchored_account_count": DataClass.AGGREGATE,
-        "total_assets": DataClass.BALANCE,
-        "total_liabilities": DataClass.BALANCE,
-        "net_worth": DataClass.BALANCE,
-        "change_abs": DataClass.BALANCE,
-        "change_pct": DataClass.AGGREGATE,
-    },
     parameter_classes={
         "from_date": DataClass.TXN_DATE,
         "to_date": DataClass.TXN_DATE,
@@ -400,6 +387,7 @@ def net_worth(
             actions=actions,
             period=rng.period,
             sync_scope=net_worth_sync_scope(from_date, to_date, view=REPORTS_NET_WORTH),
+            explain_withheld_total=explain_withheld_net_worth,
         )
 
     rng = resolve_date_range(
@@ -479,4 +467,5 @@ def net_worth(
         sync_scope=net_worth_sync_scope(
             from_date, to_date, view=REPORTS_NET_WORTH, default_latest=False
         ),
+        explain_withheld_total=explain_withheld_net_worth,
     )

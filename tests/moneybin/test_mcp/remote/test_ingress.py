@@ -124,6 +124,7 @@ def test_local_api_socket_is_owned_and_cleaned_with_its_generation(
     "resource,issuer",
     [
         ("https://node-a.tail123.ts.net:10000/mcp", "https://node-a.tail123.ts.net"),
+        ("https://node-a.tail123.ts.net/mcp", "https://node-a.tail123.ts.net:8443/"),
         (
             "https://node-a.tail123.ts.net:8443/mcp",
             "https://node-a.tail123.ts.net:10000",
@@ -132,6 +133,7 @@ def test_local_api_socket_is_owned_and_cleaned_with_its_generation(
 )
 def test_allowed_port_permutations(tmp_path: Path, resource: str, issuer: str) -> None:
     ingress = _ingress(tmp_path, resource_url=resource, identity_issuer=issuer)
+    assert ingress.deployment.identity_issuer == issuer
     assert len(ingress.privileged_setup_argvs) == 2
     ingress.validate_serve_config(ingress.expected_serve_config())
 

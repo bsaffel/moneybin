@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import subprocess  # noqa: S404  # DEVNULL only; this module executes no processes.
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -12,6 +12,8 @@ from urllib.parse import urlsplit
 from pydantic import SecretStr
 
 from moneybin.mcp.remote.ingress import TailscaleIngress
+from moneybin.services.remote_access.identity_setup import pocket_bootstrap
+from moneybin.services.remote_access.models import ProfileBootstrap
 
 _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
 _ASSET = re.compile(r"/_app/immutable/[A-Za-z0-9._/-]{1,480}\Z")
@@ -82,6 +84,15 @@ class NativeIdentityRecipe:
 
     def __post_init__(self) -> None:
         """Validate native paths and the exact admitted static asset inventory."""
+        deployment = self.ingress.deployment
+        if isinstance(deployment, ProfileBootstrap):
+            object.__setattr__(
+                self,
+                "ingress",
+                replace(self.ingress, deployment=pocket_bootstrap(deployment)),
+            )
+        elif deployment.identity_issuer.endswith("/"):
+            raise ValueError("This Pocket ID connection requires fresh setup.")
         for path in (self.pocket_path, self.caddy_path):
             if (
                 not path.is_absolute()

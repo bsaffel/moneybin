@@ -1,11 +1,10 @@
 """Data synchronization commands for MoneyBin CLI."""
 
-import logging
 import re
 import webbrowser
 from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal, cast
 
 import typer
 
@@ -57,8 +56,10 @@ from moneybin.progress import ProgressEvent
 from .stubs import _not_implemented
 
 if TYPE_CHECKING:
+    from moneybin.connectors.sync_encryption_models import LocalKeyReadiness
     from moneybin.connectors.sync_models import SyncConnectionView
     from moneybin.secrets import ScheduledSecretAddressing
+    from moneybin.services.sync_key_service import KeyInteraction, SyncKeyService
     from moneybin.services.sync_schedule import ScheduleResult, SyncScheduleService
     from moneybin.services.sync_service import SyncPurgePlan
 
@@ -67,11 +68,10 @@ app = typer.Typer(
     no_args_is_help=True,
 )
 key_app = typer.Typer(
-    help="Manage the sync server's encryption key",
+    help="Manage local sync recipient and recovery keys",
     no_args_is_help=True,
 )
 app.add_typer(key_app, name="key", hidden=True)
-logger = logging.getLogger(__name__)
 
 
 def _sync_pull_has_incomplete_work(result: PullResult) -> bool:
@@ -215,7 +215,7 @@ def _render_sync_pull_receipt(
         typer.echo(f"{terminal.symbols.action} moneybin sync pull")
     if awaiting_identity:
         typer.echo(
-            f"{terminal.symbols.action} moneybin investments securities links pending"
+            f"{terminal.symbols.action} moneybin review list --type security-links"
         )
     if result.investment_source_overlap_accounts:
         typer.echo(f"{terminal.symbols.action} moneybin system doctor")
@@ -307,10 +307,18 @@ def sync_login(
             "the first time or to change servers."
         ),
     ),
+    output: OutputFormat = output_option,
 ) -> None:
-    """Authenticate with moneybin-sync via Device Authorization Flow."""
+    """Authenticate with moneybin-sync via Device Authorization Flow.
+
+    Waits until you finish signing in. The address and code to use go to stderr.
+    """
+    from moneybin.privacy.payloads.sync import SyncLoginPayload
+    from moneybin.protocol.envelope import build_envelope
+
     pairs = [("Outcome", "Logged in")]
-    with handle_cli_errors():
+    address: Literal["unchanged", "saved", "replaced"] = "unchanged"
+    with handle_cli_errors(payload_type=SyncLoginPayload):
         from moneybin.services import sync_server_address
 
         client = None
@@ -330,29 +338,57 @@ def sync_login(
                 )
         if client is not None:
             client.login(open_browser=not no_browser)
-        elif server is not None:
-            plan = sync_server_address.plan_server_address(server, surface="cli")
+        else:
+            # Only a server address, given or prompted for, skips the client above.
+            plan = sync_server_address.plan_server_address(cast(str, server))
             if plan.unencrypted and plan.change != "unchanged":
                 render_note(
                     f"The connection to {plan.url} is not encrypted. "
                     "Use https unless the server is on a network you trust.",
                     warn=True,
                 )
-            start = sync_server_address.start_login(plan, surface="cli")
-            start.client.login(open_browser=not no_browser, challenge=start.challenge)
-            if start.outcome != "unchanged":
-                pairs.append(("Server", f"{plan.url} ({start.outcome})"))
+            start = sync_server_address.start_login(plan)
+            client = start.client
+            client.login(open_browser=not no_browser, challenge=start.challenge)
+            address = start.outcome
+            if address != "unchanged":
+                pairs.append(("Server", f"{plan.url} ({address})"))
+    render_or_json(
+        build_envelope(
+            data=SyncLoginPayload(
+                status="authenticated",
+                server_url=client.server_url,
+                server_address=address,
+            )
+        ),
+        output,
+    )
+    if output == OutputFormat.JSON:
+        return
     _emit_sync_receipt("Login complete", pairs)
 
 
 @app.command("logout")
-def sync_logout() -> None:
+def sync_logout(output: OutputFormat = output_option) -> None:
     """Clear stored JWTs and any in-progress device authorization sessions."""
     from moneybin.connectors.sync_auth import SyncAuthService
+    from moneybin.privacy.payloads.sync import SyncLogoutView
+    from moneybin.protocol.envelope import build_envelope
 
-    with handle_cli_errors():
+    with handle_cli_errors(payload_type=SyncLogoutView):
         client = _build_sync_client()
-        SyncAuthService(client=client).logout()
+        result = SyncAuthService(client=client).logout()
+    render_or_json(
+        build_envelope(
+            data=SyncLogoutView(
+                status=result.status,
+                cleared_auth_sessions=result.cleared_auth_sessions,
+            )
+        ),
+        output,
+    )
+    if output == OutputFormat.JSON:
+        return
     _emit_sync_receipt("Logout complete", [("Outcome", "Logged out")])
 
 
@@ -633,7 +669,7 @@ def sync_link_status(
     quiet: bool = quiet_option,  # result framing remains essential under quiet
     no_pager: bool = no_pager_option,
 ) -> None:
-    """Poll a sync link session for completion (formerly: sync connect-status).
+    """Poll a sync link session for completion.
 
     Check the session once. In MCP, use `sync_status(session_id=...)`.
     """
@@ -673,67 +709,6 @@ def sync_link_status(
         ]),
         policy=policy,
         finite_read=True,
-        no_pager=no_pager,
-    )
-
-
-@app.command("connect", hidden=True)
-def sync_connect_alias(  # Typer-registered alias; referenced by decorator
-    institution: str | None = typer.Option(
-        None,
-        "--institution",
-        help="Re-authenticate this connected institution, or a label for a new one.",
-    ),
-    no_pull: bool = typer.Option(
-        False,
-        "--no-pull",
-        help="Skip the auto-pull after connecting.",
-    ),
-    no_browser: bool = typer.Option(
-        False,
-        "--no-browser",
-        help="Print URL only; don't try to open a browser.",
-    ),
-    yes: bool = typer.Option(
-        False,
-        "--yes",
-        "-y",
-        help="Skip re-auth confirmation prompt.",
-    ),
-    output: OutputFormat = output_option,
-) -> None:
-    """Deprecated alias for `sync link`. Will be removed in the next minor release."""
-    logger.warning(
-        "`moneybin sync connect` is deprecated; use `moneybin sync link`. "
-        "The alias will be removed in the next minor release."
-    )
-    sync_link(
-        institution=institution,
-        provider=None,
-        connection_id=None,
-        no_pull=no_pull,
-        no_browser=no_browser,
-        yes=yes,
-        output=output,
-    )
-
-
-@app.command("connect-status", hidden=True)
-def sync_connect_status_alias(  # Typer-registered alias; referenced by decorator
-    session_id: str = typer.Option(..., "--session-id", help="Session ID from link."),
-    output: OutputFormat = output_option,
-    quiet: bool = quiet_option,
-    no_pager: bool = no_pager_option,
-) -> None:
-    """Deprecated alias for `sync link-status`. Will be removed in the next minor release."""
-    logger.warning(
-        "`moneybin sync connect-status` is deprecated; use `moneybin sync link-status`. "
-        "The alias will be removed in the next minor release."
-    )
-    sync_link_status(
-        session_id=session_id,
-        output=output,
-        quiet=quiet,
         no_pager=no_pager,
     )
 
@@ -1356,11 +1331,13 @@ def sync_status(
         ),
     ),
 ) -> None:
-    """Show connected institutions, last sync times, and health."""
+    """Show connection health, encrypted delivery and local key readiness."""
+    from moneybin.services.sync_key_service import read_sync_status
+
     reporting_timezone: str | None = None
     with handle_cli_errors():
         with _build_sync_service() as service:
-            connections = service.list_connections()
+            connections, readiness = read_sync_status(service)
             recovery_jobs = service.recovery_jobs()
             if output != OutputFormat.JSON:
                 from moneybin.repositories.profile_settings_repo import (
@@ -1372,6 +1349,7 @@ def sync_status(
                 ).get_reporting_timezone()
 
     from moneybin.adapters.sync_adapters import (
+        sync_key_actions,
         sync_status_envelope,
     )
 
@@ -1382,8 +1360,11 @@ def sync_status(
         sync_status_envelope(
             connections,
             recovery_jobs=recovery_jobs,
+            readiness=readiness,
             cli=True,
-            actions=["Use 'moneybin sync pull' to fetch new transactions"],
+            actions=["Use 'moneybin sync pull' to fetch new transactions"]
+            if readiness is None or readiness.ready
+            else [],
         ),
         output,
         json_fields=json_fields,
@@ -1400,7 +1381,13 @@ def sync_status(
             [("Scope", "connected institutions")], title="Connected institutions"
         )
     ]
-    if not connections:
+    if connections is None:
+        parts.append(
+            build_summary([
+                ("Result", "Connection list unavailable for this paired profile.")
+            ])
+        )
+    elif not connections:
         parts.append(
             build_summary([
                 (
@@ -1485,6 +1472,16 @@ def sync_status(
         ]
         if guidance:
             parts.append(build_summary(guidance, title="Needs attention"))
+    encryption: list[tuple[str, str]] = [("Local key", "Unavailable")]
+    if readiness is not None:
+        encryption = [
+            ("Local key", "Ready" if readiness.ready else "Not ready"),
+            ("Recipient generation", str(readiness.generation or "None")),
+            ("Recovery", "Ready" if readiness.recovery_ready else "Not ready"),
+            ("Pending delivery", str(readiness.pending_generation or "None")),
+        ]
+    encryption.extend(("Next action", hint) for hint in sync_key_actions(readiness))
+    parts.append(build_summary(encryption, title="Encrypted sync"))
     if recovery_jobs:
         from moneybin.adapters.sync_adapters import sync_job_recovery_actions
 
@@ -1511,6 +1508,123 @@ def sync_status(
         finite_read=True,
         no_pager=no_pager,
     )
+
+
+def _build_sync_key_service() -> "SyncKeyService":
+    from moneybin.config import get_settings
+    from moneybin.secrets import SecretStore
+    from moneybin.services.sync_key_service import SyncKeyService
+    from moneybin.utils.user_config import get_or_create_profile_id
+
+    profile_id = get_or_create_profile_id(get_settings().profile_dir)
+    return SyncKeyService(
+        _build_sync_client(), secrets=SecretStore.for_sync(profile_id)
+    )
+
+
+def _key_interaction(output: OutputFormat) -> "KeyInteraction":
+    import getpass
+    import warnings
+
+    from pydantic import SecretStr
+
+    from moneybin.connectors.sync_errors import SyncAPIError
+    from moneybin.services.sync_key_service import KeyInteraction, LocalKeyApproval
+
+    if output == OutputFormat.JSON or not get_terminal_policy().interactive:
+        raise SyncAPIError(
+            "Sync key changes require a local interactive text terminal."
+        )
+
+    def show(secret: SecretStr) -> None:
+        typer.echo("Save this recovery secret offline. It appears only once.", err=True)
+        typer.echo(secret.get_secret_value(), err=True)
+
+    def read_secret() -> SecretStr:
+        # getpass warns before falling back to a read with terminal echo enabled.
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            try:
+                return SecretStr(typer.prompt("Recovery secret", hide_input=True))
+            except getpass.GetPassWarning:
+                raise SyncAPIError(
+                    "Recovery requires a terminal that supports hidden input."
+                ) from None
+
+    def authorize(action: str | LocalKeyApproval) -> None:
+        if isinstance(action, LocalKeyApproval):
+            typer.echo(
+                "Verify the profile, device and recipient fingerprint on the "
+                f"broker before approving enrollment.\nRecipient fingerprint "
+                f"{action.recipient_fingerprint}\nRun on the broker\n"
+                f"moneybin-sync approve-key-action {action.action_id} {action.action_digest}",
+                err=True,
+            )
+            typer.confirm("Finished approving on the broker?", abort=True)
+            return
+        typer.echo(f"Confirm the key action in your browser: {action}", err=True)
+        webbrowser.open(action)
+        typer.confirm("Finished confirming in the browser?", abort=True)
+
+    return KeyInteraction(
+        interactive=True,
+        show_secret=show,
+        read_secret=read_secret,
+        authorize=authorize,
+        restart_unfinished=lambda: typer.confirm(
+            "Abandon this unfinished setup and generate a new recovery secret? "
+            "Existing keys stay on this device. The active server key will stay "
+            "the same until you verify a new backup and confirm activation. "
+            "Choose No to resume the original setup.",
+            default=False,
+        ),
+    )
+
+
+def _emit_key_readiness(result: "LocalKeyReadiness") -> None:
+    _emit_sync_receipt(
+        "Sync key status",
+        [
+            ("Local key", "Ready" if result.ready else "Unavailable"),
+            ("Recovery", "Verified" if result.recovery_ready else "Unavailable"),
+            ("Next action", result.action or "None"),
+        ],
+    )
+
+
+@key_app.command("setup")
+def sync_key_setup(
+    restart: bool = typer.Option(
+        False,
+        "--restart",
+        help=(
+            "Renew expired or canceled approval for a pending setup. "
+            "Keep the staged key and recovery backup."
+        ),
+    ),
+    output: OutputFormat = output_option,
+) -> None:
+    """Create or resume local sync recipient custody."""
+    with handle_cli_errors():
+        interaction = _key_interaction(output)
+        _emit_key_readiness(
+            _build_sync_key_service().setup(interaction, restart=restart)
+        )
+
+
+@key_app.command("recover")
+def sync_key_recover(output: OutputFormat = output_option) -> None:
+    """Recover the active recipient through hidden local secret entry."""
+    with handle_cli_errors():
+        interaction = _key_interaction(output)
+        _emit_key_readiness(_build_sync_key_service().recover(interaction))
+
+
+@key_app.command("status")
+def sync_key_status() -> None:
+    """Show local readiness as text only, without creating an identity pin."""
+    with handle_cli_errors():
+        _emit_key_readiness(_build_sync_key_service().status())
 
 
 @key_app.command("rotate", hidden=True)

@@ -24,7 +24,7 @@ The current CLI grew organically during early development. Several pain points:
 This spec establishes the target CLI surface that all other specs reference for command placement.
 
 Related specs and docs:
-- [`privacy-data-protection.md`](privacy-data-protection.md) — `db lock/unlock/rotate-key` commands
+- [`privacy-data-protection.md`](privacy-data-protection.md) — `db key` commands and encryption at rest
 - [`smart-import-tabular.md`](smart-import-tabular.md) — `import file` flags and detection engine
 - [`sync-overview.md`](sync-overview.md) — `sync` subcommands
 - [`matching-same-record-dedup.md`](matching-same-record-dedup.md) / [`matching-transfer-detection.md`](matching-transfer-detection.md) — `matches` commands
@@ -80,7 +80,7 @@ All commands support these flags (per `mcp-architecture.md` CLI symmetry). `--pr
 |---|---|---|
 | `--profile NAME` / `-p` | root | Specify active profile (ephemeral, does not change default) |
 | `--verbose` / `-v` | root | Enable debug logging |
-| `--output text\|json` (`-o`) | subcommand | Output format (default: `text` for humans, `json` for AI/script consumers). `db query` extends this to `text\|json\|csv\|markdown\|box`. |
+| `--output text\|json` (`-o`) | subcommand | Output format (default: `text` for humans, `json` for AI/script consumers). Every everyday command has it, changes included; `tests/moneybin/test_cli/test_json_option_coverage.py` names the exceptions. `db query` extends this to `text\|json\|csv\|markdown\|box`. |
 | `--quiet` / `-q` | subcommand | Suppress informational chatter on read-only commands (result data is never suppressed) |
 | `--json-fields FIELDS` | subcommand | Comma-separated field projection for `--output json` (read-only commands only). Available fields documented per-command in `--help`. |
 | `--yes` / `-y` | subcommand | Non-interactive mode — auto-accept confirmations. `import files` is the exception: there it only stops questions (see below) |
@@ -130,7 +130,7 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   |     [--yes]                    Do not ask; accepts no mapping or account match
 |   |     [--output text|json]       JSON emits the full ResponseEnvelope (incl. confirmation_required)
 |   |   On TTY with an unknown layout: interactive confirmation prompt.
-|   |   Non-TTY / --yes / --output json: returns confirmation_required + exit 1.
+|   |   Non-TTY / --yes / --output json: returns confirmation_required envelope + exit 1.
 |   +-- confirm <file>             -- Terminal step of the propose→review→confirm workflow
 |   |     --accept                   Accept the detected mapping as-is
 |   |     [--mapping field=column]   Partial-merge override (repeatable)
@@ -150,9 +150,14 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   +-- preview                    -- Inspect a file without writing: tabular -> format
 |   |                                 + column mapping; PDF -> extraction verdict, row
 |   |                                 count, and any pending sign confirmation
-|   |     [--output text|json]       PDF only; JSON emits the standard ResponseEnvelope
+|   |     [--output text|json]       JSON emits the standard ResponseEnvelope
 |   |     [--allow-ai-disclosure ID] PDF only; releases a bridge-eligible PDF's redacted
 |   |                                 content after the content-free run issued ID
+|   |   Exit 1 when the predicted outcome is needs_help or unsupported, and for
+|   |   OFX/QFX/QBO, which have no preview step.
+|   +-- diagnose <file>            -- Say why a file would fail to import; writes nothing
+|   |     [--output text|json]       JSON carries `diagnosis` and `choices` as `import files` does
+|   |   Exit 1 when the predicted outcome is needs_help or unsupported.
 |   +-- revert                     -- Undo a recent import batch by import_id
 |   +-- status                     -- End-to-end import health and diagnostics
 |   +-- formats                    -- Manage saved import format definitions (tabular + PDF)
@@ -217,10 +222,6 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |     [--type all|matches|investment-matches|categorize|account-links|merchant-links|security-links|account-names|auto-rules|rule-conflicts|source-categories]   Default all
 |     [--status]                        Counts — the default; the flag states it explicitly
 |     [--interactive]                   Review pending items with explicit decisions, skip, or quit
-|     [--confirm <id>]                  Non-interactive: confirm one review item by ID
-|     [--reject <id>]                   Non-interactive: reject one review item by ID
-|     [--field-choice <conflict-id>=<choice-id>]  Repeatable; investment-matches confirm only
-|     [--confirm-all]                   Non-interactive: confirm all items in an eligible --type scope
 |     [--limit N]                       Cap items per session (applies to --interactive)
 |     [--output text|json] [-q]
 |   One count per queue declared in `services/review_queues.py`, the single definition
@@ -230,28 +231,27 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   The interactive loop decides every queue. A suggested rule the broad or
 |   short-pattern guard refuses asks a second question before it is created, and an
 |   investment match asks for each field its sources disagree on.
-|   Shipped noninteractive review accepts --reject for matches or categorize;
-|   categorization assignments use transactions categorize commit. Pending
-|   categorization output includes nullable versioned decision_id for rejection.
+|   Pending categorization output includes the nullable versioned decision_id that
+|   `review decide` takes; assignments in bulk use transactions categorize commit.
 |   Review counts include current pending attempts, excluding closed rejections.
 |   categorize pending retains uncategorized inventory by default; --pending-only
 |   filters canonical attempt eligibility before ordering and limiting.
-|   Counts are what a bare invocation prints; drill into
-|   `accounts links pending`, `merchants links pending`, `investments securities links pending`,
-|   `investments matches pending`, `transactions matches pending`, or
-|   `transactions categorize pending` for queue contents.
-|   `--type account-names` lists the accounts to name; `accounts set <account>
-|   --account-name <name>` settles one without a prompt (the current name keeps it).
-|   At most one explicit primary action among `--status`, `--interactive`, `--confirm`,
-|   `--reject`, and `--confirm-all` may be supplied; passing two is a usage error (exit 2),
-|   while omitting all of them selects the default status/counts read. `--field-choice` is a
-|   modifier, not a primary action: it requires `--type investment-matches` and exactly one
-|   `--confirm`. Any other use, including with `--reject` or a non-investment type, is a usage
-|   error (exit 2). `--confirm-all` with `--type investment-matches` or `--type all` is also a
-|   usage error (exit 2), because silently skipping the mandatory-review queue would make a
-|   partial batch look complete.
-|   Investment rejection is available with audited undo. Investment confirmation requires
-|   the complete observed field-choice set.
+|   Counts are what a bare invocation prints; `review list` shows a queue's contents.
+|   `--status` and `--interactive` together are a usage error (exit 2).
+|   Every decision is made here: no queue has its own pending, history or decide command.
+|   +-- list                       -- One queue's waiting items, or its decisions
+|   |     --type <queue> [--history] [--limit N] [--cursor TOKEN] [--output text|json] [-q] [--no-pager]
+|   |     JSON is the same view MCP `reviews(kind=..., status=...)` returns.
+|   +-- decide <id>... <answer>    -- Answer items of one queue; the answer is the last word
+|         --type <queue> [--into REF] [--name NAME] [--priority N]
+|         [--field-choice <conflict-id>=<choice-id>] [--keep-name survivor|absorbed]
+|         [--allow-broad] [--all] [--yes] [--output text|json]
+|         The answers are the ones `--interactive` offers, and both save them the same way.
+|         An option the answer needs, or does not take, is a usage error (exit 2).
+|         An account merge shows what moves and asks; without a prompt it needs `--yes`.
+|         `--all` covers accepting matches, and accepting or rejecting suggested rules.
+|         An imported term that is already mapped can be mapped again in one step.
+|         An item that did not end up as asked, or a failed follow-up rebuild, exits 1.
 |
 +-- accounts                       -- <account> is a name, handle or account_id everywhere
 |   +-- list                       -- List accounts [--include-archived] [--type TYPE] [--wide]
@@ -271,27 +271,14 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   |   +-- assertion-delete <account> <date> [--yes]
 |   |   +-- reconcile [--account ACCOUNT] [--threshold AMOUNT]
 |   |   +-- history --account ACCOUNT [--from DATE] [--to DATE]
-|   +-- links                      -- Review and manage account-link binding decisions
-|       +-- pending [--output json] [--quiet]
-|       |         List provisional accounts + candidate merge proposals; each group states
-|       |         how many transactions the merge would move, and each candidate shows
-|       |         decision_id, candidate_account_id, display name, ledger overlap, signal.
-|       +-- set <decision_id> --into <account> | --standalone
-|       |         [--keep-name survivor|absorbed] [--yes]
-|       |         Merge the provisional into the candidate (--into) or keep as standalone
-|       |         (--standalone). The two flags are mutually exclusive; omitting both exits 2.
-|       |         --keep-name picks which account's name stays current (default survivor).
-|       |         A merge prints what it moves and asks before committing; --yes answers
-|       |         in advance. Standalone is never gated.
-|       +-- history [--limit N] [--output json] [--quiet]
-|       |         Recent decisions (all statuses), newest first.
+|   +-- links                      -- Propose account merges; `review --type account-links` decides them
 |       +-- run [ACCOUNT CANDIDATE_ACCOUNT] [--output json]
 |                 With no accounts, backfills pending link proposals for all existing accounts:
 |                 finds cross-source twins (shared last four, or fuzzy name match) that have
 |                 no pending proposal yet and writes pending decisions.
 |                 With two accounts, proposes exactly that pair under signal `manual` — the escape
 |                 hatch for a duplicate no signal reaches. One id alone exits 2.
-|                 Prints count of new proposals written; hints user toward `accounts links pending`.
+|                 Prints count of new proposals written; hints user toward `review list --type account-links`.
 |   Note: `accounts links undo` is deliberately NOT YET registered (deferred to M1L audit-undo consumer).
 |
 +-- assets                         -- (future spec) Physical assets (real estate, vehicles, valuables)
@@ -306,16 +293,14 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |                                     net-worth integration awaits Pillar D.
 |   +-- add                        -- Record an investment event (buy/sell/dividend/transfer/...)
 |   +-- list                       -- List ledger events
-|   +-- holdings                   -- Current positions (cost basis + market value, unrealized gain, price age)
+|   +-- holdings [--account REF] [--security REF] -- Current positions (cost basis + market value, unrealized gain, price age)
 |   +-- lots [--open|--all]        -- Tax lots with remaining quantity + basis
 |   |   +-- select <disposal_id> --lot <lot_id>:<qty> [--lot ...]  -- Replace lot selection (declarative set; multi-lot)
 |   +-- gains                      -- Realized gain/loss (the 1099-B surface)
 |   +-- matches                    -- Review-first cross-source investment-event matching (M1J.7)
 |   |   +-- run                    -- Plan current whole-event candidates; never accepts automatically
-|   |   +-- pending                -- Show pending Proposals, choices, alternatives, and expected effects
-|   |   +-- history                -- Show accepted, rejected, stale, and reversed decisions
 |   +-- prices                     -- Market prices for held securities (Pillar C.2)
-|   |   +-- pull [--security REF]... [--since DATE] [--refresh]
+|   |   +-- pull [--security REF]... [--from DATE] [--refresh]
 |   |   |         Refresh stored closes for held positions from the configured feeds.
 |   |   |         Fetch scope comes from open positions, not the whole catalog. A feed
 |   |   |         key that cannot be derived with confidence is queued for review
@@ -326,11 +311,11 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   |   |         names `refresh`. A failed apply exits 1 in both output modes --
 |   |   |         the rows are already committed, so the retry is a bare `refresh`,
 |   |   |         never a re-pull against the provider's rate limit.
-|   |   |         --since further back than 365 days is refused for crypto, naming the
+|   |   |         --from further back than 365 days is refused for crypto, naming the
 |   |   |         earliest date CoinGecko's keyless tier serves: narrowing the window
 |   |   |         silently returned one year and reported a full backfill. The refusal
 |   |   |         is per source, so equities still pull over the window you asked for.
-|   |   |         --since after the last complete day is refused before any request:
+|   |   |         --from after the last complete day is refused before any request:
 |   |   |         a pull never asks for today's in-progress close, so `start > end`
 |   |   |         reached Tiingo as an inverted range and CoinGecko as an empty
 |   |   |         match, and every held security came back as a feed failure.
@@ -368,7 +353,7 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   |   |         changed, so there is nothing to propagate. --currency derives
 |   |   |         identically to `set` -- a delete defaulting to USD could not reach a
 |   |   |         mark `set` was right to write in EUR.
-|   |   +-- list <security> [--since DATE] [--source SRC] [--output json] [--quiet]
+|   |   +-- list <security> [--from DATE] [--to DATE] [--source SRC] [--output json] [--quiet]
 |   |   |         The resolved series, newest first: the winning close and its source
 |   |   |         per date, not every observation that competed for it.
 |   |   +-- token [--token VALUE]
@@ -376,53 +361,27 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   |             secret-material exemption; prompts without echo when --token is omitted.
 |   +-- securities                 -- Security catalog
 |       +-- list / add / set       -- Manage catalog (set carries --method per-security override)
-|       +-- links                  -- Review security identity merge proposals (M1G.4 Task 12)
-|           +-- pending [--output json] [--quiet]
-|           |         List provider refs + candidate merge-survivor proposals; each candidate
-|           |         shows decision_id, candidate_security_id, ticker, and name.
-|           +-- set <decision_id> --accept | --reject
-|           |         Merge the provisional security into the decision's candidate (--accept) or
-|           |         keep it distinct (--reject). Mutually exclusive; omitting both exits 2.
-|           +-- history [--limit N] [--output json] [--quiet]
-|                     Recent decisions (all statuses), newest first.
-|       Note: no `run` subcommand — proposals come from SecurityResolver during `sync pull`,
-|             not a CLI-invoked harvest. `links undo` deferred to M1L (same as merchants links).
+|   Note: security merge proposals come from SecurityResolver during `sync pull` and are
+|         decided in `review --type security-links`.
 |
 +-- transactions
 |   +-- list                       -- List transactions [--account ACCOUNT] [--from] [--to]
 |   +-- create                     -- Create a manual transaction
 |   +-- audit                      -- Audit one transaction's curation history (notes, tags, splits)
-|   +-- review                     -- DEPRECATED: use `moneybin review` (removed after one minor release)
-|   |                                  Unified review queue (matches + investment-matches + categorize + account-links + merchant-links + security-links + account-names + auto-rules + rule-conflicts + source-categories)
-|   |     [--type all|matches|investment-matches|categorize|account-links|merchant-links|security-links|account-names|auto-rules|rule-conflicts|source-categories]   Default all
-|   |     [--status]                        Counts — the default; the flag states it explicitly
-|   |     [--interactive]                   Review pending items with explicit decisions, skip, or quit
-|   |     [--confirm <id>]                  Non-interactive: confirm one review item by ID
-|   |     [--reject <id>]                   Non-interactive: reject one review item by ID
-|   |     [--field-choice <conflict-id>=<choice-id>]  Repeatable; investment-matches confirm only
-|   |     [--confirm-all]                   Non-interactive: confirm all items in an eligible --type scope
-|   |     [--limit N]                       Cap items per session
-|   |   Shipped --confirm/--confirm-all require --type matches; --reject supports
-|   |   matches or categorize. Categorization assignments also use transactions
-|   |   categorize commit. Investment-match decisions and --field-choice above
-|   |   remain target-state plans.
 |   +-- matches                    -- Transfer detection + dedup workflow (no review — see the top-level `review`)
-|   |   +-- list [--type dedup|transfer] [--limit N] [-o json|text]
-|   |   |         Pending proposals grouped by component_key (N-way dedup clusters appear
-|   |   |         as one block each). --output json returns rows incl. component_key.
 |   |   +-- run [--skip-transform] [--auto-accept-transfers]
-|   |   +-- set <match_id> --status accepted|rejected  -- Accept or reject one pending match
-|   |   +-- history [--type dedup|transfer] [--limit N]
 |   |   +-- undo <match_id> [--yes]
 |   |   +-- backfill [--skip-transform] [--auto-accept-transfers]
 |   +-- categorize                 -- Categorization workflow + rules (taxonomy/merchants live in top-level groups; review lives at the top-level `review`)
 |   |   +-- pending [--pending-only] [--limit N] [--sort date|impact]
+|   |   |           [--account REF] [--min-amount N] [--max-amount N]
 |   |   |                           -- Inventory by default; pending-only filters before the limit
 |   |   +-- commit                  -- Commit externally-decided categorizations (--input <path> or stdin '-')
 |   |   +-- commit-from-file <path> -- Commit from a JSON file (convenience wrapper)
 |   |   +-- run                     -- Run engine cascade (--methods rules,merchants)
 |   |   +-- improve-ai              -- Upgrade AI-guessed rows to confident Plaid provider_native
 |   |   +-- assist                  -- Emit redacted uncategorized rows for LLM workflows
+|   |   |           [--account REF]... [--from DATE] [--to DATE] [--limit N]
 |   |   +-- export-uncategorized    -- Export uncategorized rows to JSON for offline review
 |   |   +-- stats                   -- Coverage metrics
 |   |   +-- rules                   -- Rule management (list, create, apply, delete)
@@ -432,13 +391,7 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   |   |   |                  --from-file --reapply --allow-broad]
 |   |   |   +-- apply               -- Run rules against uncategorized
 |   |   |   +-- delete <rule_id> [--reapply]
-|   |   |   +-- list-conflicts      -- Rules refused because another rule owns the matcher
-|   |   |   +-- resolve [<conflict_id>] [--replace | --reprioritize N | --cancel]
-|   |   |   |           [--from-file] [--yes]
-|   |   +-- auto                    -- Auto-rule proposals workflow
-|   |   |   +-- review [--limit N]
-|   |   |   +-- accept [--accept ID ...] [--reject ID ...] [--accept-all] [--reject-all]
-|   |   |   |          [--allow-broad]
+|   |   +-- auto                    -- Rules made from suggestions; `review --type auto-rules` decides them
 |   |   |   +-- rules [--limit N]
 |   |   |   +-- stats
 |   |   +-- ml                      -- ML-assisted categorization (stub)
@@ -454,42 +407,25 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   +-- create <name> [--parent] [--icon] [--output text|json]
 |   +-- set <category_id> --active/--inactive [--output text|json]
 |   +-- delete <category_id> [--force]
-|   +-- mappings                   -- Map a source's own category text to a MoneyBin category
-|       +-- pending [--namespace <source_origin>] [--output json] [--quiet]
-|       |         Distinct unmapped (source_origin, category, subcategory) terms, one row per
-|       |         term with the count of uncategorized transactions mapping it would
-|       |         categorize and up to 3 suggestions drawn from active categories;
-|       |         largest count first. A term with nothing left to categorize is omitted.
+|   +-- mappings                   -- Imported category text; `review --type source-categories` maps it
 |       +-- remove --namespace <source_origin> --category <text> [--subcategory <text>]
-|       |         [--source-type <type>] [--output json]
-|       |         Delete the term's mapping or ignore; withdraws what it categorized
-|       |         and returns the term to pending. A term with no mapping is refused.
-|       +-- set --namespace <source_origin> --category <text> [--subcategory <text>]
-|                 --into <category_id> | --new <name> | --ignore
-|                 Map one term to an existing category (--into), create a category and
-|                 map the term to it in one transaction (--new), or ignore the term
-|                 (--ignore): it leaves the pending list and categorizes nothing. The three
-|                 flags are mutually exclusive; passing none or more than one exits 2. The
-|                 mapping applies at once, and a changed mapping withdraws and re-evaluates
-|                 the categorizations it produced; the receipt reports both counts.
+|                 [--source-type <type>] [--output json]
+|                 Delete the term's mapping or ignore; withdraws what it categorized
+|                 and returns the term to pending. A term with no mapping is refused.
 |
 +-- merchants                      -- Merchant mappings (reference data) and link-review
 |   +-- list
 |   +-- create <pattern> <canonical_name> [--default-category] [--output text|json]
-|   +-- links                      -- Review and manage merchant-link binding decisions
-|       +-- pending [--output json] [--quiet]
-|       |         List provider entity ids + candidate merchant proposals; each candidate
-|       |         shows decision_id, merchant_id, canonical name, and confidence.
-|       +-- set <decision_id> --into <merchant_id> | --new
-|       |         Bind the provider entity id to the given merchant (--into) or reject all
-|       |         candidates so the resolver mints a new merchant on next run (--new).
-|       |         The two flags are mutually exclusive; omitting both exits 2.
-|       +-- history [--limit N] [--output json] [--quiet]
-|       |         Recent decisions (all statuses), newest first.
+|   +-- set <merchant_id> [--pattern] [--canonical-name] [--match-type exact|contains|regex]
+|   |     [--default-category] [--default-subcategory] [--clear-default-category] [--output text|json]
+|   |             Edit one mapping in place; fields left out keep their values. A mapping that
+|   |             matches learned examples takes only a new name or category.
+|   +-- delete <merchant_id> [--yes] [--output text|json]
+|   +-- links                      -- Propose merchant links; `review --type merchant-links` decides them
 |       +-- run [--output json]
 |                 Harvest existing categorization facts into pending merchant-link proposals.
 |                 Binds unambiguous entity id → merchant mappings; routes conflicts to review.
-|                 Prints count of new proposals written; hints user toward `merchants links pending`.
+|                 Prints count of new proposals written; hints user toward `review list --type merchant-links`.
 |   Note: `merchants links undo` is deliberately NOT registered (deferred to M1L audit-undo
 |         consumer; same as `accounts links undo`).
 |
@@ -503,10 +439,10 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   |   # `--from-month`), and every generated command also carries `--output` /
 |   |   # `--quiet`.
 |   |
-|   |   # The seven verbs below span every report tier — built-in, extension, and
+|   |   # The six verbs below span every report tier — built-in, extension, and
 |   |   # user-created (reports-dynamic.md). `list` / `run` / `explain` serve all
-|   |   # three; `create` / `set` / `delete` / `reclassify` own only the user tier,
-|   |   # because a built-in is a file in the repo. All seven are CLI-only: no MCP
+|   |   # three; `create` / `set` / `delete` own only the user tier,
+|   |   # because a built-in is a file in the repo. All six are CLI-only: no MCP
 |   |   # identity is named for a lifecycle or inspection verb, and the shipped
 |   |   # `reports(report_id=..., parameters=...)` tool remains the only MCP
 |   |   # identity. HANDLE is a report_id or a name, resolved in that order.
@@ -518,48 +454,30 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   |     [--param key=value]        Repeatable; coerced to the declared type
 |   |     [--limit N]                Default: 1,000,000; text output says when it bites
 |   |     [--output json] [--quiet]
-|   +-- explain <handle>           -- Query, class map, lineage, freshness, portability
+|   +-- explain <handle>           -- Query, columns, lineage, portability
 |   |     [--param key=value]        Values render the executed SQL form; runs nothing
 |   |     [--output json] [--quiet]
 |   |     # Returns both SQL forms (executed / stored template), each output
-|   |     # column's class with its provenance, upstream lineage, the drift
-|   |     # fingerprint, and graduation eligibility with blockers. A parameter
-|   |     # classed above the lowest tier keeps its placeholder in the executed
-|   |     # form — rendering is not execution and gets no redaction pass.
+|   |     # column's class with its provenance, upstream lineage, and
+|   |     # graduation eligibility with blockers. A built-in's parameter classed
+|   |     # above the lowest tier keeps its placeholder in the executed form —
+|   |     # rendering is not execution and gets no redaction pass.
 |   +-- create <name>              -- Save a query as a durable report (user tier)
 |   |     --sql TEXT | --sql-file PATH   Exactly one required
 |   |     [--description TEXT]
 |   |     [--param name[:type][=default]]  Repeatable; str|int|float|bool|date|decimal
 |   |     [--output json]
-|   |     # Classification is derived from the SQL and stored; never declared.
+|   |     # Names the columns whose account numbers the query reads as stand-ins.
 |   +-- set <handle>               -- Rename, re-describe, re-query, archive, restore
 |   |     [--name TEXT] [--description TEXT]
 |   |     [--sql TEXT | --sql-file PATH] [--param ...] [--clear-params]
 |   |     [--archive] [--restore]
 |   |     [--output json]
 |   |     # --clear-params drops every declaration; --param and it are opposites.
-|   |     # Changing SQL or parameters re-derives the privacy contract; only new
-|   |     # SQL drops an approved downgrade — a re-declared parameter leaves the
-|   |     # column and the query an approval covers exactly as approved.
+|   |     # Changing SQL or parameters checks the pair again before saving.
 |   +-- delete <handle>            -- Delete one saved report permanently
 |   |     [--yes] [--output json]
 |   |     # `system audit undo` restores it; `set --archive` hides without deleting.
-|   +-- reclassify <handle>        -- Lower one column's masking floor, permanently
-|   |     --column TEXT --to CLASS --reason TEXT   All required
-|   |     [--yes] [--output json]
-|   |     # The only path that durably lowers what is masked. The downgrade must
-|   |     # drop the sensitivity tier; a same-tier weakening is refused whatever
-|   |     # the reason. `--yes` states a human decision — an assistant driving
-|   |     # this command must not supply it unasked. With no prompt available and
-|   |     # no `--yes`, the command refuses and records that it could not ask.
-|   |     # The audit row's `confirmed_via` names the path that confirmed
-|   |     # (`prompt` or `flag`); `actor` is `cli` on both, so nothing else can
-|   |     # tell an assistant's `--yes` from a human at the prompt.
-|   |     # The prompt names the class derivation produces *now*, not the stored
-|   |     # one, and the approval is bound to it: an upstream reclassification
-|   |     # writes nothing, so the revision guard alone cannot see it.
-|   |     # A blank or whitespace `--reason` is a usage error — it is the only
-|   |     # durable record of why the floor was lowered.
 |   +-- net-worth                  -- Day-grain, home-currency total [--from-date DATE] [--to-date DATE] [--interval daily|weekly|monthly]
 |   +-- net-worth-currencies       -- Day x currency breakdown [--from-date DATE] [--to-date DATE]
 |   +-- net-worth-accounts         -- Day x account breakdown [--from-date DATE] [--to-date DATE]
@@ -599,7 +517,7 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   +-- status                     -- Show active consent grants, configured backend, and consent_policy
 |   |     [--output json]
 |   +-- log                        -- Query recent privacy-log events (consent grants/revokes + tool calls)
-|         [--last N]                 Number of recent events to show (default: 50)
+|         [--limit N]                Maximum events to show (default: 50)
 |         [--actor NAME]             Filter to a specific originating command or tool
 |         [--output json]
 |
@@ -627,7 +545,7 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   |                                 that day -- silent carry-forward is the failure this
 |   |                                 command exists to prevent.
 |   +-- list <from> <to>           -- Stored rate series for one pair, newest first
-|   |     [--since DATE]              Reads disk and never fetches, so an empty result means
+|   |     [--from DATE] [--to DATE]   Reads disk and never fetches, so an empty result means
 |   |     [--output text|json]        nothing is cached or corrected for this pair yet. One
 |   |                                 row per date: the rate that applied, not every candidate
 |   |                                 that competed for it.
@@ -672,7 +590,7 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |         [--json-fields a,b]         The privacy-safe counterpart to `db query`.
 |
 +-- db
-|   +-- init [--passphrase]        -- Create encrypted DB (power user)
+|   +-- init                       -- Create encrypted DB (power user)
 |   +-- shell                      -- Interactive DuckDB shell (raw; no masking)
 |   +-- ui                         -- DuckDB web UI (raw; no masking)
 |   +-- query <sql> [--output text|json|csv|markdown|box]  -- Raw direct-DB SQL,
@@ -681,10 +599,9 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   +-- info                       -- Show DB path, size, schema summary
 |   +-- backup                     -- Snapshot encrypted database to a backup file
 |   +-- restore                    -- Restore encrypted database from a backup file
+|   |                                 (prompts for its key if made under another one)
 |   +-- ps                         -- Show processes holding DB open
 |   +-- kill                       -- Release DB locks (confirm)
-|   +-- lock                       -- Clear cached encryption key
-|   +-- unlock                     -- Prompt for passphrase, cache key
 |   +-- key                        -- Manage the database encryption key
 |   |   +-- show
 |   |   +-- rotate                 -- Re-encrypt database with new key
@@ -714,8 +631,8 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   +-- seed                       -- Re-materialize seed models in isolation
 |   +-- status                     -- Show current model state and environment
 |   +-- validate                   -- Check model SQL parses and resolves
-|   +-- audit --start DATE --end DATE -- Run data quality assertions over a window
-|   +-- restate --model NAME --start DATE [--end DATE] -- Force recompute for a date range (confirm)
+|   +-- audit --from DATE --to DATE -- Run data quality assertions over a window
+|   +-- restate --model NAME --from DATE [--to DATE] -- Force recompute for a date range (confirm)
 |
 +-- extension                      -- (planned, extension-contracts.md) Extension authoring tools (operator/contributor)
 |   +-- validate <path>            -- Run framework validators on an extension directory
@@ -776,7 +693,7 @@ Naming follows [`extension-contracts.md`](extension-contracts.md) §"Naming and 
 ```
 Entity groups:  accounts (+ balance), transactions (+ matches, categorize, notes, tags, splits), assets
 Reference data: categories, merchants (taxonomies that transactions reference)
-Reports:        reports — per-report commands (net-worth, net-worth-currencies, net-worth-accounts, spending-trend, cash-flow, recurring-subscriptions, merchant-activity, uncategorized, large-transactions, balance-drift, realized-fx; budget read command de-registered pending the reports.budget view) plus seven verbs: list, run, explain span all three tiers; create, set, delete, reclassify own the user tier
+Reports:        reports — per-report commands (net-worth, net-worth-currencies, net-worth-accounts, spending-trend, cash-flow, recurring-subscriptions, merchant-activity, uncategorized, large-transactions, balance-drift, realized-fx; budget read command de-registered pending the reports.budget view) plus six verbs: list, run, explain span all three tiers; create, set, delete own the user tier
 System:         system (status, doctor, audit)
 Privacy:        privacy (redaction testing); synthetic (testing data generation)
 Data in:        import, sync
@@ -831,9 +748,11 @@ selectors to preserve bounded agent context.
 | Assert a balance | `accounts balance assert ...` | `accounts_balance_assert` | `POST /accounts/{id}/balances` |
 | Balance history | `accounts balance history` | `accounts_balances(view="history", account=...)` | `GET /accounts/{id}/balances/history` |
 | Net worth now | `reports net-worth` | `reports(report_id="core:net_worth")` | `GET /reports/net-worth` |
-| Pending matches | `transactions matches pending` | `reviews(kind="matches", status="pending")` | `GET /transactions/matches/pending` |
-| Match history | `transactions matches history` | `reviews(kind="matches", status="history")` | `GET /transactions/matches` |
-| Locate an accepted match operation | `transactions matches history` | `system_audit(view="history", ...)` or `system_audit(view="events", ...)` | `GET /transactions/matches` |
+| Pending matches | `review list --type matches` | `reviews(kind="matches", status="pending")` | `GET /transactions/matches/pending` |
+| Match history | `review list --type matches --history` | `reviews(kind="matches", status="history")` | `GET /transactions/matches` |
+| Locate an accepted match operation | `review list --type matches --history` | `system_audit(view="history", ...)` or `system_audit(view="events", ...)` | `GET /transactions/matches` |
+| List any review queue | `review list --type <queue> [--history]` | `reviews(kind=..., status=...)` | — |
+| Answer review items | `review decide <id>... <answer> --type <queue>` | the decide tool each `reviews` page names | — |
 | Undo a match | `transactions matches undo <match_id>` | `system_audit_undo(operation_id=<operation_id>)` after locating the audit operation | `POST /transactions/matches/{match_id}/undo` |
 | Run matching | `transactions matches run` | `refresh_run(steps=["match"])` | `POST /refresh/match` |
 | Run investment matching after M1J.7 slice 2 | `investments matches run` | `refresh_run`, with `steps` set to `investment_match` | `POST /refresh/investment-match` (after M1J.7 slice 2) |
@@ -910,9 +829,6 @@ Generated by `profile create`:
 ```yaml
 # Profile: default
 # Created: 2026-04-20
-
-database:
-  encryption_key_mode: auto    # auto (OS keychain) or passphrase
 
 logging:
   level: INFO                  # DEBUG, INFO, WARNING, ERROR, CRITICAL
@@ -1008,10 +924,16 @@ $ moneybin import files march-statement.csv
   Categorized: 38 auto-classified, 4 need review
 ✅ Imported 44 new transactions
 👀 4 uncategorized transactions and 2 transfers need review
-💡 Run 'moneybin transactions categorize auto review' or 'moneybin transactions matches pending'
+💡 Run 'moneybin review' to see what needs a decision
 ```
 
 Error handling: if any pipeline stage fails, prior stages' data is preserved (raw data is already loaded). The error message identifies which stage failed and how to retry just that stage.
+
+`import files`, `import preview` and `import confirm` report one of five
+outcomes (or `already_imported` for a repeat file) with `row_count` and `row_kind`, in text and in JSON (error responses
+carry them in `error.details`). `needs_help` and `unsupported` exit 1, a batch
+continues past them, and it ends with a count per outcome. See
+[`smart-import-recovery.md`](smart-import-recovery.md) requirements 1-3.
 
 ### `sync pull` follows the same pattern
 
@@ -1124,11 +1046,11 @@ ADR-016 and the archived MCP catalog. Current sibling mappings are:
 | `accounts list/get/summary/resolve` | `accounts(view=..., account=..., query=...)` |
 | `accounts balance show/history/list/reconcile` | `accounts_balances(view=..., account=...)` |
 | `reports *` | `reports(report_id=..., parameters=...)` |
-| `transactions matches pending/history` | `reviews(kind="matches", status=...)` |
+| `review list --type matches [--history]` | `reviews(kind="matches", status=...)` |
 | `transactions categorize pending` | `reviews(kind="categorization", status="pending")` |
 | `categories list`, `merchants list` | `taxonomy(view=...)` |
-| `categories mappings pending` | `reviews(kind="source_categories", status="pending")` |
-| `categories mappings set/remove` | `taxonomy_set(items=[...])` with `kind="source_category"` items |
+| `review list --type source-categories` | `reviews(kind="source_categories", status="pending")` |
+| `review decide --type source-categories`, `categories mappings remove` | `taxonomy_set(items=[...])` with `kind="source_category"` items |
 | `transactions matches run` | `refresh_run(steps=["match"])` |
 | `investments matches run` | `refresh_run`, with `steps` set to `investment_match` after M1J.7 slice 2 |
 | `transform apply` | `refresh_run(steps=["transform"])` |
@@ -1217,7 +1139,7 @@ Structural changes, profile system, and thin wrappers around existing tools.
 | Remove `data extract *` | Delete CLI module |
 | Dissolve `data` subgroup | Move categorize + transform to top-level |
 | `db ps` / `db kill` (moved from `mcp show`/`mcp kill`) | Rename |
-| `db lock` / `db unlock` / `db rotate-key` | Per privacy-data-protection spec |
+| `db rotate-key` | Per privacy-data-protection spec |
 | `mcp serve` DB lock error handling | Add try/catch with helpful message |
 | `mcp list-tools` / `mcp list-prompts` | Enumerate from tool registry |
 | `mcp install` / `mcp config path` | Template generation + file write (install); install-target lookup (config path) |
@@ -1275,7 +1197,7 @@ These existing specs define CLI commands that need updates to reflect v2's taxon
 | `budget-tracking.md` | `track budget *` → `budget *`; the budget-vs-actual read command (`reports budget`) is de-registered pending the `reports.budget` view (M3C) and returns when the view ships | Future MCP capabilities remain unnamed until bounded-registry admission. |
 | `moneybin-mcp.md` | n/a | Maintain the current registry and selectors; historical names stay in ADR-016 and the archived catalog. |
 | `observability.md` | No structural change. Verify command signatures match. | n/a |
-| `privacy-data-protection.md` | `db lock`/`unlock`/`rotate-key` already match. | n/a |
+| `privacy-data-protection.md` | `db key rotate` already matches. | n/a |
 | `database-migration.md` | Verify `db migrate apply/status` matches. | n/a |
 
 ## Future Specs to Add
@@ -1324,7 +1246,7 @@ These were identified during design and should be added to the spec index:
 
 ## Dependencies
 
-- `privacy-data-protection.md` — `db lock/unlock/rotate-key` commands, `Database` class
+- `privacy-data-protection.md` — `db key` commands, `Database` class
 - `smart-import-tabular.md` — `import file` detection flags
 - `sync-overview.md` — `sync` subcommand surface
 - SQLMesh — `transform` wrapper commands
@@ -1345,6 +1267,8 @@ These were identified during design and should be added to the spec index:
 
 | Date | Version | Summary |
 |---|---|---|
+| 2026-12-27 | v2 audit | Removed the per-queue `pending`, `history`, `set`, `accept`, `resolve` and `list-conflicts` commands, `transactions review`, and the `--confirm`, `--reject` and `--confirm-all` options. `review list` and `review decide` cover every queue. |
+| 2026-12-25 | v2 audit | Removed `reports reclassify`. Saved reports run against views that already hide account numbers, so no stored class is left to lower ([`reports-dynamic.md`](reports-dynamic.md) R4). |
 | 2026-09-13 | v2 audit | Added `reports realized-fx` (`core:realized_fx`) — the seventh view-backed report, framework-generated from an `@report` runner exactly like its six siblings, exposing realized foreign-exchange gain/loss per consumed Currency lot: `--from-date`, `--to-date`, `--currency`, `--coverage`. |
 | 2026-07-26 | v2 audit | Added seven tier-spanning `reports` verbs for user-created reports ([`reports-dynamic.md`](reports-dynamic.md) R5/R6): `list`, `run`, and `explain` serve built-in, extension, and user tiers; `create`, `set`, `delete`, and `reclassify` own the user tier. All seven are CLI-only — no MCP identity is named for a lifecycle or inspection verb, and `reports(report_id=..., parameters=...)` remains the only MCP identity in this area. `HANDLE` resolves a `report_id` first, then a name, on every verb that takes one. |
 | 2026-07-19 | v2 audit | Executable capability/outcome parity replaces canonical-name parity. Added `accounts summary`; implemented the formerly-placeholder `categories list/create/set` and `merchants list/create` routes through `CategorizationService`; `sync logout` now clears both credentials and pending profile-scoped device-auth sessions. The MCP peers consolidate under `accounts`, `taxonomy`/`taxonomy_set`, and the existing sync quartet. |

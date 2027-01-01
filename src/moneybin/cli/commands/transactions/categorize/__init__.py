@@ -13,6 +13,17 @@ from typing import Literal, cast
 import typer
 
 from moneybin import error_codes
+from moneybin.cli.filters import (
+    account_option,
+    accounts_option,
+    from_option,
+    limit_option,
+    max_amount_option,
+    min_amount_option,
+    parse_amount_range,
+    parse_date_range,
+    to_option,
+)
 from moneybin.cli.output import (
     OutputFormat,
     emit_human_result,
@@ -33,8 +44,6 @@ from moneybin.cli.utils import (
     abort_cli_error,
     get_terminal_policy,
     handle_cli_errors,
-    parse_cli_date,
-    parse_cli_decimal,
 )
 from moneybin.database import get_database
 from moneybin.errors import ErrorDetail
@@ -60,24 +69,15 @@ app.command("commit-from-file")(categorize_commit_from_file)
 
 @app.command("pending")
 def categorize_pending(
-    limit: int = typer.Option(
-        50, "--limit", help="Maximum rows (default 50, max 1000)."
-    ),
+    limit: int = limit_option(50, detail=" (at most 1,000)"),
     sort: str = typer.Option(
         "date",
         "--sort",
         help="Sort order: 'date' (most recent first) or 'impact' (ABS(amount)*age_days).",
     ),
-    min_amount: str = typer.Option(
-        "0",
-        "--min-amount",
-        help="Filter to ABS(amount) >= this value.",
-    ),
-    account: str | None = typer.Option(
-        None,
-        "--account",
-        help="Filter to one account: name, handle or id.",
-    ),
+    min_amount: str | None = min_amount_option,
+    max_amount: str | None = max_amount_option,
+    account: str | None = account_option,
     pending_only: bool = typer.Option(
         False,
         "--pending-only",
@@ -91,11 +91,11 @@ def categorize_pending(
 
     Excludes transfer pairs and archived accounts. The default is uncategorized
     inventory; --pending-only filters current review attempts before --limit.
-    Decision IDs name those attempts; reject one with review --type categorize --reject.
+    Decision IDs name those attempts; `moneybin review decide` takes them.
 
       moneybin transactions categorize pending
       moneybin transactions categorize pending --sort impact
-      moneybin transactions categorize pending --min-amount 20 --output json
+      moneybin transactions categorize pending --max-amount -20 --output json
     """
     from moneybin.privacy.payloads.categorize import CatPendingPayload, PendingTxnRow
     from moneybin.protocol.envelope import build_envelope
@@ -104,8 +104,8 @@ def categorize_pending(
     from moneybin.services.account_service import AccountService
     from moneybin.services.categorization import CategorizationService
 
-    min_amount_dec = parse_cli_decimal(
-        min_amount, "--min-amount", cli_actor="categorize_pending"
+    lowest, highest = parse_amount_range(
+        min_amount, max_amount, cli_actor="categorize_pending"
     )
 
     if sort not in {"date", "impact"}:
@@ -127,7 +127,8 @@ def categorize_pending(
                 records = service.list_pending_review_transactions(
                     limit=min(limit, 1000),
                     sort=cast(Literal["date", "impact"], sort),
-                    min_amount=min_amount_dec,
+                    min_amount=lowest,
+                    max_amount=highest,
                     account_id=account_id,
                 )
                 decision_ids = {
@@ -135,19 +136,30 @@ def categorize_pending(
                     for row in records or []
                 }
             else:
-                records = service.list_uncategorized_transactions(
+                records = service.queries.list_uncategorized_transactions(
                     limit=min(limit, 1000),
                     sort=cast(Literal["date", "impact"], sort),
-                    min_amount=min_amount_dec,
+                    min_amount=lowest,
+                    max_amount=highest,
                     account_id=account_id,
                 )
-                attempts = service.project_pending_review_attempts([
+                attempts = service.review_decisions.project_pending_attempts([
                     str(row["transaction_id"]) for row in records or []
                 ])
                 decision_ids = {
                     transaction_id: str(attempt["decision_id"])
                     for transaction_id, attempt in attempts.items()
                 }
+            total = (
+                service.queries.count_uncategorized_transactions(
+                    min_amount=lowest,
+                    max_amount=highest,
+                    account_id=account_id,
+                    pending_only=pending_only,
+                )
+                if records is not None
+                else 0
+            )
             names = fetch_account_names(
                 db,
                 (
@@ -160,7 +172,6 @@ def categorize_pending(
         typer.echo("No data — import transactions first.", err=True)
         raise typer.Exit(0)
 
-    effective_limit = min(limit, 1000)
     scope_terms = [
         "pending review attempts"
         if pending_only
@@ -168,16 +179,21 @@ def categorize_pending(
     ]
     if account_id is not None:
         scope_terms.append(f"account {names.get(account_id, UNNAMED_ACCOUNT_LABEL)}")
-    if min_amount_dec:
-        scope_terms.append(f"minimum amount {min_amount_dec}")
+    if lowest is not None:
+        scope_terms.append(f"amount at least {lowest}")
+    if highest is not None:
+        scope_terms.append(f"amount at most {highest}")
     if sort != "date":
         scope_terms.append(f"sort {sort}")
     scope = "Scope: " + "; ".join(scope_terms) + "."
-    has_filter = account_id is not None or bool(min_amount_dec) or sort != "date"
+    has_filter = (
+        account_id is not None
+        or lowest is not None
+        or highest is not None
+        or sort != "date"
+    )
     next_action = (
-        "Next: moneybin transactions categorize pending --min-amount 0"
-        if min_amount_dec
-        else "Next: moneybin transactions categorize pending"
+        "Next: moneybin transactions categorize pending"
         if has_filter
         else "Next: moneybin transactions categorize stats"
     )
@@ -203,7 +219,9 @@ def categorize_pending(
             for r in records
         ]
     )
-    envelope = build_envelope(data=payload)
+    envelope = build_envelope(
+        data=payload, total_count=total, returned_count=len(records)
+    )
 
     def _render_table(_: object) -> None:
         policy = get_terminal_policy(no_pager=no_pager)
@@ -331,7 +349,7 @@ def categorize_pending(
                 ],
                 disclosures=(
                     scope,
-                    f"Showing {len(records):,} (limit {effective_limit:,}; total unknown).",
+                    f"Showing {len(records):,} of {total:,}.",
                 ),
             ),
             policy=policy,
@@ -430,7 +448,7 @@ def categorize_commit(
     if items:
         with handle_cli_errors(cli_actor="categorize_commit"):
             with get_database(read_only=False) as db:
-                result = CategorizationService(db).categorize_items(items)
+                result = CategorizationService(db).orchestrator.categorize_items(items)
     else:
         result = CategorizationResult(applied=0, skipped=0, errors=0, error_details=[])
     result.merge_parse_errors(parse_errors)
@@ -588,7 +606,7 @@ def categorize_improve_ai(output: OutputFormat = output_option) -> None:
 
     with handle_cli_errors(cli_actor="categorize_improve_ai"):
         with get_database(read_only=False) as db:
-            count = CategorizationService(db).improve_ai_categories()
+            count = CategorizationService(db).orchestrator.improve_ai_categories()
 
     payload = ImproveAiPayload(upgraded_count=count)
     envelope = build_envelope(data=payload, sensitivity="low")
@@ -616,17 +634,10 @@ def categorize_improve_ai(output: OutputFormat = output_option) -> None:
 
 @app.command("assist")
 def categorize_assist(
-    limit: int = typer.Option(
-        100, "--limit", help="Maximum number of records to return (default 100)."
-    ),
-    accounts: list[str] = typer.Option(
-        [], "--account", help="Account name, handle or id (repeatable)."
-    ),
-    date_range: str | None = typer.Option(
-        None,
-        "--date-range",
-        help="Date range as START,END (YYYY-MM-DD, inclusive).",
-    ),
+    limit: int = limit_option(100),
+    accounts: list[str] = accounts_option,
+    date_from: str | None = from_option,
+    date_to: str | None = to_option,
     output: OutputFormat = output_option,
     no_pager: bool = no_pager_option,
 ) -> None:
@@ -643,67 +654,42 @@ def categorize_assist(
     Pipe the JSON output into an LLM workflow; commit decisions back via
     `moneybin transactions categorize commit`.
     """
-    from moneybin.metrics.registry import CATEGORIZE_ASSIST_CALLS_TOTAL
-    from moneybin.privacy.payloads.categorize import AssistRow, CatAssistPayload
+    from moneybin.privacy.payloads.categorize import CatAssistPayload
     from moneybin.privacy.sensitivity import audit_log
     from moneybin.protocol.envelope import build_envelope
     from moneybin.services.account_service import AccountService
     from moneybin.services.categorization import CategorizationService
 
-    date_tuple: tuple[str, str] | None = None
-    if date_range:
-        parts = [p.strip() for p in date_range.split(",")]
-        if len(parts) != 2:
-            abort_cli_error(
-                ValueError("--date-range must be START,END (YYYY-MM-DD,YYYY-MM-DD)."),
-                output=output,
-                exit_code=2,
-                cli_actor="categorize_assist",
-            )
-        start, end = (
-            parse_cli_date(
-                part, "--date-range", cli_actor="categorize_assist"
-            ).isoformat()
-            for part in parts
-        )
-        date_tuple = (start, end)
+    start, end = parse_date_range(date_from, date_to, cli_actor="categorize_assist")
 
     with handle_cli_errors(cli_actor="categorize_assist"):
         with get_database(read_only=True) as db:
             resolver = AccountService(db)
             account_ids = [resolver.resolve_account(a) for a in accounts] or None
-            redacted = CategorizationService(db).categorize_assist(
+            assist = CategorizationService(db).assist
+            redacted = assist.categorize_assist(
                 limit=limit,
                 account_filter=account_ids,
-                date_range=date_tuple,
+                date_from=start,
+                date_to=end,
+            )
+            total = assist.count_assistable(
+                account_filter=account_ids, date_from=start, date_to=end
             )
 
-    CATEGORIZE_ASSIST_CALLS_TOTAL.labels(surface="cli").inc()
     audit_log(
         tool="transactions_categorize_assist",
         sensitivity="medium",
         metadata={"txn_count": len(redacted), "account_filter": account_ids},
     )
 
-    payload = CatAssistPayload(
-        transactions=[
-            AssistRow(
-                transaction_id=r.transaction_id,
-                description_scrubbed=r.description_scrubbed,
-                memo_scrubbed=r.memo_scrubbed,
-                source_type=r.source_type,
-                transaction_type=r.transaction_type,
-                check_number=r.check_number,
-                is_transfer=r.is_transfer,
-                possible_transfer=r.possible_transfer,
-                transfer_pair_id=r.transfer_pair_id,
-                payment_channel=r.payment_channel,
-                amount_sign=r.amount_sign,
-            )
-            for r in redacted
-        ]
+    payload = CatAssistPayload(transactions=redacted)
+    envelope = build_envelope(
+        data=payload,
+        sensitivity="medium",
+        total_count=total,
+        returned_count=len(redacted),
     )
-    envelope = build_envelope(data=payload, sensitivity="medium")
 
     def _render_table(_: object) -> None:
         policy = get_terminal_policy(no_pager=no_pager)
@@ -725,7 +711,7 @@ def categorize_assist(
                 )
             ]
             disclosures = (
-                f"Showing {len(payload.transactions):,} (limit {limit:,}; total unknown).",
+                f"Showing {len(payload.transactions):,} of {total:,}.",
                 "Use --output json when sending this data to an LLM.",
             )
         emit_human_result(
@@ -755,7 +741,7 @@ def stats(
             # `stats()` rather than `categorization_stats()`: the typed result
             # already knows how to become the payload the MCP tool returns for
             # the same numbers, so both surfaces report one shape.
-            coverage = CategorizationService(db).stats()
+            coverage = CategorizationService(db).queries.stats()
 
     render_or_json(
         build_envelope(data=coverage.to_payload()),

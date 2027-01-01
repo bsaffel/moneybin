@@ -21,6 +21,7 @@ import pytest
 
 from moneybin.services.auto_rule_service import AutoRuleService
 from moneybin.services.transaction_service import TransactionService
+from tests.moneybin.db_helpers import ensure_category
 from tests.scenarios._runner import load_shipped_scenario
 from tests.scenarios._runner.fixture_loader import load_fixture_into_db
 from tests.scenarios._runner.loader import FixtureSpec
@@ -93,8 +94,12 @@ def test_manual_entry_auto_rule_training() -> None:
         # the imported one must produce (or update) a proposal whose
         # sample_txn_ids contains the imported transaction_id.
         auto = AutoRuleService(db)
-        manual_pid = auto.record_categorization(manual_txn_id, "Coffee")
-        imported_pid = auto.record_categorization(imported_txn_id, "Coffee")
+        manual_pid = auto.record_categorization(
+            manual_txn_id, ensure_category(db, "Coffee")
+        )
+        imported_pid = auto.record_categorization(
+            imported_txn_id, ensure_category(db, "Coffee")
+        )
 
         # Assertion 1 (negative): manual categorization returned None
         # (filter early-returned) and produced no proposal.

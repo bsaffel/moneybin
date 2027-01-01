@@ -6,7 +6,7 @@
    actions re-binds to the same canonical security). Written only through
    SecurityLinksRepo, which pairs every mutation with app.audit_log (Invariant 10). */
 /* Invariant: at most one accepted binding per (source_type, ref_kind, ref_value).
-   Enforced at the repository layer (SecurityLinksRepo._guard_uniqueness) — DuckDB
+   Enforced at the repository layer (LinksRepoBase._guard_uniqueness) — DuckDB
    cannot express a partial unique index (WHERE status='accepted'), so this cannot
    be a storage-level constraint. */
 CREATE TABLE IF NOT EXISTS app.security_links (

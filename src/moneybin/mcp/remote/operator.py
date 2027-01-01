@@ -24,6 +24,7 @@ from moneybin.services.remote_access.control import (
     ControlRequest,
     LocalControlError,
     LockRequest,
+    ResumeRequest,
     ReviewReceiptRequest,
     RevokeRequest,
     StatusRequest,
@@ -77,6 +78,8 @@ class LocalOperator:
         database_path: Path,
         session_healthy: Callable[[], bool],
         verified_connection: Callable[[VerifiedConnection], Awaitable[bool]],
+        verified_assistant: Callable[[VerifiedConnection], Awaitable[bool]]
+        | None = None,
         generation: str | None = None,
         begin_pairing: BeginPairing | None = None,
         cancel_pairing: CancelPairing | None = None,
@@ -94,6 +97,7 @@ class LocalOperator:
         self._database_path = database_path
         self._session_healthy = session_healthy
         self._verified_connection = verified_connection
+        self._verified_assistant = verified_assistant
         self._generation = generation
         self._begin_pairing = begin_pairing
         self._cancel_pairing = cancel_pairing
@@ -111,6 +115,7 @@ class LocalOperator:
             "resource": self._deployment.resource_url,
             "issuer": self._deployment.identity_issuer,
             "locked": locked,
+            **({"session_bound": True} if not locked and expiry is None else {}),
             "expires_at": None if expiry is None else expiry.isoformat(),
             "available": available and self._session_healthy(),
         }
@@ -134,7 +139,7 @@ class LocalOperator:
 
     async def _apply(self, request: ControlRequest) -> dict[str, JsonValue]:
         async with asyncio.timeout(CONTROL_DEADLINE_SECONDS), self._commands:
-            if self._stopping and request.command in {"unlock", "approve"}:
+            if self._stopping and request.command in {"unlock", "resume", "approve"}:
                 raise LocalControlError("Local worker is stopping.")
             if isinstance(
                 request,
@@ -213,7 +218,12 @@ class LocalOperator:
                     "withdrawn": True,
                     "deployment_digest": self._deployment.identity_digest,
                 }
-            if isinstance(request, UnlockRequest):
+            if isinstance(request, (UnlockRequest, ResumeRequest)):
+                if (
+                    request.expected_generation is not None
+                    and request.expected_generation != self._generation
+                ):
+                    raise LocalControlError("Local session changed.")
                 if not self._session_healthy():
                     raise LocalControlError("Local session is unavailable.")
                 intent = self._authority.begin_unlock()
@@ -225,14 +235,20 @@ class LocalOperator:
                     )
                     if not self._session_healthy():
                         raise LocalControlError("Local session is unavailable.")
-                    self._authority.unlock(
-                        timedelta(seconds=request.duration_seconds), intent=intent
-                    )
+                    if isinstance(request, ResumeRequest):
+                        self._authority.resume(intent=intent)
+                    else:
+                        self._authority.unlock(
+                            timedelta(seconds=request.duration_seconds), intent=intent
+                        )
                 except Exception:
                     raise LocalControlError(
                         "Local unlock could not be verified."
                     ) from None
-                return self._status()
+                status = self._status()
+                if request.expected_generation is not None:
+                    status["generation"] = self._generation
+                return status
             else:
                 if (
                     request.require_unapproved
@@ -254,8 +270,16 @@ class LocalOperator:
                     or not self._session_healthy()
                 ):
                     raise LocalControlError("Local approval terms are not authorized.")
+                verify = (
+                    self._verified_assistant
+                    if approval.remembered
+                    else self._verified_connection
+                )
                 if (
-                    await self._verified_connection(connection) is not True
+                    verify is None
+                    or (approval.remembered and not request.require_unapproved)
+                    or await verify(connection) is not True
+                    or self._stopping
                     or not self._session_healthy()
                 ):
                     raise LocalControlError("Local approval terms are not authorized.")
@@ -264,7 +288,9 @@ class LocalOperator:
                 )
                 return {
                     "grant_id": grant.id,
-                    "expires_at": grant.approval.expires_at.isoformat(),
+                    "expires_at": None
+                    if grant.approval.expires_at is None
+                    else grant.approval.expires_at.isoformat(),
                 }
 
 

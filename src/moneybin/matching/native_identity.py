@@ -14,7 +14,7 @@ def native_event_scopes(
     if not values:
         return {}
     rows = db.execute(
-        f"""SELECT DISTINCT transaction_reference, source_origin, account_id
+        f"""SELECT DISTINCT transaction_reference, source_origin, source_account_key
             FROM {SIMPLEFIN_TRANSACTIONS.full_name}
             WHERE transaction_reference IN (SELECT UNNEST(?::VARCHAR[]))""",  # noqa: S608  # trusted TableRef and bound native references
         [values],

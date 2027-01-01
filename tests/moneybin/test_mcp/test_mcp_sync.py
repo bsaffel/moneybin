@@ -20,6 +20,8 @@ from moneybin.connectors.sync_models import (
 )
 from moneybin.errors import UserError
 from moneybin.mcp.tools.sync import register_sync_tools
+from moneybin.privacy.payloads.sync import SyncPullPayload
+from moneybin.protocol.envelope import ResponseEnvelope
 from moneybin.services.refresh_outcome import RefreshStepOutcome, StageOutcome
 from moneybin.services.sync_service import SyncPurgePlan
 
@@ -50,8 +52,8 @@ async def test_sync_pull_returns_envelope_with_summary(mock_build: MagicMock) ->
     mock_build.return_value.__enter__.return_value = service
     from moneybin.mcp.tools.sync import sync_pull
 
-    envelope = sync_pull()
-    assert envelope.summary.sensitivity == "low"
+    envelope = await sync_pull()
+    assert envelope.summary.sensitivity == "medium"
     assert envelope.data.transactions_loaded == 5
     service.pull.assert_called_once()
 
@@ -88,7 +90,7 @@ async def test_sync_pull_surfaces_security_resolution_failure(
     mock_build.return_value.__enter__.return_value = service
     from moneybin.mcp.tools.sync import sync_pull
 
-    envelope = sync_pull()
+    envelope = await sync_pull()
 
     data = envelope.data
     assert data.security_resolution_error == "database is locked"
@@ -124,9 +126,9 @@ async def test_sync_pull_coarse_preserves_partial_failure_recovery_actions(
         investment_source_overlap_accounts=["acct_1"],
     )
     mock_build.return_value.__enter__.return_value = service
-    from moneybin.mcp.tools.sync import sync_pull_coarse
+    from moneybin.mcp.tools.sync import sync_pull
 
-    envelope = await sync_pull_coarse()
+    envelope = await sync_pull()
 
     actions = " ".join(envelope.actions)
     assert "security resolution failed" in actions
@@ -153,9 +155,9 @@ async def test_sync_pull_coarse_surfaces_mutual_exclusion_as_mutation_error(
         code=error_codes.MUTATION_INVALID_INPUT,
     )
     mock_build.return_value.__enter__.return_value = service
-    from moneybin.mcp.tools.sync import sync_pull_coarse
+    from moneybin.mcp.tools.sync import sync_pull
 
-    envelope = await sync_pull_coarse(institution="Chase")
+    envelope = await sync_pull(institution="Chase")
 
     assert envelope.error is not None
     assert envelope.error.code == error_codes.MUTATION_INVALID_INPUT
@@ -178,7 +180,7 @@ async def test_sync_pull_flags_pending_security_review(mock_build: MagicMock) ->
     mock_build.return_value.__enter__.return_value = service
     from moneybin.mcp.tools.sync import sync_pull
 
-    envelope = sync_pull()
+    envelope = await sync_pull()
 
     assert envelope.data.security_resolution["proposed"] == 2
     actions_text = " ".join(envelope.actions)
@@ -202,7 +204,7 @@ async def test_sync_pull_flags_manual_plaid_overlap(mock_build: MagicMock) -> No
     mock_build.return_value.__enter__.return_value = service
     from moneybin.mcp.tools.sync import sync_pull
 
-    envelope = sync_pull()
+    envelope = await sync_pull()
 
     assert envelope.data.investment_source_overlap_accounts == ["acc_a", "acc_b"]
     actions_text = " ".join(envelope.actions)
@@ -213,7 +215,7 @@ async def test_sync_pull_flags_manual_plaid_overlap(mock_build: MagicMock) -> No
 
 @pytest.mark.unit
 @patch("moneybin.mcp.tools.sync._build_sync_service")
-async def test_sync_status_returns_low_sensitivity(mock_build: MagicMock) -> None:
+async def test_sync_status_returns_medium_sensitivity(mock_build: MagicMock) -> None:
     service = MagicMock()
     service.list_connections.return_value = [
         SyncConnectionView(
@@ -230,8 +232,8 @@ async def test_sync_status_returns_low_sensitivity(mock_build: MagicMock) -> Non
     mock_build.return_value.__enter__.return_value = service
     from moneybin.mcp.tools.sync import sync_status
 
-    envelope = sync_status()
-    assert envelope.summary.sensitivity == "low"
+    envelope = await sync_status()
+    assert envelope.summary.sensitivity == "medium"
     assert envelope.data.connections[0].institution_name == "Chase"
 
 
@@ -250,8 +252,8 @@ async def test_sync_link_returns_link_url_with_medium_sensitivity(
     mock_build.return_value.__enter__.return_value = service
     from moneybin.mcp.tools.sync import sync_link
 
-    envelope = sync_link()
-    assert envelope.summary.sensitivity == "low"
+    envelope = await sync_link()
+    assert envelope.summary.sensitivity == "medium"
     assert envelope.data.session_id == "sess_abc"
     assert envelope.data.link_url == "https://hosted.plaid.com/link/xyz"
     # Agent should know about expiration to decide when to give up polling
@@ -269,7 +271,7 @@ async def test_sync_link_status_pending(mock_client_builder: MagicMock) -> None:
     from moneybin.connectors.sync_models import LinkStatusResponse
 
     client = MagicMock()
-    # MCP sync_link_status uses the public get_link_status single-shot
+    # sync_status(session_id=...) uses the public get_link_status single-shot
     # method on the client (was reaching into _authed_request before).
     client.get_link_status.return_value = LinkStatusResponse(
         session_id="sess_abc",
@@ -277,9 +279,9 @@ async def test_sync_link_status_pending(mock_client_builder: MagicMock) -> None:
         expiration=datetime(2026, 5, 13, 13, 30, tzinfo=UTC),
     )
     mock_client_builder.return_value = client
-    from moneybin.mcp.tools.sync import sync_link_status
+    from moneybin.mcp.tools.sync import sync_status
 
-    envelope = sync_link_status(session_id="sess_abc")
+    envelope = await sync_status(session_id="sess_abc")
     assert envelope.data.status == "pending"
     assert envelope.data.expiration is not None
 
@@ -775,7 +777,7 @@ async def test_sync_pull_offers_the_embedded_refresh_its_own_retries(
     mock_build.return_value.__enter__.return_value = service
     from moneybin.mcp.tools.sync import sync_pull
 
-    envelope = sync_pull()
+    envelope: ResponseEnvelope[SyncPullPayload] = await sync_pull()
 
     steps = [
         action.arguments.get("steps") for action in (envelope.recovery_actions or [])
@@ -803,7 +805,7 @@ async def test_sync_pull_names_the_manual_remedy_for_an_unpublished_pair(
     mock_build.return_value.__enter__.return_value = service
     from moneybin.mcp.tools.sync import sync_pull
 
-    envelope = sync_pull()
+    envelope = await sync_pull()
 
     assert any("fx set" in action for action in envelope.actions)
     assert not envelope.recovery_actions, "the futile retry stays withheld"
@@ -832,7 +834,7 @@ async def test_sync_pull_withholds_retries_when_the_apply_failed(
     mock_build.return_value.__enter__.return_value = service
     from moneybin.mcp.tools.sync import sync_pull
 
-    assert not sync_pull().recovery_actions
+    assert not (await sync_pull()).recovery_actions
 
 
 def _purge_plan(*, connected: bool = True, rows: int = 3) -> SyncPurgePlan:

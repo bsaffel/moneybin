@@ -16,15 +16,19 @@ test.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
 import pytest
+from prometheus_client import REGISTRY
 
 from moneybin.database import Database
+from moneybin.extractors.pdf.fingerprint import compute_fingerprint, pdf_format_name
 from moneybin.extractors.pdf.ir import PdfDocument, PdfTable
-from moneybin.metrics.registry import PDF_BRIDGE_EGRESS_TOTAL, PDF_SIGN_GATE_TOTAL
+from moneybin.repositories.pdf_formats_repo import PdfFormatsRepo
+from moneybin.services.import_request import ImportRequest
 from moneybin.services.import_service import BridgeApplyResult, ImportService
 from moneybin.tables import PDF_FORMATS, TABULAR_TRANSACTIONS
 from tests.moneybin.db_helpers import create_core_tables
@@ -142,7 +146,12 @@ def _pdf_path(tmp_path: Path) -> Path:
 
 
 def _apply_bridge(
-    db: Database, file_path: Path, bridge_response: dict[str, Any], **kwargs: Any
+    db: Database,
+    file_path: Path,
+    bridge_response: dict[str, Any],
+    *,
+    request: ImportRequest | None = None,
+    **kwargs: Any,
 ) -> BridgeApplyResult:
     """Apply a bridge response, answering the account gate for ``_standard_doc``.
 
@@ -154,17 +163,9 @@ def _apply_bridge(
     return ImportService(db).apply_pdf_bridge_response(
         file_path,
         bridge_response,
-        account_bindings={"@0": "new"},
+        replace(request or ImportRequest(), account_bindings={"@0": "new"}),
         **kwargs,
     )
-
-
-def _applied_count() -> float:
-    return PDF_BRIDGE_EGRESS_TOTAL.labels(outcome="applied")._value.get()  # type: ignore[reportPrivateUsage]
-
-
-def _invalid_count() -> float:
-    return PDF_BRIDGE_EGRESS_TOTAL.labels(outcome="invalid")._value.get()  # type: ignore[reportPrivateUsage]
 
 
 # ---------------------------------------------------------------------------
@@ -175,7 +176,6 @@ def _invalid_count() -> float:
 def test_apply_reconciling_response_loads_transactions(
     db: Database, tmp_path: Path, stub_extract: list[PdfDocument]
 ) -> None:
-    before = _applied_count()
     result = _apply_bridge(db, _pdf_path(tmp_path), _bridge_response())
 
     assert isinstance(result, BridgeApplyResult)
@@ -183,7 +183,6 @@ def test_apply_reconciling_response_loads_transactions(
     assert result.import_id is not None
     assert result.rows_loaded == 2
     assert result.reject_reason is None
-    assert _applied_count() == before + 1
 
     loaded = db.conn.execute(
         f"SELECT COUNT(*) FROM {TABULAR_TRANSACTIONS.full_name} "  # noqa: S608  # TableRef constant, not user input
@@ -249,7 +248,10 @@ def test_apply_save_format_false_skips_persist(
     db: Database, tmp_path: Path, stub_extract: list[PdfDocument]
 ) -> None:
     result = _apply_bridge(
-        db, _pdf_path(tmp_path), _bridge_response(), save_format=False
+        db,
+        _pdf_path(tmp_path),
+        _bridge_response(),
+        request=ImportRequest(save_format=False),
     )
 
     assert result.outcome == "applied"
@@ -257,6 +259,104 @@ def test_apply_save_format_false_skips_persist(
         f"SELECT COUNT(*) FROM {PDF_FORMATS.full_name}"  # noqa: S608  # TableRef constant, not user input
     ).fetchone()
     assert rows is not None and rows[0] == 0
+
+
+def _headerless_doc(issuer_line: str) -> PdfDocument:
+    """Statement IR with no column header line and no tables."""
+    return PdfDocument(
+        source_file="statement.pdf",
+        text_lines=[
+            issuer_line,
+            "Account Number: 1234",
+            "Statement Period: 01/01/2024",
+            "To: 01/31/2024",
+            "Beginning Balance: $1000.00",
+            "Ending Balance: $1100.00",
+            "Activity detail",
+            "01/15/2024  Coffee Shop  -50.00",
+            "01/20/2024  Paycheck  150.00",
+            _ROW_REGION_END,
+        ],
+        tables=[],
+    )
+
+
+def _headerless_response() -> dict[str, Any]:
+    recipe = _valid_recipe_dict()
+    recipe["row_region"]["start_anchor"] = "Activity detail"
+    return _bridge_response(recipe=recipe)
+
+
+def test_apply_weak_layout_loads_without_saving_a_format(
+    db: Database, tmp_path: Path, stub_extract: list[PdfDocument]
+) -> None:
+    """Unknown issuer and no headers: the fingerprint could match anyone."""
+    stub_extract[0] = _headerless_doc("Example Credit Union Statement")
+
+    result = _apply_bridge(db, _pdf_path(tmp_path), _headerless_response())
+
+    assert (result.outcome, result.rows_loaded) == ("applied", 2)
+    assert result.format_name is None
+    assert db.conn.execute(
+        f"SELECT COUNT(*) FROM {PDF_FORMATS.full_name}"  # noqa: S608  # TableRef constant, not user input
+    ).fetchone() == (0,)
+    assert db.conn.execute(
+        "SELECT format_name FROM app.import_log WHERE import_id = ?",
+        [result.import_id],
+    ).fetchone() == (None,)
+
+
+def test_apply_known_issuer_without_headers_still_saves(
+    db: Database, tmp_path: Path, stub_extract: list[PdfDocument]
+) -> None:
+    stub_extract[0] = _headerless_doc("Chase Bank Statement")
+
+    result = _apply_bridge(db, _pdf_path(tmp_path), _headerless_response())
+
+    assert result.format_name is not None
+    assert db.conn.execute(
+        f"SELECT name FROM {PDF_FORMATS.full_name}"  # noqa: S608  # TableRef constant, not user input
+    ).fetchone() == (result.format_name,)
+
+
+def test_apply_weak_layout_does_not_overwrite_an_earlier_format(
+    db: Database, tmp_path: Path, stub_extract: list[PdfDocument]
+) -> None:
+    """A format saved before the rule: this statement may be another issuer's."""
+    doc = _headerless_doc("Example Credit Union Statement")
+    stub_extract[0] = doc
+    fp = compute_fingerprint(doc)
+    name = pdf_format_name(fp)
+    PdfFormatsRepo(db).save_new(
+        name=name,
+        recipe=_headerless_response()["recipe"],
+        fingerprint=fp,
+        institution_name=fp["issuer"],
+        document_kind="transactions",
+        front_end="pdfplumber",
+        routing="transactions",
+        sign_convention="negative_is_expense",
+        date_format=None,
+        number_format="us",
+        source="bridge",
+        actor="system",
+    )
+    corrected = _headerless_response()
+    corrected["recipe"]["fields"][1]["pattern"] = r"\S.*"
+    before = db.conn.execute(
+        f"SELECT version, extraction_recipe FROM {PDF_FORMATS.full_name}"  # noqa: S608  # TableRef constant, not user input
+    ).fetchall()
+
+    result = _apply_bridge(db, _pdf_path(tmp_path), corrected)
+
+    assert (result.outcome, result.format_name) == ("applied", None)
+    assert (
+        db.conn.execute(
+            f"SELECT version, extraction_recipe FROM {PDF_FORMATS.full_name}"  # noqa: S608  # TableRef constant, not user input
+        ).fetchall()
+        == before
+    )
+    assert PdfFormatsRepo(db).get_by_fingerprint(fp) is not None
 
 
 def test_apply_inverted_recipe_requires_human_confirmation(
@@ -268,7 +368,6 @@ def test_apply_inverted_recipe_requires_human_confirmation(
     # Reconciliation operates on the statement's source signs, before the
     # loader canonicalizes them, so this is a genuinely reconciling proposal.
     recipe = {**_valid_recipe_dict(), "sign_convention": "negative_is_income"}
-    before = PDF_SIGN_GATE_TOTAL.labels(outcome="proposed")._value.get()  # type: ignore[reportPrivateUsage]
 
     with pytest.raises(ImportConfirmationRequiredError) as exc:
         _apply_bridge(db, _pdf_path(tmp_path), _bridge_response(recipe=recipe))
@@ -278,7 +377,6 @@ def test_apply_inverted_recipe_requires_human_confirmation(
     assert exc.value.outcome.reason == "sign_convention"
     assert isinstance(exc.value.outcome.proposed, SignConventionProposal)
     assert exc.value.outcome.proposed.sign_convention == "negative_is_income"
-    assert PDF_SIGN_GATE_TOTAL.labels(outcome="proposed")._value.get() == before + 1  # type: ignore[reportPrivateUsage]
     loaded = db.conn.execute(
         f"SELECT COUNT(*) FROM {TABULAR_TRANSACTIONS.full_name} "  # noqa: S608  # TableRef constant, not user input
         "WHERE source_type = 'pdf'"
@@ -296,7 +394,7 @@ def test_apply_inverted_recipe_loads_after_human_confirmation(
         db,
         _pdf_path(tmp_path),
         _bridge_response(recipe=recipe),
-        confirm=True,
+        request=ImportRequest(confirm=True),
     )
 
     assert result.outcome == "applied"
@@ -323,7 +421,10 @@ def test_marker_backed_inverted_recipe_keeps_polarity_guard_after_confirmation(
     recipe = {**_valid_recipe_dict(), "sign_convention": "negative_is_income"}
 
     result = _apply_bridge(
-        db, _pdf_path(tmp_path), _bridge_response(recipe=recipe), confirm=True
+        db,
+        _pdf_path(tmp_path),
+        _bridge_response(recipe=recipe),
+        request=ImportRequest(confirm=True),
     )
 
     assert result.format_name is not None
@@ -360,14 +461,12 @@ def test_apply_non_reconciling_response_rejected(
     # closing far from opening so the 2 rows (net 100) can't tie out.
     stub_extract[0] = _standard_doc(opening="1000.00", closing="9999.00")
 
-    before_invalid = _invalid_count()
     result = _apply_bridge(db, _pdf_path(tmp_path), _bridge_response())
 
     assert result.outcome == "invalid"
     assert result.reject_reason == "reconciliation_failed"
     assert result.import_id is None
     assert result.rows_loaded == 0
-    assert _invalid_count() == before_invalid + 1
 
     loaded = db.conn.execute(
         f"SELECT COUNT(*) FROM {TABULAR_TRANSACTIONS.full_name} "  # noqa: S608  # TableRef constant, not user input
@@ -440,20 +539,6 @@ def test_apply_malformed_response_raises_bridge_response_error(
         _apply_bridge(db, _pdf_path(tmp_path), {"rows": []})
 
 
-def test_apply_malformed_response_bumps_invalid_metric(
-    db: Database, tmp_path: Path, stub_extract: list[PdfDocument]
-) -> None:
-    from moneybin.extractors.pdf.bridge import BridgeResponseError
-
-    # A parse/validation failure is an "invalid" bridge egress per the metric's
-    # documented semantics — it must bump the counter even though it raises
-    # before the reconciliation gate's own invalid bump.
-    before = _invalid_count()
-    with pytest.raises(BridgeResponseError):
-        _apply_bridge(db, _pdf_path(tmp_path), {"rows": []})
-    assert _invalid_count() == before + 1
-
-
 def test_apply_persists_a_bridge_recipe_unratified(
     db: Database, tmp_path: Path, stub_extract: list[PdfDocument]
 ) -> None:
@@ -518,7 +603,7 @@ def test_apply_uncompilable_regex_raises_bridge_response_error(
 
 
 # ---------------------------------------------------------------------------
-# Format-name honesty + extraction-failure metric
+# Format-name honesty + extraction failures
 # ---------------------------------------------------------------------------
 
 
@@ -536,7 +621,9 @@ def test_apply_bumps_version_when_format_preexists(
     assert first.format_name is not None
     assert first.rows_loaded == 2  # happy-path load works (not silently failing)
 
-    second = _apply_bridge(db, _pdf_path(tmp_path), _bridge_response(), force=True)
+    second = _apply_bridge(
+        db, _pdf_path(tmp_path), _bridge_response(), request=ImportRequest(force=True)
+    )
     assert second.outcome == "applied"
     assert second.import_id is not None
     # The bump persisted a new recipe version, so format_name is reported (not
@@ -567,7 +654,10 @@ def test_apply_bump_updates_stored_recipe(
     corrected = _valid_recipe_dict()
     corrected["fields"][1]["pattern"] = r"\S.*"
     result = _apply_bridge(
-        db, _pdf_path(tmp_path), _bridge_response(recipe=corrected), force=True
+        db,
+        _pdf_path(tmp_path),
+        _bridge_response(recipe=corrected),
+        request=ImportRequest(force=True),
     )
     assert result.format_name is not None
 
@@ -604,12 +694,15 @@ def test_apply_format_name_none_when_save_fails(
     assert result.format_name is None
 
 
-def test_apply_extraction_failure_bumps_failed_metric(
+def _pdf_errors(error_type: str) -> float:
+    labels = {"source_type": "pdf", "error_type": error_type}
+    return REGISTRY.get_sample_value("moneybin_import_errors_total", labels) or 0
+
+
+def test_apply_extraction_failure_is_counted(
     db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # An extraction failure on the bridge path bumps PDF_IMPORT_TOTAL with
-    # rung="bridge", mirroring the deterministic _import_pdf path.
-    from moneybin.metrics.registry import PDF_IMPORT_TOTAL
+    before = _pdf_errors("read")
 
     class _BoomExtractor:
         def extract(
@@ -620,29 +713,10 @@ def test_apply_extraction_failure_bumps_failed_metric(
     monkeypatch.setattr(
         "moneybin.extractors.pdf.extractor.PDFExtractor", _BoomExtractor
     )
-    before = PDF_IMPORT_TOTAL.labels(outcome="failed", rung="bridge")._value.get()  # type: ignore[reportPrivateUsage]
 
     with pytest.raises(ValueError, match="extract"):
         _apply_bridge(db, _pdf_path(tmp_path), _bridge_response())
-
-    after = PDF_IMPORT_TOTAL.labels(outcome="failed", rung="bridge")._value.get()  # type: ignore[reportPrivateUsage]
-    assert after == before + 1
-
-
-def test_apply_read_failure_bumps_failed_metric(db: Database, tmp_path: Path) -> None:
-    from moneybin.metrics.registry import PDF_IMPORT_TOTAL
-
-    path = _pdf_path(tmp_path)
-    before = PDF_IMPORT_TOTAL.labels(outcome="failed", rung="bridge")._value.get()  # type: ignore[reportPrivateUsage]
-
-    with (
-        patch.object(Path, "read_bytes", side_effect=OSError("PDF disappeared")),
-        pytest.raises(OSError, match="disappeared"),
-    ):
-        _apply_bridge(db, path, _bridge_response())
-
-    after = PDF_IMPORT_TOTAL.labels(outcome="failed", rung="bridge")._value.get()  # type: ignore[reportPrivateUsage]
-    assert after == before + 1
+    assert _pdf_errors("read") == before + 1
 
 
 # ---------------------------------------------------------------------------
@@ -689,7 +763,7 @@ def test_bridge_apply_gates_account_identity_before_begin_import(
 
     with pytest.raises(ImportConfirmationRequiredError) as exc:
         ImportService(db).apply_pdf_bridge_response(
-            _pdf_path(tmp_path), _bridge_response()
+            _pdf_path(tmp_path), _bridge_response(), ImportRequest()
         )
 
     outcome = exc.value.outcome
@@ -759,6 +833,8 @@ def test_a_repeated_bridge_response_is_a_no_op_until_forced(
     assert (repeat.outcome, repeat.rows_loaded) == ("already_imported", 0)
     assert repeat.import_id == first.import_id
 
-    forced = _apply_bridge(db, _pdf_path(tmp_path), _bridge_response(), force=True)
+    forced = _apply_bridge(
+        db, _pdf_path(tmp_path), _bridge_response(), request=ImportRequest(force=True)
+    )
     assert forced.outcome == "applied"
     assert forced.import_id != first.import_id

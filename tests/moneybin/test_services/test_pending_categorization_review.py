@@ -79,7 +79,7 @@ def test_status_counts_pending_attempts_instead_of_rejected_inventory(
     _reject(db, "rejected")
     service = CategorizationService(db)
     status = ReviewService(db).status()
-    assert service.count_uncategorized() == 2
+    assert service.queries.count_uncategorized() == 2
     assert status.counts["categorization"] == 1
     assert status.total == 1
 
@@ -209,7 +209,7 @@ def test_limit_one_fetches_bounded_rows_and_revalidates_exact_target(
         selected = load_items("categorize", 1)
     assert len(selected) == 1
     assert sizes and max(sizes) <= 1, sizes
-    target = str(dict(selected[0].evidence)["transaction id"])
+    target = str(dict(selected[0].evidence)["Transaction"])
     sizes.clear()
 
     def new_import_then_reject(*_args: object, **_kwargs: object) -> str:
@@ -268,8 +268,6 @@ def test_pending_selection_matches_revision_and_undo_projection(db: Database) ->
     for transaction_id in ("changed-revision", "stale-pending", "categorized"):
         categories.set(
             transaction_id,
-            category="Food",
-            subcategory=None,
             category_id="food",
             actor="test",
         )
@@ -316,14 +314,14 @@ def test_pending_read_preserves_no_import_and_missing_schema_distinction(
 
     service = CategorizationService(db)
     assert service.list_pending_review_transactions(limit=1) is None
-    assert service.count_pending_review() == 0
+    assert service.queries.count_pending_review() == 0
     create_core_tables(db)
     _transaction(db, "schema-drift")
     simulate_pre_refresh_fct_transactions(db)
     with pytest.raises(UserError) as missing_list:
         service.list_pending_review_transactions(limit=1)
     with pytest.raises(UserError) as missing_count:
-        service.count_pending_review()
+        service.queries.count_pending_review()
     assert missing_list.value.code == error_codes.INFRA_SCHEMA_DRIFT
     assert missing_count.value.code == error_codes.INFRA_SCHEMA_DRIFT
 
@@ -331,7 +329,7 @@ def test_pending_read_preserves_no_import_and_missing_schema_distinction(
 async def test_mcp_pending_summary_counts_without_materializing_rows(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from moneybin.mcp.tools.reviews import reviews_coarse
+    from moneybin.mcp.tools.reviews import reviews
 
     _queue(db)
     _transaction(db, "closed")
@@ -349,7 +347,7 @@ async def test_mcp_pending_summary_counts_without_materializing_rows(
 
     monkeypatch.setattr(db, "execute", measured_execute)
     with patch("moneybin.mcp.tools.reviews.get_database", return_value=nullcontext(db)):
-        result = await reviews_coarse(kind="summary", status="pending")
+        result = await reviews(kind="summary", status="pending")
     data = result.data
     assert data is not None
     from moneybin.privacy.payloads.reviews import ReviewsSummaryView
@@ -358,7 +356,7 @@ async def test_mcp_pending_summary_counts_without_materializing_rows(
     counts = {count.kind: count for count in data.counts if count.status == "pending"}
     assert counts["categorization"].count == 1
     assert sizes == []
-    assert CategorizationService(db).count_uncategorized() == 2
+    assert CategorizationService(db).queries.count_uncategorized() == 2
 
 
 def test_pending_count_is_zero_for_empty_fact_before_column_is_built(
@@ -369,7 +367,7 @@ def test_pending_count_is_zero_for_empty_fact_before_column_is_built(
     create_core_tables(db)
     simulate_pre_refresh_fct_transactions(db)
     service = CategorizationService(db)
-    assert service.count_pending_review() == 0
+    assert service.queries.count_pending_review() == 0
     # Listing still requires the canonical column, even on empty inventory.
     with pytest.raises(UserError):
         service.list_pending_review_transactions(limit=1)
@@ -396,8 +394,8 @@ def test_pending_attempts_use_canonical_categorizable_population(db: Database) -
     )
     derive_is_categorizable(db)
     service = CategorizationService(db)
-    assert service.count_uncategorized() == 2
-    assert service.count_pending_review() == 1
+    assert service.queries.count_uncategorized() == 2
+    assert service.queries.count_pending_review() == 1
     rows = service.list_pending_review_transactions(limit=1)
     assert rows is not None and [row["transaction_id"] for row in rows] == ["open"]
 
@@ -406,21 +404,24 @@ def test_pending_attempts_use_canonical_categorizable_population(db: Database) -
 def test_interactive_category_selection_preserves_exact_taxonomy_target(
     db: Database, change: str
 ) -> None:
-    from moneybin.cli.commands.interactive_review import apply_decision
+    from moneybin.cli.commands.interactive_review import (
+        LeftPendingError,
+        apply_decision,
+    )
     from moneybin.repositories.user_categories_repo import UserCategoriesRepo
     from moneybin.services.review_decisions_service import ReviewDecisionsService
 
     _queue(db)
     _transaction(db, "category-target")
     service = CategorizationService(db)
-    selected_id = service.create_category(
+    selected_id = service.applier.create_category(
         "Synthetic target", subcategory=None, actor="test"
     )
 
     def choose(*_args: Any, **_kwargs: Any) -> str:
         if change == "recreated":
-            service.delete_category(selected_id, actor="test")
-            replacement = service.create_category(
+            service.applier.delete_category(selected_id, actor="test")
+            replacement = service.applier.create_category(
                 "Synthetic target", subcategory=None, actor="test"
             )
             assert replacement != selected_id
@@ -452,7 +453,12 @@ def test_interactive_category_selection_preserves_exact_taxonomy_target(
         ) as apply,
     ):
         item = load_items("categorize", 1)[0]
-        result = apply_decision(item, "accept", get_terminal_policy())
+        result = False
+        # A shared name leaves the item pending; the session says why and goes on.
+        with (
+            pytest.raises(LeftPendingError) if change == "duplicate" else nullcontext()
+        ):
+            result = apply_decision(item, "accept", get_terminal_policy())
     stored = db.execute("SELECT category_id FROM app.transaction_categories").fetchall()
     if change == "unchanged":
         assert result is True

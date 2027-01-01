@@ -299,8 +299,8 @@ sequenceDiagram
                 Pull->>DB: UPDATE connection.status='drift_detected', last_drift_reason
                 Pull->>Log: status='failed', error='drift_detected'
             else No drift
-                Pull->>Adapter: transform(df, connection)
                 Pull->>Adapter: load(df, connection, db, import_id)
+                Adapter->>Adapter: apply pinned mapping
                 Adapter->>DB: SELECT active transaction_ids
                 Adapter->>DB: UPDATE soft-delete missing ids
                 Adapter->>DB: ingest_dataframe (INSERT OR REPLACE)
@@ -553,7 +553,7 @@ Verify against the current `app_import_log.sql` schema at implementation time. P
 | **`sync` verb rename — co-shipping with this spec** (see "Co-shipping sync rename" below) | |
 | `docs/specs/sync-overview.md` | `sync connect` → `sync link` throughout (CLI table, MCP table, sequence diagrams, error messages, examples). Sync connection health remains server-owned through `GET /institutions`. |
 | `docs/specs/sync-plaid.md` | Same rename pass for plaid-specific copy and error-message text |
-| `src/moneybin/cli/sync.py` (or equivalent) | Rename Typer command `sync connect` → `sync link`. Keep `sync connect` as a deprecated alias for one minor release with a deprecation warning routed through `logging.warning`. |
+| `src/moneybin/cli/sync.py` (or equivalent) | Rename Typer command `sync connect` → `sync link`. No alias for the old name. |
 | `src/moneybin/mcp/tools/sync.py` (or equivalent) | Expose link-session status through `sync_status(session_id=...)`. |
 | `src/moneybin/services/sync_service.py` (or equivalent) | Rename `SyncService.connect()` → `SyncService.link()` and any internal callers |
 | `tests/moneybin/test_cli/test_sync.py` | Update test invocations |
@@ -648,9 +648,9 @@ This spec co-ships a rename of the existing `sync-*` surface from `connect` to `
 
 **Scope.** User-facing surface only — CLI verb, MCP tool names, doc copy, and error-message text. Connection health remains server-owned through `GET /institutions`; the rename adds no local sync connection state.
 
-**Backwards compatibility.** Pre-launch, but `sync-plaid.md` is shipped (M1G Phase 1). Keep `sync connect` as a deprecated alias for one minor release with a deprecation warning. Remove on the next minor release. Same pattern for the MCP tool. Per `.claude/references/design-principles-depth.md` evolving-a-public-contract guidance.
+**Backwards compatibility.** None: the rename replaces the old CLI and MCP names outright, with no alias, per the pre-Early-Access rule in `.claude/references/design-principles-depth.md` → "Evolving a public contract".
 
-**Files affected by the rename** are enumerated in the Files to Modify table above. The rename lands as its own commits within the gsheet PR series (one commit for the rename, one for the alias-with-deprecation), so reviewers can read the rename diff independently.
+**Files affected by the rename** are enumerated in the Files to Modify table above. The rename lands as its own commits within the gsheet PR series, so reviewers can read the rename diff independently.
 
 ---
 

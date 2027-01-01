@@ -36,14 +36,14 @@ Related specs and docs:
 2. **Plaid Parity metadata fields:** `account_name`, `official_name`, `last_four`, `account_subtype`, `holder_category`, `currency_code`, `credit_limit`. These mirror Plaid's account object structure so future Plaid sync (`sync-plaid.md`) can populate them automatically.
 3. **Lifecycle flags:** `archived` (BOOLEAN, default FALSE) and `include_in_net_worth` (BOOLEAN, default TRUE).
 4. **Archive and include_in_net_worth are independent; archiving stamps a date.** Setting `archived = TRUE` stamps `archived_at` with today's date the first time the account transitions to archived (a later call while it is already archived leaves the date untouched); `archived = FALSE` clears `archived_at` back to NULL. Neither transition touches `include_in_net_worth` — an archive cascade shipped originally and was retired by [`reports-net-worth-sql-surface.md`](reports-net-worth-sql-surface.md) §Prerequisites, because archiving is a present-tense action while net worth is a stock measure whose history should stay immutable; `archived_at` is recorded on that transition so a future report can exclude the account only for dates after it, instead of retroactively — no report reads it that way yet; today `archived` alone still excludes the account from net worth entirely via the existing blanket filter.
-5. **Default reads hide archived accounts.** `accounts list` and `accounts(view="list")` omit accounts with `archived = TRUE`; detail lookup does the same by default. `--include-archived` (CLI) and `include_closed=true` (MCP) reveal them for list or detail reads. The contract is explicit: include_closed is a read filter only; archive changes flow through `accounts_set(is_archived=...)`.
+5. **Default reads hide archived accounts.** `accounts list` and `accounts(view="list")` omit accounts with `archived = TRUE`; detail lookup does the same by default. `--include-archived` (CLI) and `include_archived=true` (MCP) reveal them for list or detail reads. The contract is explicit: include_archived is a read filter only; archive changes flow through `accounts_set(is_archived=...)`.
 6. **Open vocabulary for `account_subtype` and `holder_category` with soft validation.** Any string accepted at the SQL layer. The service maintains a canonical Plaid list and warns on non-canonical values:
    - **CLI:** interactive `[y/N]` prompt in TTY mode; `--yes` skips. Suggestions for near-misses ("did you mean 'checking'?").
    - **MCP:** write always succeeds; the response payload carries a `list[str]` at `data.warnings`. The agent decides whether to retry.
 7. **`core.dim_accounts` is the single source of truth.** The dim model joins `app.account_settings` directly so `account_name`, `archived`, `include_in_net_worth`, and the metadata fields are always available to consumers without per-consumer join logic. This pattern is codified into [`.claude/rules/database.md`](#) by this spec — see [Files to Modify](#files-to-modify).
 8. **Display name:** each account has one stored name in `app.account_names`; see [`account-names.md`](account-names.md), which replaced the resolution chain this spec first shipped. V086 dropped `app.account_settings.display_name`.
 9. **CLI surface:** a single `accounts set` command is the partial-update entry point for every settings field. Structural metadata (`--official-name`, `--last-four`, `--subtype`, `--holder-category`, `--currency`, `--credit-limit`, `--default-cost-basis-method`, `--investment-source-type`, plus `--clear-FIELD` for each) sits alongside behavioral flags (`--account-name`, `--include/--exclude`, `--archive/--unarchive`). `--archive`/`--unarchive` and `--include`/`--exclude` are independent flags — see [CLI Interface](#cli-interface). The formerly-separate `accounts rename`, `accounts include`, `accounts archive`, `accounts unarchive` commands are folded into `accounts set` flags. (`--default-cost-basis-method` added by [`investments-data-model.md`](investments-data-model.md).)
-10. **MCP surface:** mirrors CLI — one write tool (`accounts_set`) and one typed read tool. Use `accounts(view="list")`, `accounts(view="detail", account=...)`, `accounts(view="summary")`, or `accounts(view="resolve", query=...)`. Detail requires `account`; resolve requires `query`; summary is aggregate-only. `include_closed` applies to list and detail reads, never mutates state, and response data emits `archived`.
+10. **MCP surface:** mirrors CLI — one write tool (`accounts_set`) and one typed read tool. Use `accounts(view="list")`, `accounts(view="detail", account=...)`, `accounts(view="summary")`, or `accounts(view="resolve", query=...)`. Detail requires `account`; resolve requires `query`; summary is aggregate-only. `include_archived` applies to list and detail reads, never mutates state, and response data emits `archived`.
 11. **Sensitivity tiers:** `accounts(view="summary")` is aggregate-only. `accounts` dynamically classifies its selected projection. `accounts_set` is statically classified with a sensitivity floor of `critical`; its mutations remain audited.
 12. **All commands support `--output json`** and the standard read-only flags (`-o`, `-q`) per `.claude/rules/cli.md`.
 13. **Idempotent settings writes.** `accounts set` always upserts into `app.account_settings`. Setting the same value twice is a no-op (no error).
@@ -130,7 +130,7 @@ New columns (added to the final SELECT):
 | `last_four` | `s.last_four` | Pass-through |
 | `account_subtype` | `s.account_subtype` | Pass-through |
 | `holder_category` | `s.holder_category` | Pass-through |
-| `currency_code` | `COALESCE(s.currency_code, w.source_currency)` | User override, else the currency the account's own source reported (OFX `CURDEF`, Plaid `iso_currency_code`, tabular `currency`). NULL means genuinely unknown and stays that way: every monetary grain COALESCEs onto this column, so a literal default here would relabel the whole ledger (`multi-currency.md` Requirements 3 and 8). `moneybin system doctor`'s `currency_integrity` check surfaces the NULLs to resolve with `accounts set --currency` |
+| `currency_code` | `COALESCE(s.currency_code, w.source_currency, w.default_currency)` | User override, else the currency the account's own source reported (OFX `CURDEF`, Plaid `iso_currency_code`, tabular `currency`), else the home currency recorded when a file import first wrote the account. NULL means genuinely unknown and stays that way: every monetary grain COALESCEs onto this column, so a literal default here would relabel the whole ledger (`multi-currency.md` Requirements 3 and 8). `moneybin system doctor`'s `currency_integrity` check surfaces the NULLs to resolve with `accounts set --currency` |
 | `credit_limit` | `s.credit_limit` | Pass-through |
 | `archived` | `COALESCE(s.archived, FALSE)` | Default FALSE for accounts with no settings row |
 | `include_in_net_worth` | `COALESCE(s.include_in_net_worth, TRUE)` | Default TRUE |
@@ -205,7 +205,7 @@ view selectors. Account reads therefore share `accounts(view=...)`; the separate
 
 | Tool | Sensitivity | Notes |
 |---|---|---|
-| `accounts(view="list")` | dynamic | Per-account rows. Optional inputs: `include_closed`, `limit`, and `cursor`. |
+| `accounts(view="list")` | dynamic | Per-account rows. Optional inputs: `include_archived`, `limit`, and `cursor`. |
 | `accounts(view="detail", account=...)` | dynamic | Single-account detail. Returns full settings row + dim fields + last balance observation. |
 | `accounts(view="summary")` | dynamic | Aggregate rollup, no per-account rows. |
 
@@ -292,7 +292,7 @@ Synthetic persona with multiple account types. Hand-derived expectations:
 ### Tier 5 — MCP integration (`tests/e2e/test_e2e_mcp.py`)
 
 - `accounts` returns the resolved view including `account_name`.
-- `accounts(view="list")` accepts only the documented list inputs: `include_closed`, `limit`, and `cursor`.
+- `accounts(view="list")` accepts only the documented list inputs: `include_archived`, `limit`, and `cursor`.
 - `accounts_set` with non-canonical `account_subtype` returns `warnings` field; write succeeds.
 - `accounts(view="summary")` returns the aggregate shape; no per-account leakage.
 

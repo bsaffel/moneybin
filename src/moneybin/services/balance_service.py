@@ -24,6 +24,7 @@ from moneybin.privacy.payloads.balances import (
     BalanceObservationRow,
 )
 from moneybin.protocol.envelope import resolve_display_currency
+from moneybin.services._validators import validate_note_text
 from moneybin.services.account_service import assert_account_exists
 from moneybin.services.audit_service import AuditService
 from moneybin.tables import (
@@ -54,6 +55,16 @@ class BalanceAssertionSnapshot:
     updated_at: str
     stored_account_id: str
     superseded: tuple[BalanceAssertionSnapshot, ...] = ()
+
+
+def resolve_assertion_notes(notes: str | None, prior_notes: str | None) -> str | None:
+    """The note to store: ``None`` keeps the prior one, a blank clears it."""
+    if notes is None:
+        return prior_notes
+    if not notes.strip():
+        return None
+    validate_note_text(notes)
+    return notes
 
 
 def balances_display_currency(payload: BalanceObservationListPayload) -> str | None:
@@ -192,25 +203,23 @@ class BalanceService:
         per-row freshness reflects the edit, per the core-updated-at-convention
         spec.
 
+        ``notes`` follows ``resolve_assertion_notes``: ``None`` keeps the note.
         ``verify`` checks the exact prior row inside the audited write transaction.
         """
         self._assert_account_exists(account_id)
-        self._db.begin()
-        try:
+        with self._db.transaction():
+            # The merged view, so a note typed for a merged-in account carries over.
+            prior = self._find_assertion_snapshot(account_id, assertion_date)
             if verify is not None:
-                verify(self._find_assertion_snapshot(account_id, assertion_date))
+                verify(prior)
             self._assertions_repo.set(
                 account_id,
                 assertion_date,
                 balance=balance,
-                notes=notes,
+                notes=resolve_assertion_notes(notes, prior.notes if prior else None),
                 actor=actor,
                 in_outer_txn=True,
             )
-            self._db.commit()
-        except BaseException:
-            self._db.rollback()
-            raise
         # No account id: it can be a typed or legacy bank account number.
         logger.info(f"Asserted balance on {assertion_date}")
         self._restate()
@@ -238,8 +247,7 @@ class BalanceService:
         transaction begins and immediately before the repository delete. A
         raised exception rolls back without a mutation or audit row.
         """
-        self._db.begin()
-        try:
+        with self._db.transaction():
             assertion = self._find_assertion_snapshot(account_id, assertion_date)
             if assertion is not None:
                 if verify is not None:
@@ -251,10 +259,6 @@ class BalanceService:
                         actor=actor,
                         in_outer_txn=True,
                     )
-            self._db.commit()
-        except BaseException:
-            self._db.rollback()
-            raise
 
         if assertion is None:
             logger.info(f"No balance assertion to delete on {assertion_date}")

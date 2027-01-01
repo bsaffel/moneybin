@@ -11,7 +11,7 @@ import keyring.errors
 import pytest
 
 from moneybin.connectors.sync_client import SyncClient
-from moneybin.crypto_constants import KEY_NAME, SALT_NAME
+from moneybin.crypto_constants import KEY_NAME
 from moneybin.secrets import (
     SecretNotFoundError,
     SecretStorageUnavailableError,
@@ -250,9 +250,8 @@ def test_profile_delete_keeps_identity_when_sync_cleanup_is_denied(
     assert (profile / "profile_id").read_text() == "aaaaaaaaaaaa"
 
 
-@pytest.mark.parametrize("denied_name", [KEY_NAME, SALT_NAME])
 def test_profile_delete_retries_database_secret_cleanup(
-    vault: Vault, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, denied_name: str
+    vault: Vault, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     from moneybin.services.profile_service import ProfileService
 
@@ -264,12 +263,11 @@ def test_profile_delete_retries_database_secret_cleanup(
     profile.mkdir(parents=True)
     (profile / "moneybin.duckdb").write_bytes(b"synthetic encrypted data")
     vault[("moneybin-alice", KEY_NAME)] = "synthetic-key"
-    vault[("moneybin-alice", SALT_NAME)] = "synthetic-salt"
     vault[("moneybin-bob", KEY_NAME)] = "sibling-key"
     original_delete = keyring.delete_password
 
     def denied(service: str, name: str) -> None:
-        if service == "moneybin-alice" and name == denied_name:
+        if service == "moneybin-alice" and name == KEY_NAME:
             raise keyring.errors.KeyringLocked("synthetic denial")
         original_delete(service, name)
 
@@ -278,7 +276,7 @@ def test_profile_delete_retries_database_secret_cleanup(
         ProfileService().delete("alice")
     assert profile.is_dir()
     assert not list(profile.iterdir())
-    assert ("moneybin-alice", denied_name) in vault
+    assert ("moneybin-alice", KEY_NAME) in vault
     monkeypatch.setattr(keyring, "delete_password", original_delete)
     ProfileService().delete("alice")
     assert not profile.exists()
@@ -299,7 +297,6 @@ def test_profile_delete_preserves_keys_when_content_removal_fails(
     backup.parent.mkdir(parents=True)
     backup.write_bytes(b"synthetic encrypted backup")
     vault[("moneybin-alice", KEY_NAME)] = "synthetic-key"
-    vault[("moneybin-alice", SALT_NAME)] = "synthetic-salt"
 
     def denied(path: Path) -> None:
         raise PermissionError("synthetic file denial")
@@ -309,7 +306,6 @@ def test_profile_delete_preserves_keys_when_content_removal_fails(
         ProfileService().delete("alice")
     assert backup.read_bytes() == b"synthetic encrypted backup"
     assert vault[("moneybin-alice", KEY_NAME)] == "synthetic-key"
-    assert vault[("moneybin-alice", SALT_NAME)] == "synthetic-salt"
 
 
 @pytest.mark.parametrize("root_link", [True, False])

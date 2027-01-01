@@ -60,7 +60,6 @@ def _spec(
         report_id=f"test:{name}",
         name=name,
         view=_VIEW,
-        classes=declared,
         parameter_classes={"top": DataClass.AGGREGATE},
         columns=output_columns(declared),
         semantics=TEST_SEMANTICS,
@@ -116,7 +115,6 @@ def test_a_capped_report_counts_every_matching_row(db: Database, ending: str) ->
         report_id="test:many",
         name="many",
         view=_VIEW,
-        classes=classes,
         parameter_classes={},
         columns=output_columns(classes),
         semantics=TEST_SEMANTICS,
@@ -146,7 +144,7 @@ def test_execute_catalog_report_exposes_raw_execution_before_public_redaction(
 ) -> None:
     spec = _spec()
 
-    raw = execute_catalog_report(spec, reports_db, max_rows=10, top=1)
+    raw = execute_catalog_report(spec, reports_db, max_rows=10, parameters={"top": 1})
     public = run_report(spec, reports_db, max_rows=10, top=1)
 
     assert raw.report_id == "test:summary"
@@ -197,7 +195,6 @@ def test_a_stale_saved_query_fails_without_echoing_its_sql(
         report_id="test:stale",
         name="stale",
         view=_VIEW,
-        classes=classes,
         parameter_classes={},
         columns=output_columns(classes),
         semantics=TEST_SEMANTICS,
@@ -266,7 +263,6 @@ def _home_basis_spec(name: str = "home_basis") -> ReportSpec:
         report_id=f"test:{name}",
         name=name,
         view=_VIEW,
-        classes=_OPEN_CLASSES,
         parameter_classes={"top": DataClass.AGGREGATE},
         columns=(
             OutputColumn("account_id", "Synthetic grain.", DataClass.RECORD_ID),

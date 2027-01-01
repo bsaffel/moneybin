@@ -91,9 +91,9 @@ compares `duckdb_columns()` against `CLASSIFICATION` in both directions.
 | (app, audit_log) | target_id | RECORD_ID | references arbitrary internal IDs (transaction, rule, merchant); all are RECORD_ID-class in their home tables. |
 | (app, balance_assertions) | account_id | RECORD_ID | opaque minted surrogate; same value as `dim_accounts.account_id`. |
 | (app, budgets) | budget_id | RECORD_ID | 12-char truncated UUID4 per identifiers.md; app-created entity with no natural key. |
-| (app, budgets) | category_id | RECORD_ID | FK to `core.dim_categories.category_id` (V014 dual-write); same class as the referenced column when held by a mutation table. |
+| (app, budgets) | category_id | RECORD_ID | FK to `core.dim_categories.category_id`; same class as the referenced column when held by a mutation table. |
 | (app, categorization_rules) | account_id | RECORD_ID | opaque minted surrogate restricting the rule to one canonical account. |
-| (app, categorization_rules) | category_id | RECORD_ID | FK to `core.dim_categories.category_id` (V014 dual-write). |
+| (app, categorization_rules) | category_id | RECORD_ID | FK to `core.dim_categories.category_id`. |
 | (app, categorization_rules) | rule_id | RECORD_ID | 12-char truncated UUID4; app-created entity. |
 | (app, category_overrides) | category_id | CATEGORY | matches `seeds.categories.category_id` which is a semantic slug (e.g. `INC-SAL`); rule 9 classifies semantic-slug category IDs as CATEGORY. |
 | (app, imports) | import_id | RECORD_ID | FK to `app.import_log.import_id`, a content-hash internal identifier. |
@@ -104,24 +104,24 @@ compares `duckdb_columns()` against `CLASSIFICATION` in both directions.
 | (app, match_decisions) | match_id | RECORD_ID | internal UUID PK for the decision row. |
 | (app, match_decisions) | source_transaction_id_a | ACCOUNT_IDENTIFIER | usually a transaction-level external ID (FITID, Plaid transaction_id, content hash), but a CSV row with its own id is stored as `<source account key>:<transaction id>`, and that key can be the account number. The partial mask keeps the end of the transaction id. The same applies to `source_transaction_id` in `prep.int_transactions__*` and to `from_`/`to_source_transaction_id` in `core.bridge_currency_conversions` and `reports.realized_fx`. |
 | (app, match_decisions) | source_transaction_id_b | RECORD_ID | same as `_a`. |
-| (app, proposed_rules) | category_id | RECORD_ID | FK to `core.dim_categories.category_id` (V014 dual-write). |
+| (app, proposed_rules) | category_id | RECORD_ID | FK to `core.dim_categories.category_id`. |
 | (app, proposed_rules) | proposed_rule_id | RECORD_ID | 12-char truncated UUID4 per identifiers.md. |
 | (app, proposed_rules) | sample_txn_ids | RECORD_ID | LIST of internal transaction IDs; transaction-bound, not account-bound. |
 | (app, rule_deactivations) | deactivation_id | RECORD_ID | 12-char truncated UUID4. |
-| (app, rule_deactivations) | new_category_id | RECORD_ID | FK to `core.dim_categories.category_id` (V014 dual-write) — converged category at deactivation. |
+| (app, rule_deactivations) | new_category_id | RECORD_ID | FK to `core.dim_categories.category_id` — converged category at deactivation. |
 | (app, rule_deactivations) | rule_id | RECORD_ID | soft reference to `categorization_rules.rule_id`. |
-| (app, transaction_categories) | category_id | RECORD_ID | FK to `core.dim_categories.category_id` (V014 dual-write). |
+| (app, transaction_categories) | category_id | RECORD_ID | FK to `core.dim_categories.category_id`. |
 | (app, transaction_categories) | merchant_id | RECORD_ID | 12-char truncated UUID4 from `app.user_merchants`. |
 | (app, transaction_categories) | rule_id | RECORD_ID | optional FK to `categorization_rules.rule_id`. |
 | (app, transaction_categories) | transaction_id | RECORD_ID | content-hash gold key per identifiers.md; transaction-bound. |
 | (app, transaction_notes) | note_id | RECORD_ID | 12-char truncated UUID4. |
 | (app, transaction_notes) | transaction_id | RECORD_ID | content-hash gold key. |
-| (app, transaction_splits) | category_id | RECORD_ID | FK to `core.dim_categories.category_id` (V014 dual-write). |
+| (app, transaction_splits) | category_id | RECORD_ID | FK to `core.dim_categories.category_id`. |
 | (app, transaction_splits) | split_id | RECORD_ID | 12-char truncated UUID4. |
 | (app, transaction_splits) | transaction_id | RECORD_ID | content-hash gold key. |
 | (app, transaction_tags) | transaction_id | RECORD_ID | content-hash gold key. |
 | (app, user_categories) | category_id | RECORD_ID | 12-char UUID hex assigned at creation; rule 9 says UUID4 `category_id` → RECORD_ID (distinct from the slug variant in `seeds.categories`). |
-| (app, user_merchants) | category_id | RECORD_ID | FK to `core.dim_categories.category_id` (V014 dual-write); merchant default category. |
+| (app, user_merchants) | category_id | RECORD_ID | FK to `core.dim_categories.category_id`; merchant default category. |
 | (app, user_merchants) | merchant_id | RECORD_ID | 12-char UUID hex from `uuid.uuid4().hex[:12]`. |
 | (core, bridge_transfers) | credit_transaction_id | RECORD_ID | FK to `fct_transactions.transaction_id`; transaction-bound. |
 | (core, bridge_transfers) | debit_transaction_id | RECORD_ID | FK to `fct_transactions.transaction_id`; transaction-bound. |
@@ -455,11 +455,12 @@ an `INTERNAL` (as stored) fallback.
 ## Report column lineage
 
 `src/moneybin/privacy/sql_lineage.py` resolves each output column of a query to a
-`DataClass`. It classifies the columns of saved reports and backs the CI check of
-built-in reports' declared classes. `sql_query` used it to mask answers until
-MB-392 and now takes only its schema snapshot and the set of columns read;
-`moneybin sql query` also asks it which result columns are money, to format them. In this
-section, "masks" and "returns" describe a saved report's columns.
+`DataClass`. It backs the CI check of built-in reports' declared classes. Nothing
+masks an answer by it: `sql_query`, `moneybin sql query` and saved reports hide
+account numbers with the views above, and ask it only for the schema snapshot, the
+columns read, and what kind of data a column holds, to format money and to label
+`reports explain`. In this section, "masks" and "returns" describe the class it
+assigns.
 
 ### Approach
 
@@ -521,7 +522,7 @@ Ninety such arms recover a routing number in one query, at LOW.
 
 This is written down rather than closed, and the reason is that it is **not specific to this rule**. The counting-aggregate collapse has it identically: `COUNT(j.account_id)` over the same joins yields the same ninety bits, with no `IS NULL` anywhere, and has done since long before MB-102. `COUNT(col)` counts non-NULLs, which is the same one bit per row in a different spelling. Closing it for the newer spelling alone would leave two behaviours for one question — the failure mode `design-principles.md` names as the largest source of rot.
 
-What MB-102 changed is which spellings reach it, not whether it is reachable. Both spellings are deliberate reconstruction in a report its own author saves (MB-179, closed 2026-09-18). `sql_query` is no longer exposed to it: its queries never see the value.
+What MB-102 changed is which spellings reach it, not whether it is reachable (MB-179, closed 2026-09-18). `sql_query` and saved reports are no longer exposed to it: their queries never see the value. What is left is a built-in report's source, which is reviewed.
 
 #### The cap is a claim about base columns
 
@@ -586,7 +587,8 @@ Floor 2 applies only when it *raises* the tier — floor 1 names a class the que
 
 If the query reads no classified table at all — a projection over a `VALUES` list, whose values are the caller's own literals rather than database data — the fallback is `AGGREGATE` (LOW). This means the resolver over-redacts rather than leaks.
 
-A second fail-closed path sits below lineage entirely, in `reports/_framework/derive.py`: result columns are matched to classes **by name**, and a DuckDB result column absent from the lineage output means lineage never resolved it, so it takes `UNRESOLVED` too. It must not fall back to the max class *present* — the classes that happened to resolve cannot bound the classes that did not, and `COLUMNS`/`PIVOT`/`UNPIVOT`/`SUMMARIZE` each emit many runtime columns from a single projection.
+A saved report's column that DuckDB returns and lineage did not name is labelled
+`UNRESOLVED`, which there means "could not be traced", not "hidden".
 
 A `WARNING` log line records every fallback so operators can identify queries the resolver doesn't fully handle.
 
@@ -613,8 +615,8 @@ One boundary holds unchanged: the hand-authored `CLASSIFICATION` registry still 
 
 The `@mcp_tool` decorator gained a `dynamic_classification=True` mode (replacing the retired `unclassified=True` flag) for tools whose output column classification varies per call. In this mode:
 
-- The decorator does **not** stamp a static sensitivity value on the envelope — it trusts the tool's per-call `summary.sensitivity`.
-- The decorator does **not** run `redact_typed` (`sql_query` runs on masked views; reports already applied `redact_records`).
+- The decorator derives `summary.sensitivity` and `classes_returned` from the returned payload's runtime type. A tool that passes `classes_returned` itself keeps its own values.
+- The decorator runs `redact_typed` on the payload, whether or not the tool named its classes. SQL and report rows declare no classes, so they are masked earlier: `sql_query` and saved reports run on masked views, and built-in reports apply `redact_records`.
 - The privacy log event reads `env.classes_returned` and `env.summary.sensitivity` from the per-call envelope instead of the static closure values.
 
 Both `sql_query` and `sql_schema` use `dynamic_classification=True`. `sql_schema` returns only schema metadata (no financial data) and sets `sensitivity="low"` / `classes_returned=["aggregate"]`.
@@ -680,7 +682,7 @@ by its decorator, and its report-derived result supplies the per-call tier.
 |---|---|---|---|
 | `transactions` | `TransactionService.get(limit=100)` | high (static) | ~100-row list |
 | `reports(report_id="core:spending_trend")` | Actual report route with terminal row redaction and audit bypassed only in the test raw path, vs the unchanged protected route | high | transaction-amount aggregates |
-| `accounts(view="list", limit=100)` | Registered `accounts_coarse` route; raw bypasses only `build_classified_envelope` terminal redaction and audit | dynamic, up to critical | ~4-row list (critical fields masked) |
+| `accounts(view="list", limit=100)` | Registered `accounts` route; raw bypasses only the decorator's redaction and audit | dynamic, up to critical | ~4-row list (critical fields masked) |
 | Budget status (test-only synthetic egress) | `BudgetService.status()` under `@mcp_tool`; setup creates one active `Housing & Utilities` budget through `BudgetService.set_budget()` | high | aggregate + nonempty per-budget rows; no public route is added |
 | `reports(report_id="core:net_worth_currencies")` | Actual report route with terminal row redaction and audit bypassed only in the test raw path, vs the unchanged protected route | high | balance time-series |
 

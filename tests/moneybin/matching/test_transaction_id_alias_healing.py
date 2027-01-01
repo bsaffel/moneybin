@@ -20,7 +20,6 @@ without either mechanism working.
 from __future__ import annotations
 
 import hashlib
-import re
 import uuid
 from collections.abc import Generator
 from datetime import date, datetime
@@ -40,6 +39,7 @@ from moneybin.matching.aliasing import (
     resolve_curation_transaction_id,
 )
 from moneybin.matching.engine import MatchResult, MatchRunError
+from moneybin.matching.persistence import get_active_dedup_edges, get_pending_matches
 from moneybin.repositories.account_links_repo import AccountLinksRepo
 from moneybin.repositories.match_decisions_repo import MatchDecisionsRepo
 from moneybin.repositories.transaction_categories_repo import TransactionCategoriesRepo
@@ -47,15 +47,19 @@ from moneybin.repositories.transaction_id_aliases_repo import TransactionIdAlias
 from moneybin.repositories.transaction_notes_repo import TransactionNotesRepo
 from moneybin.repositories.transaction_splits_repo import TransactionSplitsRepo
 from moneybin.repositories.transaction_tags_repo import TransactionTagsRepo
-from moneybin.services.doctor_service import DoctorService
 from moneybin.services.import_service import ImportService
 from moneybin.services.matching_service import MatchingService
+from moneybin.services.mutation_context import operation
+from moneybin.services.undo_service import UndoService
 from tests.moneybin.db_helpers import (
     CORE_BRIDGE_TRANSFERS_DDL,
     CORE_DIM_ACCOUNTS_DDL,
-    CORE_DIM_CATEGORIES_STUB_DDL,
     CORE_DIM_MERCHANTS_STUB_DDL,
+    decide_match,
+    ensure_category,
 )
+from tests.moneybin.doctor_helpers import run_row_check
+from tests.moneybin.sqlmesh_model_helpers import rendered_model_sql
 
 _ACCOUNT = "acct_canonical"
 _ORIGIN = "testbank"
@@ -90,13 +94,8 @@ _PREP_MODELS = (
 
 
 def _model_body(layer: str, name: str) -> str:
-    """Strip the ``MODEL()`` header off a shipped model file, leaving its query.
-
-    Anchored on the header rather than the file start: several models carry a
-    leading ``/* */`` table comment that SQLMesh reads and DuckDB will not parse.
-    """
-    raw = (SQLMESH_ROOT / "models" / layer / f"{name}.sql").read_text()
-    return re.sub(r"^.*?\bMODEL\s*\(.*?\)\s*;\s*", "", raw, flags=re.DOTALL).strip()
+    """One shipped model's query as DuckDB SQL, project macros expanded."""
+    return rendered_model_sql(SQLMESH_ROOT / "models" / layer / f"{name}.sql")
 
 
 def _identity_hash(
@@ -132,7 +131,6 @@ def pipeline_db(db: Database) -> Generator[Database, None, None]:
     # use the same shape-only stubs as the rest of the suite. The fact view itself
     # and the complete prep chain are shipped models.
     db.execute(CORE_BRIDGE_TRANSFERS_DDL)
-    db.execute(CORE_DIM_CATEGORIES_STUB_DDL)
     db.execute(CORE_DIM_MERCHANTS_STUB_DDL)
     db.execute(
         "CREATE OR REPLACE VIEW core.fct_transactions AS\n"  # model body read from the repo file
@@ -202,7 +200,7 @@ def _load_csv_row(
     db.execute(
         """
         INSERT INTO raw.tabular_transactions (
-            transaction_id, account_id, transaction_date, amount, description,
+            transaction_id, source_account_key, transaction_date, amount, description,
             currency, source_file, source_type, source_origin, import_id,
             row_number, extracted_at, loaded_at
         ) VALUES (?, ?, ?, ?, ?, 'USD', 'export.csv', 'csv', ?, ?, 1, ?, ?)
@@ -236,7 +234,7 @@ def _load_ofx_row(
     db.execute(
         """
         INSERT INTO raw.ofx_transactions (
-            source_transaction_id, account_id, transaction_type, date_posted,
+            source_transaction_id, source_account_key, transaction_type, date_posted,
             date_posted_source_date,
             amount, payee, source_file, extracted_at, loaded_at, import_id,
             source_type, source_origin, currency_code
@@ -272,7 +270,7 @@ def _load_plaid_row(
     db.execute(
         """
         INSERT INTO raw.plaid_transactions (
-            transaction_id, account_id, transaction_date, amount, description,
+            transaction_id, source_account_key, transaction_date, amount, description,
             iso_currency_code, pending, source_file, source_type, source_origin,
             extracted_at, loaded_at
         ) VALUES (?, ?, ?, ?, ?, 'USD', FALSE, 'sync_1', 'plaid', ?, ?, ?)
@@ -300,9 +298,7 @@ def _curate(db: Database, transaction_id: str, *, suffix: str = "0001") -> None:
     """Attach one of every kind of user curation to ``transaction_id``."""
     TransactionCategoriesRepo(db).set(
         transaction_id,
-        category="Food & Drink",
-        subcategory="Coffee",
-        category_id=None,
+        category_id=ensure_category(db, "Food & Drink", "Coffee"),
         categorized_by="user",
         actor="cli",
     )
@@ -317,9 +313,7 @@ def _curate(db: Database, transaction_id: str, *, suffix: str = "0001") -> None:
         split_id=f"split{suffix}000",
         transaction_id=transaction_id,
         amount=Decimal("-12.34"),
-        category="Food & Drink",
-        subcategory="Coffee",
-        category_id=None,
+        category_id=ensure_category(db, "Food & Drink", "Coffee"),
         note=None,
         ord=0,
         actor="cli",
@@ -360,7 +354,7 @@ def _aliases(db: Database) -> dict[str, str]:
 
 def _categories_fk_status(db: Database) -> str:
     """The doctor's verdict on ``app_transaction_categories_fk``."""
-    return DoctorService(db)._run_transaction_categories_fk().status  # pyright: ignore[reportPrivateUsage]
+    return run_row_check(db, "app_transaction_categories_fk").status
 
 
 def _accept_dedup(
@@ -387,7 +381,7 @@ def _accept_dedup(
         decided_by="auto",
         actor="system",
     )
-    MatchingService(db).set_status(match_id, status="accepted", actor="cli")
+    decide_match(db, match_id, "accepted", actor="cli")
 
 
 class TestRevertStrandsCurationAndTheHealPassRecoversIt:
@@ -1044,9 +1038,7 @@ def _add_split(
         split_id=split_id,
         transaction_id=transaction_id,
         amount=Decimal(amount),
-        category="Food & Drink",
-        subcategory="Coffee",
-        category_id=None,
+        category_id=ensure_category(db, "Food & Drink", "Coffee"),
         note=None,
         ord=0,
         actor="cli",
@@ -1083,7 +1075,7 @@ def _published_line_total(db: Database) -> Decimal:
 
 def _splits_fk_status(db: Database) -> str:
     """The doctor's verdict on ``app_transaction_splits_fk``."""
-    return DoctorService(db)._run_transaction_splits_fk().status  # pyright: ignore[reportPrivateUsage]
+    return run_row_check(db, "app_transaction_splits_fk").status
 
 
 class TestSplitsAreNeverMovedOntoAnAlreadySplitTransaction:
@@ -1194,3 +1186,220 @@ class TestSplitsAreNeverMovedOntoAnAlreadySplitTransaction:
             ofx_id: ["split0001000"],
         }
         assert _published_line_total(pipeline_db) == Decimal("-12.34")
+
+
+_UNDO_COMMANDS = ("matches_undo", "audit_undo")
+
+
+def _run_matcher(db: Database) -> str:
+    """One matching run under its own operation, as every surface binds it."""
+    with operation() as run_op:
+        MatchingService(db).run(actor="cli")
+    return run_op
+
+
+def _undo_run(db: Database, command: str, run_op: str) -> None:
+    """Undo every merge one run made, through either undo command."""
+    if command == "audit_undo":
+        UndoService(db).undo(run_op, actor="mcp")
+        return
+    for edge in get_active_dedup_edges(db, statuses=("accepted",)):
+        MatchingService(db).undo(edge["match_id"], actor="cli")
+
+
+def _dedup_statuses(db: Database) -> list[str]:
+    """Statuses of the decisions still in force, reversed history left out."""
+    return sorted(
+        str(row[0])
+        for row in db.execute(
+            "SELECT match_status FROM app.match_decisions "
+            "WHERE match_type = 'dedup' AND match_status <> 'reversed'"
+        ).fetchall()
+    )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("command", _UNDO_COMMANDS)
+class TestAnUndoneAutomaticMergeStaysUndone:
+    """Undo gives the edits back, and only a person can merge the pair again."""
+
+    def test_the_pair_waits_in_review_and_the_edits_stay(
+        self, pipeline_db: Database, command: str
+    ) -> None:
+        """Merge, undo, run again: a proposal, never a second merge."""
+        csv_id = _load_csv_row(pipeline_db, transaction_id="csv_1234", import_id="imp1")
+        _curate(pipeline_db, csv_id)
+        ofx_id = _load_ofx_row(
+            pipeline_db, source_transaction_id="ofx_5678", import_id="imp2"
+        )
+        run_op = _run_matcher(pipeline_db)
+        assert _live_ids(pipeline_db) == {ofx_id}, "the matcher merged on its own"
+
+        _undo_run(pipeline_db, command, run_op)
+
+        assert _live_ids(pipeline_db) == {csv_id, ofx_id}
+        assert _curation_ids(pipeline_db) == dict.fromkeys(_CURATION_TABLES, [csv_id])
+
+        for _ in range(2):
+            _run_matcher(pipeline_db)
+            assert _dedup_statuses(pipeline_db) == ["pending"]
+            assert _live_ids(pipeline_db) == {csv_id, ofx_id}
+            assert _curation_ids(pipeline_db) == dict.fromkeys(
+                _CURATION_TABLES, [csv_id]
+            )
+
+    def test_every_merge_of_one_run_stays_undone(
+        self, pipeline_db: Database, command: str
+    ) -> None:
+        """Two unrelated merges in one run: both rules hold for each."""
+        first = _load_csv_row(pipeline_db, transaction_id="csv_1234", import_id="imp1")
+        second = _load_csv_row(
+            pipeline_db, transaction_id="csv_2345", import_id="imp1", amount="-56.78"
+        )
+        _curate(pipeline_db, first, suffix="0001")
+        _curate(pipeline_db, second, suffix="0002")
+        anchors = {
+            _load_ofx_row(
+                pipeline_db, source_transaction_id="ofx_5678", import_id="imp2"
+            ),
+            _load_ofx_row(
+                pipeline_db,
+                source_transaction_id="ofx_6789",
+                import_id="imp2",
+                amount="-56.78",
+            ),
+        }
+        run_op = _run_matcher(pipeline_db)
+        assert _live_ids(pipeline_db) == anchors
+
+        _undo_run(pipeline_db, command, run_op)
+        _run_matcher(pipeline_db)
+
+        assert _dedup_statuses(pipeline_db) == ["pending", "pending"]
+        assert _live_ids(pipeline_db) == {first, second} | anchors
+        assert _curation_ids(pipeline_db) == dict.fromkeys(
+            _CURATION_TABLES, sorted([first, second])
+        )
+
+    def test_accepting_the_waiting_pair_takes_the_edits_along_and_undo_returns_them(
+        self, pipeline_db: Database, command: str
+    ) -> None:
+        """The person changes their mind twice; the edits follow each time."""
+        csv_id = _load_csv_row(pipeline_db, transaction_id="csv_1234", import_id="imp1")
+        _curate(pipeline_db, csv_id)
+        ofx_id = _load_ofx_row(
+            pipeline_db, source_transaction_id="ofx_5678", import_id="imp2"
+        )
+        _undo_run(pipeline_db, command, _run_matcher(pipeline_db))
+        _run_matcher(pipeline_db)
+        (pending,) = get_pending_matches(pipeline_db)
+
+        with operation() as accept_op:
+            decide_match(pipeline_db, pending["match_id"], "accepted", actor="cli")
+
+        assert _live_ids(pipeline_db) == {ofx_id}
+        assert _curation_ids(pipeline_db) == dict.fromkeys(_CURATION_TABLES, [ofx_id])
+        assert resolve_curation_transaction_id(pipeline_db, csv_id) == ofx_id
+
+        _undo_run(pipeline_db, command, accept_op)
+
+        assert _live_ids(pipeline_db) == {csv_id, ofx_id}
+        assert _curation_ids(pipeline_db) == dict.fromkeys(_CURATION_TABLES, [csv_id])
+
+    def test_a_different_twin_can_still_take_the_edits(
+        self, pipeline_db: Database, command: str
+    ) -> None:
+        """After a wrong merge is undone and declined, the right one carries over."""
+        csv_id = _load_csv_row(pipeline_db, transaction_id="csv_1234", import_id="imp1")
+        _curate(pipeline_db, csv_id)
+        ofx_id = _load_ofx_row(
+            pipeline_db, source_transaction_id="ofx_5678", import_id="imp2"
+        )
+        _undo_run(pipeline_db, command, _run_matcher(pipeline_db))
+        _run_matcher(pipeline_db)
+        (pending,) = get_pending_matches(pipeline_db)
+        decide_match(pipeline_db, pending["match_id"], "rejected", actor="cli")
+        plaid_id = _load_plaid_row(
+            pipeline_db, transaction_id="plaid_9012", loaded_at=datetime(2024, 3, 21)
+        )
+
+        _accept_dedup(
+            pipeline_db,
+            match_id="match0000009",
+            side_a=("csv", "csv_1234"),
+            side_b=("plaid", "plaid_9012"),
+        )
+
+        assert _live_ids(pipeline_db) == {ofx_id, plaid_id}
+        assert _curation_ids(pipeline_db) == dict.fromkeys(_CURATION_TABLES, [plaid_id])
+        assert resolve_curation_transaction_id(pipeline_db, csv_id) == plaid_id
+
+    def test_a_third_copy_cannot_rejoin_the_pair_on_its_own(
+        self, pipeline_db: Database, command: str
+    ) -> None:
+        """A new twin of both sides may merge with one of them, not bridge both."""
+        _load_csv_row(pipeline_db, transaction_id="csv_1234", import_id="imp1")
+        _load_ofx_row(pipeline_db, source_transaction_id="ofx_5678", import_id="imp2")
+        _undo_run(pipeline_db, command, _run_matcher(pipeline_db))
+        _load_plaid_row(
+            pipeline_db, transaction_id="plaid_9012", loaded_at=datetime(2024, 3, 21)
+        )
+
+        _run_matcher(pipeline_db)
+
+        canonical = dict(
+            pipeline_db.execute(
+                "SELECT source_type, transaction_id FROM prep.int_transactions__matched"
+            ).fetchall()
+        )
+        assert canonical["csv"] != canonical["ofx"]
+        assert "pending" in _dedup_statuses(pipeline_db)
+        assert len(_live_ids(pipeline_db)) == 2, "the new copy joined one side"
+
+
+@pytest.mark.unit
+def test_undoing_the_audit_undo_merges_again_and_moves_the_edits(
+    pipeline_db: Database,
+) -> None:
+    """A redo restores the merge itself, so the edits have to follow it at once."""
+    csv_id = _load_csv_row(pipeline_db, transaction_id="csv_1234", import_id="imp1")
+    _curate(pipeline_db, csv_id)
+    ofx_id = _load_ofx_row(
+        pipeline_db, source_transaction_id="ofx_5678", import_id="imp2"
+    )
+    undo = UndoService(pipeline_db).undo(_run_matcher(pipeline_db), actor="mcp")
+    assert _curation_ids(pipeline_db) == dict.fromkeys(_CURATION_TABLES, [csv_id])
+
+    UndoService(pipeline_db).undo(undo.undo_operation_id, actor="mcp")
+
+    assert _live_ids(pipeline_db) == {ofx_id}
+    assert _curation_ids(pipeline_db) == dict.fromkeys(_CURATION_TABLES, [ofx_id])
+
+
+@pytest.mark.unit
+def test_audit_undo_returns_edits_that_collided_on_the_survivor(
+    pipeline_db: Database,
+) -> None:
+    """Two copies each carried a category and tag; both get their own back.
+
+    Both moved onto the one anchor in the same run, so the later move touched
+    the earlier one's rows. Taking them back in any other order would read that
+    as a later edit and leave the first copy's curation behind.
+    """
+    csv_id = _load_csv_row(pipeline_db, transaction_id="csv_1234", import_id="imp1")
+    plaid_id = _load_plaid_row(
+        pipeline_db, transaction_id="plaid_9012", loaded_at=datetime(2024, 3, 21)
+    )
+    _curate(pipeline_db, csv_id, suffix="0001")
+    _curate(pipeline_db, plaid_id, suffix="0002")
+    before = _curation_ids(pipeline_db)
+    ofx_id = _load_ofx_row(
+        pipeline_db, source_transaction_id="ofx_5678", import_id="imp2"
+    )
+    run_op = _run_matcher(pipeline_db)
+    assert len(_live_ids(pipeline_db)) == 1
+
+    UndoService(pipeline_db).undo(run_op, actor="mcp")
+
+    assert _live_ids(pipeline_db) == {csv_id, plaid_id, ofx_id}
+    assert _curation_ids(pipeline_db) == before

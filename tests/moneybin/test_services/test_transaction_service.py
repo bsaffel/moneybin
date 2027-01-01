@@ -5,29 +5,31 @@ from __future__ import annotations
 
 from decimal import Decimal
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 
 from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import UserError
+from moneybin.privacy.payloads.transactions import NotePayload
 from moneybin.protocol.write_contracts import (
     AnnotationRequest,
     NoteAdd,
     NoteDelete,
     NoteEdit,
     SplitsSet,
-    SplitTarget,
     TagRename,
     TagsSet,
 )
+from moneybin.repositories.import_log_repo import ImportLogRepo
 from moneybin.services._validators import CATEGORY_NAME_MAX_LEN, InvalidSlugError
 from moneybin.services.audit_service import AuditService
 from moneybin.services.categorization import CategorizationService
+from moneybin.services.categorization.applier import MatchApplier
 from moneybin.services.transaction_service import (
     ManualBatchResult,
     ManualEntryRawResult,
-    Note,
     Split,
     TagRenameResult,
     TransactionService,
@@ -35,6 +37,7 @@ from moneybin.services.transaction_service import (
 from tests.moneybin.db_helpers import (
     add_user_categories,
     create_core_tables_raw,
+    ensure_category,
     link_dim_accounts,
 )
 
@@ -75,13 +78,13 @@ def transaction_db(db: Database) -> Database:
     """)  # test input, not executing SQL
 
     # Categorize one transaction
-    conn.execute("""
-        INSERT INTO app.transaction_categories
-            (transaction_id, category, subcategory, categorized_at,
-             categorized_by)
-        VALUES
-        ('T1', 'Food & Drink', 'Coffee Shops', CURRENT_TIMESTAMP, 'user')
-    """)  # test input, not executing SQL
+    conn.execute(
+        """
+        INSERT INTO app.transaction_categories (transaction_id, category_id, categorized_at, categorized_by)
+        VALUES ('T1', ?, CURRENT_TIMESTAMP, 'user')
+        """,
+        [ensure_category(db, "Food & Drink", "Coffee Shops")],
+    )  # test input, not executing SQL
 
     return db
 
@@ -558,44 +561,6 @@ class TestAnnotationBatches:
         )
 
     @pytest.mark.unit
-    def test_apply_annotations_repairs_canonical_split_category_id(
-        self, transaction_db: Database
-    ) -> None:
-        from tests.moneybin.db_helpers import seed_categories_view
-
-        seed_categories_view(transaction_db)
-        transaction_db.conn.execute(
-            """
-            INSERT INTO app.transaction_splits (
-                split_id, transaction_id, amount, category, subcategory,
-                category_id, note, ord, created_by
-            ) VALUES ('split_old', 'T1', -50, 'Food & Drink', NULL,
-                      NULL, NULL, 0, 'test')
-            """
-        )
-
-        result = TransactionService(transaction_db).apply_annotations(
-            [
-                SplitsSet(
-                    kind="splits_set",
-                    transaction_id="T1",
-                    splits=[
-                        SplitTarget(amount=Decimal("-50"), category="Food & Drink")
-                    ],
-                )
-            ],
-            actor="mcp",
-            operation_id="op_annotation_category_repair",
-        )
-
-        assert result.outcomes[0].changed is True
-        row = transaction_db.conn.execute(
-            "SELECT category_id FROM app.transaction_splits WHERE transaction_id = ?",
-            ["T1"],
-        ).fetchone()
-        assert row == ("FND",)
-
-    @pytest.mark.unit
     def test_set_splits_refuses_a_blank_category(
         self, transaction_db: Database
     ) -> None:
@@ -747,7 +712,7 @@ class TestNotes:
         note = txn_service.add_note(
             sample_transaction_id, "checked statement", actor="cli"
         )
-        assert isinstance(note, Note)
+        assert isinstance(note, NotePayload)
         assert note.note_id and len(note.note_id) == 12
         assert note.transaction_id == sample_transaction_id
         assert note.text == "checked statement"
@@ -1242,6 +1207,7 @@ class TestSplits:
         txn_service: TransactionService,
         audit_service: AuditService,
         sample_transaction_id: str,
+        transaction_db: Database,
     ) -> None:
         s = txn_service.add_split(
             sample_transaction_id,
@@ -1259,7 +1225,7 @@ class TestSplits:
         assert after is not None
         assert after["split_id"] == s.split_id
         assert after["amount"] == "-25.50"
-        assert after["category"] == "Coffee"
+        assert after["category_id"] == ensure_category(transaction_db, "Coffee")
         assert "created_at" in after
         assert events[0].target_table == "transaction_splits"
         assert events[0].target_schema == "app"
@@ -1270,6 +1236,7 @@ class TestSplits:
         txn_service: TransactionService,
         audit_service: AuditService,
         sample_transaction_id: str,
+        transaction_db: Database,
     ) -> None:
         s = txn_service.add_split(
             sample_transaction_id,
@@ -1286,7 +1253,7 @@ class TestSplits:
         assert before is not None
         assert before["split_id"] == s.split_id
         assert before["amount"] == "-10.00"
-        assert before["category"] == "Coffee"
+        assert before["category_id"] == ensure_category(transaction_db, "Coffee")
         assert events[0].target_id == s.split_id  # row-grain: entity PK
         assert txn_service.list_splits(sample_transaction_id) == []
 
@@ -1544,8 +1511,8 @@ class TestSplits:
         assert txn_service.list_splits("nope") == []
 
 
-class TestSplitsDualWrite:
-    """Phase 1 dual-write: split writers populate category_id from (category, subcategory)."""
+class TestSplitsCategoryId:
+    """split writers populate category_id from (category, subcategory)."""
 
     @pytest.fixture()
     def audit_service(self, transaction_db: Database) -> AuditService:
@@ -1572,7 +1539,9 @@ class TestSplitsDualWrite:
         from tests.moneybin.db_helpers import seed_categories_view
 
         seed_categories_view(transaction_db)
-        cat_id = CategorizationService(transaction_db).create_category("Hobbies")
+        cat_id = CategorizationService(transaction_db).applier.create_category(
+            "Hobbies"
+        )
         split = txn_service.add_split(
             sample_transaction_id,
             Decimal("-15.00"),
@@ -1601,11 +1570,10 @@ class TestSplitsDualWrite:
             actor="cli",
         )
         row = transaction_db.conn.execute(
-            "SELECT category, category_id FROM app.transaction_splits "
-            "WHERE split_id = ?",
+            "SELECT category_id FROM app.transaction_splits WHERE split_id = ?",
             [split.split_id],
         ).fetchone()
-        assert row == (None, None)
+        assert row == (None,)
 
     @pytest.mark.unit
     def test_set_splits_populates_category_id_per_row(
@@ -1618,7 +1586,9 @@ class TestSplitsDualWrite:
         from tests.moneybin.db_helpers import seed_categories_view
 
         seed_categories_view(transaction_db)
-        cat_id = CategorizationService(transaction_db).create_category("Hobbies")
+        cat_id = CategorizationService(transaction_db).applier.create_category(
+            "Hobbies"
+        )
         result = txn_service.set_splits(
             sample_transaction_id,
             [
@@ -1638,11 +1608,11 @@ class TestSplitsDualWrite:
             actor="mcp",
         )
         rows = transaction_db.conn.execute(
-            "SELECT category, category_id FROM app.transaction_splits "
+            "SELECT category_id FROM app.transaction_splits "
             "WHERE transaction_id = ? ORDER BY ord",
             [sample_transaction_id],
         ).fetchall()
-        assert rows == [("Hobbies", cat_id), (None, None)]
+        assert rows == [(cat_id,), (None,)]
         # `set_splits` returns Split rows in the same ord sequence; sanity-check.
         assert [s.category for s in result] == ["Hobbies", None]
 
@@ -1884,7 +1854,6 @@ class TestManualEntry:
         assert log_count[0] == 0
 
     @pytest.mark.unit
-    @pytest.mark.unit
     def test_create_manual_batch_with_category_writes_user_categorization(
         self, transaction_db: Database
     ) -> None:
@@ -1916,7 +1885,7 @@ class TestManualEntry:
         # User-category row keyed on the predicted gold transaction_id.
         cat_rows = transaction_db.conn.execute(
             "SELECT category, subcategory, categorized_by "
-            "FROM app.transaction_categories WHERE transaction_id = ?",
+            "FROM app.transaction_categories JOIN core.dim_categories USING (category_id) WHERE transaction_id = ?",
             [entry_result.transaction_id],
         ).fetchall()
         assert cat_rows == [("Food & Drink", "Coffee Shops", "user")]
@@ -2194,6 +2163,33 @@ class TestInterruptedWrites:
         ).fetchall() == [("failed",)]
 
     @pytest.mark.unit
+    def test_manual_batch_keeps_the_original_error_when_marking_it_failed_breaks(
+        self,
+        service: TransactionService,
+        transaction_db: Database,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        TestManualEntry._seed_account(transaction_db)  # pyright: ignore[reportPrivateUsage]
+        mark_failed = MagicMock(side_effect=RuntimeError("log write broke on -1357.90"))
+        monkeypatch.setattr(ImportLogRepo, "finalize_import", mark_failed)
+        monkeypatch.setattr(
+            service._audit,  # pyright: ignore[reportPrivateUsage]
+            "record_audit_event",
+            MagicMock(side_effect=ValueError("entry broke")),
+        )
+
+        with pytest.raises(ValueError, match="^entry broke$"):
+            service.create_manual_batch(
+                [TestManualEntry._entry()],  # pyright: ignore[reportPrivateUsage]
+                actor="cli",
+            )
+
+        mark_failed.assert_called_once()
+        assert "finalize_import(failed) raised for import_id=" in caplog.text
+        assert "-1357.90" not in caplog.text
+
+    @pytest.mark.unit
     def test_manual_batch_categories_are_all_or_nothing(
         self,
         service: TransactionService,
@@ -2203,7 +2199,7 @@ class TestInterruptedWrites:
         TestManualEntry._seed_account(transaction_db)  # pyright: ignore[reportPrivateUsage]
         _interrupt_after(
             monkeypatch,
-            CategorizationService,
+            MatchApplier,
             "set_category_in_active_txn",
             calls=1,
         )
@@ -2662,8 +2658,10 @@ class TestUnknownCategoryRefused:
         )
         link_dim_accounts(transaction_db)
         categories = CategorizationService(transaction_db)
-        categories.create_category("Food & Drink")
-        return categories.create_category("Food & Drink", subcategory="Groceries")
+        categories.applier.create_category("Food & Drink")
+        return categories.applier.create_category(
+            "Food & Drink", subcategory="Groceries"
+        )
 
     @staticmethod
     def _entry(**fields: object) -> dict[str, object]:
@@ -2734,7 +2732,7 @@ class TestUnknownCategoryRefused:
     def test_a_parent_with_no_row_of_its_own_suggests_its_children(
         self, transaction_db: Database, groceries_id: str
     ) -> None:
-        CategorizationService(transaction_db).create_category(
+        CategorizationService(transaction_db).applier.create_category(
             "Hobbies", subcategory="Chess"
         )
         with pytest.raises(UserError, match="Hobbies / Chess"):
@@ -2746,7 +2744,7 @@ class TestUnknownCategoryRefused:
     def test_an_inactive_category_is_refused(
         self, transaction_db: Database, groceries_id: str
     ) -> None:
-        CategorizationService(transaction_db).toggle_category(
+        CategorizationService(transaction_db).applier.toggle_category(
             groceries_id, is_active=False
         )
         with pytest.raises(UserError, match="inactive category") as exc:

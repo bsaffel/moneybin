@@ -15,14 +15,16 @@ from unittest.mock import MagicMock, patch
 from fastmcp.tools import FunctionTool
 from pydantic import JsonValue
 
+from moneybin.adapters import review_views
 from moneybin.audits.recipes import registry as recipe_registry
 from moneybin.database import Database
 from moneybin.errors import next_step_text
 from moneybin.mcp import prompts
 from moneybin.mcp.surface import STANDARD_TOOL_NAMES
 from moneybin.mcp.tools.reports import reports
-from moneybin.protocol.pagination import decode_keyset_cursor
+from moneybin.protocol.pagination import read_cursor
 from moneybin.reports._framework.catalog import get_report_catalog
+from moneybin.services import transaction_service
 from tests.database_mocks import with_reporting_timezone
 
 _ROOT = Path(__file__).parents[3]
@@ -100,11 +102,11 @@ def _prompt_texts() -> dict[str, str]:
     return {prompt.__name__: prompt() for prompt in prompts.PROMPT_FUNCTIONS}
 
 
-_ACTOR_KEYWORDS = frozenset({"cli_actor", "privacy_actor"})
+_ACTOR_KEYWORDS = frozenset({"cli_actor"})
 
 
 def _audit_actor_strings(tree: ast.AST) -> set[int]:
-    """Ids of literals passed as ``cli_actor=`` / ``privacy_actor=``.
+    """Ids of literals passed as ``cli_actor=``.
 
     These name the CLI command or MCP callback that performed the write — an
     audit-log identity, not an instruction to a caller. Several legitimately
@@ -236,8 +238,10 @@ async def test_standard_cursor_tools_use_the_shared_keyset_contract() -> None:
             continue
         actual.add(name)
         callback = inspect.getclosurevars(tool.fn).nonlocals["fn"]
-        module = importlib.import_module(callback.__module__)
-        assert module.decode_keyset_cursor is decode_keyset_cursor
+        # These two page through the code they share with their CLI command.
+        shared = {"reviews": review_views, "transactions": transaction_service}
+        module = shared.get(name) or importlib.import_module(callback.__module__)
+        assert module.read_cursor is read_cursor
 
     assert actual == expected
 

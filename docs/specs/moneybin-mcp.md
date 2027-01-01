@@ -72,19 +72,19 @@ safety family without duplicating FastMCP's drifting JSON schema.
 | `profile` |  | Active profile metadata and managed settings | Read / at least low |
 | `profile_set` | `display_currency_targets`, `home_currency`, `reporting_timezone` | Set profile currency and reporting-calendar settings | Audited write / at least low |
 | `reports` | `display_currency`, `limit`, `parameters`, `report_id` | Catalog or execute a registered report | Read / dynamic / up to critical / report-derived |
-| `accounts` | `account`, `cursor`, `include_closed`, `limit`, `query`, `view` | Account collection | Read / dynamic / up to critical / view-derived |
+| `accounts` | `account`, `cursor`, `include_archived`, `limit`, `query`, `view` | Account collection | Read / dynamic / up to critical / view-derived |
 | `accounts_set` | `account`, `account_name`, `account_subtype`, `account_type`, `clear_fields`, `confirmation_token`, `credit_limit`, `currency_code`, `default_cost_basis_method`, `holder_category`, `include_in_net_worth`, `investment_source_type`, `is_archived`, `last_four`, `official_name` | Account target state | Audited write / at least critical |
 | `accounts_balances` | `account`, `as_of`, `cursor`, `end`, `limit`, `start`, `threshold`, `view` | Balance projection and reconciliation | Read / dynamic / up to high / balance-derived |
-| `accounts_balance_assert` | `account`, `amount`, `as_of`, `confirmation_token`, `state` | Record a balance assertion | Audited write / at least medium |
+| `accounts_balance_assert` | `account`, `amount`, `as_of`, `confirmation_token`, `notes`, `state` | Record a balance assertion | Audited write / at least medium |
 | `accounts_links_run` | `account`, `candidate_account` | Propose account merges — sweep, or one named pair | Audited write / at least low |
-| `investments` | `account`, `cursor`, `end`, `limit`, `open_only`, `security`, `start`, `view` | Holdings and ledger projection | Read / dynamic / up to high / view-derived |
+| `investments` | `account`, `cursor`, `end`, `limit`, `open_only`, `security`, `start`, `term`, `type`, `view` | Holdings and ledger projection | Read / dynamic / up to high / view-derived |
 | `investments_record` | `events` | Record an investment event | Audited write / at least low |
 | `investments_securities_set` | `coingecko_id`, `cost_basis_method`, `currency_code`, `cusip`, `exchange`, `figi`, `is_cash_equivalent`, `isin`, `name`, `security_id`, `security_type`, `ticker` | Securities-catalog target state | Audited write / at least low |
 | `investments_lots_select` | `disposal_txn_id`, `selections` | Full lot-selection target state | Audited write / at least high |
-| `transactions` | `account`, `category`, `cursor`, `end`, `limit`, `max_amount`, `merchant`, `min_amount`, `start`, `text` | Transaction projection | Read / at least high |
+| `transactions` | `accounts`, `categories`, `cursor`, `end`, `limit`, `max_amount`, `merchant`, `min_amount`, `start`, `text`, `uncategorized` | Transaction projection | Read / at least high |
 | `transactions_create` | `transactions` | Create a manual transaction | Audited write / at least low |
 | `transactions_annotate` | `confirmation_token`, `requests` | Batch stable-ID note lifecycle, tag/split target states, and tag rename | Audited write / non-idempotent / dynamically destructive / at least low |
-| `transactions_categorize_assist` | `accounts`, `date_range`, `limit` | Scrubbed categorization candidates | Read / scrubbed / at least medium |
+| `transactions_categorize_assist` | `accounts`, `end`, `limit`, `start` | Scrubbed categorization candidates | Read / scrubbed / at least medium |
 | `transactions_categorize_commit` | `items` | Commit reviewed categorizations | Confirmed write / at least low |
 | `transactions_categorize_run` | `methods`, `operation` | Run categorization engines | Audited workflow / at least low |
 | `transactions_categorize_rules` | `view` | Current categorization rules | Read / at least high |
@@ -94,8 +94,8 @@ safety family without duplicating FastMCP's drifting JSON schema.
 | `identity_links_decide` | `confirmation_token`, `decisions` | Resolve identity links | Confirmed write / at least medium (prompt-disclosed) |
 | `taxonomy` | `cursor`, `include_inactive`, `limit`, `query`, `view` | Read taxonomy projections | Read / dynamic / up to medium / view-derived |
 | `taxonomy_set` | `confirmation_token`, `items` | Taxonomy target state: `category`, `merchant`, and `source_category` items; a `source_category` item maps an imported term to a category (by id, or by name including one the same batch creates), ignores it, or removes its mapping, and its result reports `categorized` / `recategorized` | Audited write / at least low |
-| `import_files` | `account_bindings`, `account_metadata`, `confirmation_token`, `force`, `paths`, `refresh` | Import files | Audited workflow / at least critical / file-derived |
-| `import_preview` | `confirmation_token`, `file_path`, `mapping`, `omit_fields` | Stage and inspect an import proposal | Staged write (`readOnlyHint=false`, `idempotentHint=false`) / dynamic / up to critical / file-derived |
+| `import_files` | `account_bindings`, `account_bindings_by_path`, `account_metadata`, `confirmation_token`, `force`, `paths`, `refresh` | Import files | Audited workflow / at least critical / file-derived |
+| `import_preview` | `confirmation_token`, `date_format`, `file_path`, `mapping`, `number_format`, `omit_fields`, `sheet` | Stage and inspect an import proposal | Staged write (`readOnlyHint=false`, `idempotentHint=false`) / dynamic / up to critical / file-derived |
 | `import_confirm` | `account`, `account_bindings`, `account_metadata`, `approved_sign_convention`, `bridge_response`, `confirmation_token`, `force`, `new_account`, `preview_id`, `refresh`, `save_format` | Ratify an import proposal, then refresh | Confirmed write / dynamic / up to critical / preview-derived |
 | `import_status` | `cursor`, `import_id`, `limit`, `sections` | Import lifecycle status | Read / dynamic / up to medium / import-derived |
 | `import_revert` | `confirmation_token`, `format_name`, `import_id`, `operation` | Revert an import batch or delete a saved format | Confirmed destructive / at least low — rollback is permanent with no undo; format deletion is audited and `system_audit_undo`-recoverable |
@@ -205,6 +205,11 @@ recovery, and confirmation contracts.
   that does not exist. Reads never fetch a rate: `refresh_run` gathers them,
   because a read holds no writer lock.
 
+  `summary.withheld_total` appears when `core:net_worth` returns a date with no
+  complete total. It covers the latest such date: the causes, the accounts and
+  currencies behind them, and the known balances per currency, which are never
+  a total.
+
   `summary.applied_rates` carries the provenance behind those figures
   (`multi-currency.md` Requirement 10): one entry per distinct pair and date,
   each with `from_currency`, `to_currency`, `rate`, `source`, `requested_date`,
@@ -239,14 +244,16 @@ recovery, and confirmation contracts.
   amount bounds at the rule column's grain — alongside the match type and the
   account scope; `name` and `priority` are metadata, not identity. Surrounding
   whitespace is significant, because `matches_pattern` compares the stored
-  pattern as written. Same matcher **and** same category is still
-  idempotent and returns the existing rule. Same matcher, different category is
+  pattern as written. Same matcher **and** same category is the same rule: it
+  takes the new priority, and is unchanged when nothing differs. Same matcher, different category is
   refused: no rule is activated, the proposal is recorded in
   `app.rule_conflicts`, and the call fails with `taxonomy_rule_conflict`,
-  whose `details.conflict_ids` names each refusal — from
-  `transactions_categorize_rules_set` the whole batch is refused, because an
-  atomic target-state declaration that dropped only the conflicting member
-  would report a state that was never applied. `reviews(kind='rule_conflicts')`
+  whose `details.conflict_ids` names each refusal. Any refused rule refuses the
+  whole batch, from `transactions_categorize_rules_set` and from
+  `moneybin transactions categorize rules create` alike, because an atomic
+  declaration that dropped only the refused member would report a state that
+  was never applied. When several rules are refused, the error is
+  `mutation_invalid_input` and `details.problems` lists each one. `reviews(kind='rule_conflicts')`
   reads the queue with both rules, the shared matcher, the category each
   assigns, and which rule decides today; `reviews_decide` with
   `kind='rule_conflict'` takes `replace` (supersede every active rule sharing
@@ -257,15 +264,21 @@ recovery, and confirmation contracts.
   leaves the queue, and a resolution quoting it is refused as stale. Every
   mutation is audited and reversible with `system_audit_undo`.
 - **An account merge is confirmed by prompt only.** `identity_links_decide`
-  accepting an `account_link`, and `accounts_links_set` with `action="accept"`,
-  are the one exception to the opaque-token fallback: they refuse a supplied
-  `confirmation_token` with `mutation_invalid_input`, and refuse a client that
+  accepting an `account_link` is the one exception to the opaque-token
+  fallback: it refuses a supplied
+  `confirmation_token` with `mutation_invalid_input`, and refuses a client that
   cannot elicit with `mutation_confirmation_required` naming the CLI, rather
   than issuing a token. The fallback token is returned to the *calling agent*,
   so honoring it would let that agent satisfy the merge confirmation itself —
   and a merge re-keys a whole account's transaction history, the case
   `design-principles.md` places at the top of the confirmation bar. Merchant-
   and security-link accepts keep the token path: neither re-keys a transaction.
+- `import_files` answers account proposals with `account_bindings` for one
+  file or `account_bindings_by_path` for one or more. Each path has its own
+  `proposal_ref` namespace. Supply the chosen account's name, handle or ID,
+  or `"new"` for each answer. The tool rejects ambiguous routing
+  before loading any file. Other failures remain per file. See
+  [batch account confirmation](../guides/data-import.md#answering-account-questions-over-mcp).
 - An account confirmation carries a `suggested_name` for each account the file
   could create. `account_metadata={"@0": {"account_name": ...}}` with the binding
   `new` settles the name; without it the account is named as usual, and joins
@@ -368,6 +381,19 @@ recovery, and confirmation contracts.
   the agent fixes it before chasing a secondary crash that would recur anyway.
 - `sql_query` is the read-only escape hatch and `sql_schema` explains the
   interface schema. They do not replace domain validation for writes.
+- Every `import_files`, `import_preview` and `import_confirm` result carries
+  `outcome` (`imported`, `needs_decision`, `needs_help`, `kept_as_tables`,
+  `unsupported`, or `already_imported` for a repeat file), `row_count` and
+  `row_kind` (`transactions` or `table_rows`), as defined in [`smart-import-recovery.md`](smart-import-recovery.md)
+  requirements 1-3. `import_files` puts them on each `files[]` entry and counts
+  them in `outcome_counts`; a preview predicts them and writes no import log
+  row. A refused preview or confirm carries them in `error.details`, with
+  `error.code` `unsupported_file_type` for an unknown file type.
+  A `needs_help` result also carries `diagnosis` and `choices` beside
+  `outcome` (requirements 12-16).
+  A confirm that lands no rows is an error
+  (`import_no_transactions_imported`, finer cause in `error.details.reason`),
+  never `complete`.
 
 ### Export delivery
 
@@ -418,6 +444,11 @@ sits at the 50-tool hard limit exactly — admitting another means retiring one:
   and one derived sensitivity. Only `actions` differ: MCP names tools, and
   the CLI emits none. Under a held write lock MCP degrades to a zero-filled
   overview naming the holder; the CLI returns an error envelope instead.
+- `overview.profile` names the profile the server is bound to and its `kind`:
+  `sample`, `mixed`, or `personal`, or null under a held write lock. It never
+  carries a filesystem path. Only `raw.*` records decide `kind`, so a note or
+  setting saved in the demo leaves it `sample`, as do fetched prices, exchange
+  rates, and import previews.
 
 Sheets destinations are output-only and cannot overlap an inbound `gsheet`
 connection. Publication replaces only MoneyBin-managed tabs after staging and
@@ -455,8 +486,7 @@ secret material and hands-on operator territory; see
 `register_core_tools()` must exactly equal `STANDARD_TOOL_NAMES`; no hidden
 FastMCP aliases are allowed. Tests inventory the actual `tools/list` response,
 render coarse schemas, enforce description and metadata budgets, prove parity,
-and compare the deterministic 50-tool capture against the frozen baseline.
+and keep the 50-tool snapshot smaller than the frozen baseline.
 
-The deterministic comparison passed, but `promotion_ready: false`: the context
-budget and host-native deferral are not observed. The governing spec and
+The context budget and host-native deferral are not observed. The governing spec and
 ADR-016 therefore remain in-progress and Proposed respectively.

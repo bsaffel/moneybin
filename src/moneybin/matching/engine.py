@@ -6,7 +6,6 @@ Each tier: blocking -> scoring -> 1:1 assignment -> persist decisions.
 
 import logging
 import uuid
-from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -18,6 +17,7 @@ from moneybin.matching.assignment import (
     assign_components,
     assign_greedy,
     connected_components,
+    remerged_pairs,
 )
 from moneybin.matching.native_identity import native_event_scopes
 from moneybin.matching.persistence import (
@@ -26,6 +26,7 @@ from moneybin.matching.persistence import (
     MatchType,
     get_active_dedup_edges,
     get_rejected_pairs,
+    get_undone_dedup_pairs,
 )
 from moneybin.matching.reconciliation import (
     ReconciliationError,
@@ -40,17 +41,14 @@ from moneybin.matching.transfer import (
     get_candidates_transfers,
 )
 from moneybin.metrics.registry import (
-    DEDUP_MATCH_CONFIDENCE,
     DEDUP_MATCHES_TOTAL,
-    DEDUP_PAIRS_SCORED,
-    DEDUP_REVIEW_PENDING,
-    TRANSFER_MATCH_CONFIDENCE,
-    TRANSFER_MATCHES_PROPOSED,
-    TRANSFER_PAIRS_SCORED,
 )
 from moneybin.tables import MATCH_DECISIONS
 
 logger = logging.getLogger(__name__)
+
+# In run order: within-source overlap, then cross-source.
+_DEDUP_TIERS: tuple[MatchTier, ...] = ("2b", "3")
 
 
 @dataclass
@@ -91,6 +89,15 @@ class MatchResult:
         caller a report.
         """
         return self.has_matches or self.transfers_retired > 0
+
+    @property
+    def stage_counts(self) -> dict[str, int]:
+        """The match step's counts, as every refresh result reports them."""
+        return {
+            "auto_merged": self.auto_merged,
+            "pending_review": self.pending_review,
+            "pending_transfers": self.pending_transfers,
+        }
 
     def summary(self) -> str:
         """Return a human-readable summary of the matching run."""
@@ -140,6 +147,25 @@ class _DedupDecisions:
     secondary_ids: set[tuple[str, str, str]]
 
 
+@dataclass(frozen=True)
+class PlannedMatch:
+    """One dedup decision a match pass would write."""
+
+    pair: CandidatePair
+    tier: MatchTier
+    status: MatchStatus
+    decided_by: str
+
+    @property
+    def edge(self) -> tuple[NodeKey, NodeKey]:
+        """The component edge this decision adds."""
+        pair = self.pair
+        return (
+            (pair.source_type_a, pair.source_transaction_id_a, pair.account_id),
+            (pair.source_type_b, pair.source_transaction_id_b, pair.account_id),
+        )
+
+
 class TransactionMatcher:
     """Orchestrates transaction matching across tiers."""
 
@@ -186,7 +212,7 @@ class TransactionMatcher:
         # edges, instead of excluding earlier-tier rows. A row matched in Tier 2b
         # can still gain a Tier-3 cross-source edge when it connects a new
         # component, so a 3rd+ copy is no longer left edge-less. The candidate
-        # functions pass excluded_ids=None — union-find, not row-exclusion, is now
+        # functions get no excluded_ids — union-find, not row-exclusion, is now
         # what prevents redundant edges within a component.
         seed = self._fetch_active_dedup_decisions()
         component_edges: list[tuple[NodeKey, NodeKey]] = list(seed.active_edges)
@@ -201,39 +227,15 @@ class TransactionMatcher:
         # stay outside: they precede every write, so a failure there genuinely
         # has nothing to carry.
         try:
-            # Tier 2b: within-source overlap (high-confidence only)
-            tier_2b_edges = self._run_tier(
-                tier="2b",
-                candidates_fn=lambda: get_candidates_within_source(
-                    self._db,
-                    table=self._table,
-                    date_window_days=self._settings.date_window_days,
-                    excluded_ids=None,
-                    rejected_pairs=rejected,
-                ),
-                seed_edges=component_edges,
-                result=result,
-            )
-            component_edges.extend(tier_2b_edges)
-
-            # Tier 3: cross-source. Passing high_confidence_threshold enables the
-            # agreement floor: a pair whose descriptions agree scores at/above the
-            # threshold at any gap inside the window, regardless of similarity
-            # (assign_components' source_file guard keeps N true duplicates 1:1).
-            tier_3_edges = self._run_tier(
-                tier="3",
-                candidates_fn=lambda: get_candidates_cross_source(
-                    self._db,
-                    table=self._table,
-                    date_window_days=self._settings.date_window_days,
-                    excluded_ids=None,
-                    rejected_pairs=rejected,
-                    high_confidence_threshold=self._settings.high_confidence_threshold,
-                ),
-                seed_edges=component_edges,
-                result=result,
-            )
-            component_edges.extend(tier_3_edges)
+            for tier in _DEDUP_TIERS:
+                component_edges.extend(
+                    self._run_tier(
+                        tier=tier,
+                        rejected_pairs=rejected,
+                        seed_edges=component_edges,
+                        result=result,
+                    )
+                )
 
             # Between the tiers: dedup is settled, transfer detection has not
             # run. This is the only point where both are true, and it is what
@@ -280,6 +282,19 @@ class TransactionMatcher:
             raise MatchRunError(exc, partial=result) from exc
 
         return result
+
+    def plan_dedup(self) -> list[PlannedMatch]:
+        """Return the dedup decisions ``run`` would write now, writing nothing."""
+        rejected = get_rejected_pairs(self._db)
+        edges = list(self._fetch_active_dedup_decisions().active_edges)
+        planned: list[PlannedMatch] = []
+        for tier in _DEDUP_TIERS:
+            tier_plan = self._plan_tier(
+                tier=tier, rejected_pairs=rejected, seed_edges=edges
+            )
+            edges.extend(match.edge for match in tier_plan)
+            planned.extend(tier_plan)
+        return planned
 
     def _classify_pair(
         self, pair: CandidatePair, tier: MatchTier
@@ -346,20 +361,33 @@ class TransactionMatcher:
             actor=self._actor,
         )
 
-    def _run_tier(
+    def _plan_tier(
         self,
         *,
         tier: MatchTier,
-        candidates_fn: Callable[[], list[CandidatePair]],
+        rejected_pairs: list[dict[str, Any]],
         seed_edges: list[tuple[NodeKey, NodeKey]],
-        result: MatchResult,
-    ) -> list[tuple[NodeKey, NodeKey]]:
-        """Run blocking -> scoring -> assignment -> persist for one tier.
-
-        Returns the newly-added component edges as (node_a, node_b) NodeKey pairs.
-        """
-        candidates: list[CandidatePair] = candidates_fn()
-        DEDUP_PAIRS_SCORED.inc(len(candidates))
+    ) -> list[PlannedMatch]:
+        """Run blocking -> scoring -> assignment for one tier, writing nothing."""
+        if tier == "2b":
+            candidates = get_candidates_within_source(
+                self._db,
+                table=self._table,
+                date_window_days=self._settings.date_window_days,
+                rejected_pairs=rejected_pairs,
+            )
+        else:
+            # Passing high_confidence_threshold enables the agreement floor: a
+            # pair whose descriptions agree scores at/above the threshold at any
+            # gap inside the window, regardless of similarity (assign_components'
+            # source_file guard keeps N true duplicates 1:1).
+            candidates = get_candidates_cross_source(
+                self._db,
+                table=self._table,
+                date_window_days=self._settings.date_window_days,
+                rejected_pairs=rejected_pairs,
+                high_confidence_threshold=self._settings.high_confidence_threshold,
+            )
 
         # Classify before assignment, so an edge that cannot be persisted never
         # consumes one. assign_components orders by score alone and the
@@ -369,8 +397,8 @@ class TransactionMatcher:
         # and then be dropped itself by the agreement gate — leaving the real
         # duplicate unmatched and counted twice, with nothing written and no review
         # queue on that tier to notice. Tier 3 classifies every pair, so this is a
-        # no-op there. Filtering here also keeps newly_added consistent with what
-        # is persisted: every assigned edge now has a classification.
+        # no-op there. Filtering here also keeps the added edges consistent with
+        # what is persisted: every assigned edge now has a classification.
         classified = [(pair, self._classify_pair(pair, tier)) for pair in candidates]
         mergeable = {
             pair: classification
@@ -398,34 +426,45 @@ class TransactionMatcher:
             seed_edges=seed_edges,
             native_scopes=native_event_scopes(self._db, native_references),
         )
-        newly_added: list[tuple[NodeKey, NodeKey]] = []
+        for pair in remerged_pairs(
+            assigned, seed_edges=seed_edges, undone=get_undone_dedup_pairs(self._db)
+        ):
+            mergeable[pair] = ("pending", "auto")
+        return [PlannedMatch(pair, tier, *mergeable[pair]) for pair in assigned]
+
+    def _run_tier(
+        self,
+        *,
+        tier: MatchTier,
+        rejected_pairs: list[dict[str, Any]],
+        seed_edges: list[tuple[NodeKey, NodeKey]],
+        result: MatchResult,
+    ) -> list[tuple[NodeKey, NodeKey]]:
+        """Plan one tier and persist the plan.
+
+        Returns the newly-added component edges as (node_a, node_b) NodeKey pairs.
+        """
+        planned = self._plan_tier(
+            tier=tier, rejected_pairs=rejected_pairs, seed_edges=seed_edges
+        )
         tier_merged = 0
         tier_pending = 0
 
-        for pair in assigned:
-            DEDUP_MATCH_CONFIDENCE.observe(pair.confidence_score)
-            status, decided_by = mergeable[pair]
-
+        for match in planned:
             # Persist first, count second — the order Tier 4 already uses.
             # `result` now rides out on MatchRunError when a later pair raises,
             # so its counters have to name what committed rather than what the
             # loop reached. A clean run completes the loop and totals the same
             # either way; a crashing one differs by exactly the failed pair.
-            self._persist_dedup_match(pair, tier, status, decided_by)
+            self._persist_dedup_match(match.pair, tier, match.status, match.decided_by)
 
-            if status == "accepted":
+            if match.status == "accepted":
                 result.auto_merged += 1
                 tier_merged += 1
                 DEDUP_MATCHES_TOTAL.labels(match_tier=tier, decided_by="auto").inc()
             else:
                 result.pending_review += 1
                 tier_pending += 1
-                DEDUP_REVIEW_PENDING.inc()
-
-            newly_added.append((
-                (pair.source_type_a, pair.source_transaction_id_a, pair.account_id),
-                (pair.source_type_b, pair.source_transaction_id_b, pair.account_id),
-            ))
 
         if tier_merged or tier_pending:
             # Info, not debug: MatchResult.summary() reports run-wide totals, so
@@ -436,7 +475,7 @@ class TransactionMatcher:
                 f"Tier {tier}: {tier_merged} auto-merged, {tier_pending} pending review"
             )
 
-        return newly_added
+        return [match.edge for match in planned]
 
     def _fetch_active_dedup_decisions(self) -> _DedupDecisions:
         """Derive both projections from the active+pending dedup edge set.
@@ -513,7 +552,6 @@ class TransactionMatcher:
             rejected_pairs=rejected_pairs,
             signal_weights=self._settings.transfer_signal_weights,
         )
-        TRANSFER_PAIRS_SCORED.inc(len(candidates))
 
         if not candidates:
             return
@@ -524,8 +562,6 @@ class TransactionMatcher:
         transfer_status: MatchStatus = "accepted" if auto_accept else "pending"
 
         for pair in assigned:
-            TRANSFER_MATCH_CONFIDENCE.observe(pair.confidence_score)
-
             if pair.confidence_score < self._settings.transfer_review_threshold:
                 logger.debug(
                     f"Transfer below threshold ({pair.confidence_score:.2f}): "
@@ -566,7 +602,6 @@ class TransactionMatcher:
             else:
                 result.pending_transfers += 1
             tier_pending += 1
-            TRANSFER_MATCHES_PROPOSED.inc()
 
         if tier_pending:
             verb = "auto-accepted" if auto_accept else "potential"

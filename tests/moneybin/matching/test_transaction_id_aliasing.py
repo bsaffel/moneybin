@@ -4,7 +4,7 @@
 group's *anchor* member, so it changes whenever the anchor changes: a
 more-stable source joining the group, or Plaid re-minting an id as a pending
 transaction posts. Both are exercised here through the production entry points
-(``MatchingService.set_status`` and ``MatchingService.run``), not by calling the
+(a review answer and ``MatchingService.run``), not by calling the
 forwarding helper directly — the defect in #406 was precisely that nothing
 production-side ever called it.
 
@@ -34,7 +34,6 @@ from moneybin.matching.aliasing import (
     resolve_curation_transaction_ids,
 )
 from moneybin.matching.persistence import get_match_decision
-from moneybin.metrics.registry import TRANSACTION_CURATION_FORWARDED_TOTAL
 from moneybin.repositories.match_decisions_repo import MatchDecisionsRepo
 from moneybin.repositories.transaction_categories_repo import TransactionCategoriesRepo
 from moneybin.repositories.transaction_notes_repo import TransactionNotesRepo
@@ -43,7 +42,11 @@ from moneybin.repositories.transaction_tags_repo import TransactionTagsRepo
 from moneybin.services.matching_service import MatchingService
 from moneybin.services.mutation_context import operation
 from moneybin.services.undo_service import UndoService
-from tests.moneybin.db_helpers import create_core_tables_raw
+from tests.moneybin.db_helpers import (
+    create_core_tables_raw,
+    decide_match,
+    ensure_category,
+)
 
 _MODEL_FILE = SQLMESH_ROOT / "models" / "prep" / "int_transactions__matched.sql"
 
@@ -156,9 +159,7 @@ def _categorize(
     """Categorize one transaction, naming the authority that wrote it."""
     TransactionCategoriesRepo(db).set(
         transaction_id,
-        category=category,
-        subcategory="Coffee",
-        category_id=None,
+        category_id=ensure_category(db, category, "Coffee"),
         categorized_by=by,
         actor="cli",
     )
@@ -178,9 +179,7 @@ def _curate(db: Database, transaction_id: str) -> None:
         split_id="split0000001",
         transaction_id=transaction_id,
         amount=Decimal("-12.34"),
-        category="Food & Drink",
-        subcategory="Coffee",
-        category_id=None,
+        category_id=ensure_category(db, "Food & Drink", "Coffee"),
         note=None,
         ord=0,
         actor="cli",
@@ -214,7 +213,7 @@ def _categories(db: Database) -> dict[str, tuple[str, str]]:
         str(txn): (str(category), str(by))
         for txn, category, by in db.execute(
             "SELECT transaction_id, category, categorized_by "
-            "FROM app.transaction_categories"
+            "FROM app.transaction_categories JOIN core.dim_categories USING (category_id)"
         ).fetchall()
     }
 
@@ -237,11 +236,6 @@ def _aliases(db: Database) -> dict[str, str]:
             "FROM app.transaction_id_aliases"
         ).fetchall()
     }
-
-
-def _forwarded_count() -> float:
-    """Read the committed curation-forwarding counter."""
-    return TRANSACTION_CURATION_FORWARDED_TOTAL._value.get()  # pyright: ignore[reportPrivateUsage]  # no public counter getter
 
 
 def _canonical_ids(db: Database) -> set[str]:
@@ -305,9 +299,7 @@ class TestMergeRekeyForwardsCuration:
             source_file="statement.qfx",
         )
         _seed_pending_dedup(matched_db, match_id="match0000001")
-        MatchingService(matched_db).set_status(
-            "match0000001", status="accepted", actor="cli"
-        )
+        decide_match(matched_db, "match0000001", "accepted", actor="cli")
 
         new_id = _canonical_id("ofx", "ofx_5678")
         assert _canonical_ids(matched_db) == {new_id}, "one canonical row survives"
@@ -340,9 +332,7 @@ class TestMergeRekeyForwardsCuration:
             source_file="export.csv",
         )
         _seed_pending_dedup(matched_db, match_id="match0000002")
-        MatchingService(matched_db).set_status(
-            "match0000002", status="accepted", actor="cli"
-        )
+        decide_match(matched_db, "match0000002", "accepted", actor="cli")
 
         assert _canonical_ids(matched_db) == {anchor_id}
         # The tabular member's own hash is superseded even though the anchor
@@ -384,9 +374,7 @@ class TestMergeRekeyForwardsCuration:
             side_a=("tabular", "csv_1234"),
             side_b=("manual", "manual_2345"),
         )
-        MatchingService(matched_db).set_status(
-            "match0000007", status="accepted", actor="cli"
-        )
+        decide_match(matched_db, "match0000007", "accepted", actor="cli")
         manual_id = _canonical_id("manual", "manual_2345")
         assert _canonical_ids(matched_db) == {manual_id}
         assert _aliases(matched_db) == {csv_id: manual_id}
@@ -404,9 +392,7 @@ class TestMergeRekeyForwardsCuration:
             side_a=("manual", "manual_2345"),
             side_b=("ofx", "ofx_5678"),
         )
-        MatchingService(matched_db).set_status(
-            "match0000008", status="accepted", actor="cli"
-        )
+        decide_match(matched_db, "match0000008", "accepted", actor="cli")
 
         ofx_id = _canonical_id("ofx", "ofx_5678")
         assert _canonical_ids(matched_db) == {ofx_id}
@@ -425,8 +411,7 @@ class TestMergeRekeyForwardsCuration:
         """The forwarding takes its own operation id so the merge stays undoable.
 
         ``system_audit_undo`` reverses an operation as a whole, and
-        ``TransactionIdAliasesRepo`` refuses to undo an alias row — the map is
-        append-only. Recording the alias under the caller's operation would make
+        ``TransactionIdAliasesRepo`` refuses to undo an alias row. Recording the alias under the caller's operation would make
         that refusal fire on the merge itself, so a confirmed merge could no
         longer be reversed through the audit trail.
         """
@@ -448,9 +433,7 @@ class TestMergeRekeyForwardsCuration:
 
         # One operation per surface call, the way handle_cli_errors binds it.
         with operation() as merge_op:
-            MatchingService(matched_db).set_status(
-                "match0000011", status="accepted", actor="cli"
-            )
+            decide_match(matched_db, "match0000011", "accepted", actor="cli")
         assert _aliases(matched_db), "the merge must have re-keyed something"
 
         UndoService(matched_db).undo(merge_op, actor="cli")
@@ -479,9 +462,7 @@ class TestMergeRekeyForwardsCuration:
             source_file="statement.qfx",
         )
         _seed_pending_dedup(matched_db, match_id="match0000003")
-        MatchingService(matched_db).set_status(
-            "match0000003", status="rejected", actor="cli"
-        )
+        decide_match(matched_db, "match0000003", "rejected", actor="cli")
 
         assert _aliases(matched_db) == {}
         assert len(_canonical_ids(matched_db)) == 2
@@ -497,8 +478,8 @@ class TestUndoingAMergeRestoresCuration:
     transaction they never edited and loses the deleted half for good — from an
     operation the product advertises as reversible.
 
-    The alias rows are not part of that: the map is append-only by design, and
-    every assertion below re-checks that they survive the undo untouched.
+    The alias rows are not part of that: an undo never deletes one, and the
+    assertions below re-check that they survive it.
     """
 
     @pytest.mark.unit
@@ -527,7 +508,7 @@ class TestUndoingAMergeRestoresCuration:
         )
         _seed_pending_dedup(matched_db, match_id="match0000009")
         service = MatchingService(matched_db)
-        service.set_status("match0000009", status="accepted", actor="cli")
+        decide_match(matched_db, "match0000009", "accepted", actor="cli")
         new_id = _canonical_id("ofx", "ofx_5678")
         assert _curation_ids(matched_db) == dict.fromkeys(_CURATION_TABLES, [new_id])
 
@@ -566,7 +547,7 @@ class TestUndoingAMergeRestoresCuration:
         )
         _seed_pending_dedup(matched_db, match_id="match0000009")
         service = MatchingService(matched_db)
-        service.set_status("match0000009", status="accepted", actor="cli")
+        decide_match(matched_db, "match0000009", "accepted", actor="cli")
         new_id = _canonical_id("ofx", "ofx_5678")
         assert _categories(matched_db) == {new_id: ("Food & Drink", "user")}
 
@@ -608,7 +589,7 @@ class TestUndoingAMergeRestoresCuration:
 
         service = MatchingService(matched_db)
         _seed_pending_dedup(matched_db, match_id="match0000030")
-        service.set_status("match0000030", status="accepted", actor="cli")
+        decide_match(matched_db, "match0000030", "accepted", actor="cli")
         assert _categories(matched_db) == {new_id: ("Food & Drink", "user")}
 
         service.undo("match0000030", actor="cli")
@@ -648,7 +629,7 @@ class TestUndoingAMergeRestoresCuration:
 
         service = MatchingService(matched_db)
         _seed_pending_dedup(matched_db, match_id="match0000031")
-        service.set_status("match0000031", status="accepted", actor="cli")
+        decide_match(matched_db, "match0000031", "accepted", actor="cli")
         assert _categories(matched_db) == {new_id: ("Travel", "user")}
 
         service.undo("match0000031", actor="cli")
@@ -692,7 +673,7 @@ class TestUndoingAMergeRestoresCuration:
 
         service = MatchingService(matched_db)
         _seed_pending_dedup(matched_db, match_id="match0000032")
-        service.set_status("match0000032", status="accepted", actor="cli")
+        decide_match(matched_db, "match0000032", "accepted", actor="cli")
         assert _tags(matched_db) == {(new_id, "work")}
 
         service.undo("match0000032", actor="cli")
@@ -726,7 +707,7 @@ class TestUndoingAMergeRestoresCuration:
         )
         _seed_pending_dedup(matched_db, match_id="match0000033")
         service = MatchingService(matched_db)
-        service.set_status("match0000033", status="accepted", actor="cli")
+        decide_match(matched_db, "match0000033", "accepted", actor="cli")
         assert _curation_ids(matched_db) == dict.fromkeys(_CURATION_TABLES, [anchor_id])
 
         service.undo("match0000033", actor="cli")
@@ -780,14 +761,14 @@ class TestUndoingAMergeRestoresCuration:
             side_a=("ofx", "ofx_5678"),
             side_b=("manual", "manual_2345"),
         )
-        service.set_status("match0000034", status="accepted", actor="cli")
+        decide_match(matched_db, "match0000034", "accepted", actor="cli")
         _seed_pending_dedup(
             matched_db,
             match_id="match0000035",
             side_a=("manual", "manual_2345"),
             side_b=("tabular", "csv_1234"),
         )
-        service.set_status("match0000035", status="accepted", actor="cli")
+        decide_match(matched_db, "match0000035", "accepted", actor="cli")
 
         # One transaction, anchored on the OFX row; C's curation rode onto it.
         assert _canonical_ids(matched_db) == {ofx_id}
@@ -801,7 +782,9 @@ class TestUndoingAMergeRestoresCuration:
         assert _curation_ids(matched_db) == dict.fromkeys(
             _CURATION_TABLES, [manual_id]
         ), "C's curation belongs to the B-C group, not to A's own transaction"
-        assert _aliases(matched_db) == {manual_id: ofx_id, csv_id: ofx_id}
+        assert _aliases(matched_db) == {manual_id: ofx_id, csv_id: manual_id}, (
+            "C is superseded by B now, so its reversed alias names B"
+        )
 
 
 class TestPendingPostedRekeyForwardsCuration:
@@ -845,40 +828,6 @@ class TestPendingPostedRekeyForwardsCuration:
             "transaction_tags": [posted_id],
             "transaction_splits": [posted_id],
         }
-
-    @pytest.mark.unit
-    def test_the_forwarded_counter_counts_curation_rows_not_audit_events(
-        self, matched_db: Database
-    ) -> None:
-        """``_curate`` writes four rows, so one re-key forwards exactly four.
-
-        A repoint emits an event per row *identity* it changes, and a
-        primary-key move changes two — the counter answers "how much of the
-        user's curation rode along", so it must not follow the event count.
-        """
-        _insert_source_row(
-            matched_db,
-            source_transaction_id="plaid_pend_1234",
-            source_type="plaid",
-            source_file="plaid_sync",
-        )
-        _curate(matched_db, _canonical_id("plaid", "plaid_pend_1234"))
-        matched_db.execute(
-            "DELETE FROM prep.int_transactions__unioned "
-            "WHERE source_transaction_id = 'plaid_pend_1234'"
-        )
-        _insert_source_row(
-            matched_db,
-            source_transaction_id="plaid_post_5678",
-            source_type="plaid",
-            source_file="plaid_sync",
-            pending_transaction_id="plaid_pend_1234",
-        )
-        before = _forwarded_count()
-
-        MatchingService(matched_db).run(actor="system")
-
-        assert _forwarded_count() - before == 4.0
 
     @pytest.mark.unit
     def test_a_still_live_pending_row_is_not_aliased_away(
@@ -941,9 +890,7 @@ class TestForwardingIsIdempotentAndConflictSafe:
             source_file="statement.qfx",
         )
         _seed_pending_dedup(matched_db, match_id="match0000004")
-        MatchingService(matched_db).set_status(
-            "match0000004", status="accepted", actor="cli"
-        )
+        decide_match(matched_db, "match0000004", "accepted", actor="cli")
         first = _aliases(matched_db)
 
         MatchingService(matched_db).run(actor="system")
@@ -971,29 +918,23 @@ class TestForwardingIsIdempotentAndConflictSafe:
         new_id = _canonical_id("ofx", "ofx_5678")
         TransactionCategoriesRepo(matched_db).set(
             old_id,
-            category="Food & Drink",
-            subcategory="Coffee",
-            category_id=None,
+            category_id=ensure_category(matched_db, "Food & Drink", "Coffee"),
             categorized_by="user",
             actor="cli",
         )
         TransactionCategoriesRepo(matched_db).set(
             new_id,
-            category="Shopping",
-            subcategory=None,
-            category_id=None,
+            category_id=ensure_category(matched_db, "Shopping"),
             categorized_by="ai",
             actor="system",
         )
 
         _seed_pending_dedup(matched_db, match_id="match0000005")
-        MatchingService(matched_db).set_status(
-            "match0000005", status="accepted", actor="cli"
-        )
+        decide_match(matched_db, "match0000005", "accepted", actor="cli")
 
         rows: list[Any] = matched_db.execute(
             "SELECT transaction_id, category, categorized_by "
-            "FROM app.transaction_categories"
+            "FROM app.transaction_categories JOIN core.dim_categories USING (category_id)"
         ).fetchall()
         assert rows == [(new_id, "Food & Drink", "user")]
 
@@ -1018,29 +959,23 @@ class TestForwardingIsIdempotentAndConflictSafe:
         new_id = _canonical_id("ofx", "ofx_5678")
         TransactionCategoriesRepo(matched_db).set(
             old_id,
-            category="Shopping",
-            subcategory=None,
-            category_id=None,
+            category_id=ensure_category(matched_db, "Shopping"),
             categorized_by="ai",
             actor="system",
         )
         TransactionCategoriesRepo(matched_db).set(
             new_id,
-            category="Food & Drink",
-            subcategory="Coffee",
-            category_id=None,
+            category_id=ensure_category(matched_db, "Food & Drink", "Coffee"),
             categorized_by="user",
             actor="cli",
         )
 
         _seed_pending_dedup(matched_db, match_id="match0000010")
-        MatchingService(matched_db).set_status(
-            "match0000010", status="accepted", actor="cli"
-        )
+        decide_match(matched_db, "match0000010", "accepted", actor="cli")
 
         rows: list[Any] = matched_db.execute(
             "SELECT transaction_id, category, categorized_by "
-            "FROM app.transaction_categories"
+            "FROM app.transaction_categories JOIN core.dim_categories USING (category_id)"
         ).fetchall()
         assert rows == [(new_id, "Food & Drink", "user")]
 
@@ -1070,29 +1005,23 @@ class TestForwardingIsIdempotentAndConflictSafe:
         new_id = _canonical_id("ofx", "ofx_5678")
         TransactionCategoriesRepo(matched_db).set(
             old_id,
-            category="Food & Drink",
-            subcategory="Coffee",
-            category_id=None,
+            category_id=ensure_category(matched_db, "Food & Drink", "Coffee"),
             categorized_by="user",
             actor="cli",
         )
         TransactionCategoriesRepo(matched_db).set(
             new_id,
-            category="Shopping",
-            subcategory=None,
-            category_id=None,
+            category_id=ensure_category(matched_db, "Shopping"),
             categorized_by="user",
             actor="cli",
         )
 
         _seed_pending_dedup(matched_db, match_id="match0000011")
-        MatchingService(matched_db).set_status(
-            "match0000011", status="accepted", actor="cli"
-        )
+        decide_match(matched_db, "match0000011", "accepted", actor="cli")
 
         rows: list[Any] = matched_db.execute(
             "SELECT transaction_id, category, categorized_by "
-            "FROM app.transaction_categories"
+            "FROM app.transaction_categories JOIN core.dim_categories USING (category_id)"
         ).fetchall()
         assert rows == [(new_id, "Food & Drink", "user")]
 
@@ -1123,9 +1052,7 @@ class TestForwardingIsIdempotentAndConflictSafe:
         )
 
         _seed_pending_dedup(matched_db, match_id="match0000006")
-        MatchingService(matched_db).set_status(
-            "match0000006", status="accepted", actor="cli"
-        )
+        decide_match(matched_db, "match0000006", "accepted", actor="cli")
 
         assert _curation_ids(matched_db)["transaction_tags"] == [new_id]
 
@@ -1149,7 +1076,7 @@ def _merge_the_csv_row_onto_an_ofx_anchor(db: Database, *, match_id: str) -> str
         source_file="statement.qfx",
     )
     _seed_pending_dedup(db, match_id=match_id)
-    MatchingService(db).set_status(match_id, status="accepted", actor="cli")
+    decide_match(db, match_id, "accepted", actor="cli")
     return _canonical_id("ofx", "ofx_5678")
 
 
@@ -1180,9 +1107,7 @@ class TestARepointBlocksUndoOfTheEditItMoved:
         with operation() as edit_op:
             TransactionCategoriesRepo(matched_db).set(
                 old_id,
-                category="Food & Drink",
-                subcategory="Coffee",
-                category_id=None,
+                category_id=ensure_category(matched_db, "Food & Drink", "Coffee"),
                 categorized_by="user",
                 actor="cli",
             )
@@ -1285,9 +1210,7 @@ class TestARepointBlocksUndoOfTheEditItMoved:
                 split_id="split0000001",
                 transaction_id=old_id,
                 amount=Decimal("-12.34"),
-                category="Food & Drink",
-                subcategory="Coffee",
-                category_id=None,
+                category_id=ensure_category(matched_db, "Food & Drink", "Coffee"),
                 note=None,
                 ord=0,
                 actor="cli",
@@ -1496,7 +1419,7 @@ def test_alias_forwarded_undo_uses_temporal_decoder(matched_db: Database) -> Non
     )
     _seed_pending_dedup(matched_db, match_id="match0000009")
     service = MatchingService(matched_db)
-    service.set_status("match0000009", status="accepted", actor="cli")
+    decide_match(matched_db, "match0000009", "accepted", actor="cli")
     legacy_note_policy(matched_db)
     moves = matched_db.execute(
         "SELECT audit_id, before_value, after_value FROM app.audit_log "

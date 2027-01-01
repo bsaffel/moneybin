@@ -55,9 +55,9 @@ class TestCSVImportPipeline:
         assert "amount" in result.transactions.columns
         assert "transaction_date" in result.transactions.columns
         assert "description" in result.transactions.columns
-        assert "account_id" in result.transactions.columns
+        assert "source_account_key" in result.transactions.columns
         # All rows should reference the correct account
-        account_ids = result.transactions["account_id"].to_list()
+        account_ids = result.transactions["source_account_key"].to_list()
         assert all(a == "test-acct" for a in account_ids)
 
     def test_standard_csv_amounts_sign_preserved(self) -> None:

@@ -21,12 +21,7 @@ Database configuration settings.
 |---|---|---|---|
 | `MONEYBIN_DATABASE__PATH` | Path | `<profile dir>/moneybin.duckdb` | Path to DuckDB database file |
 | `MONEYBIN_DATABASE__BACKUP_PATH` | Path (optional) | `<profile dir>/backups` | Path to database backup directory |
-| `MONEYBIN_DATABASE__ENCRYPTION_KEY_MODE` | one of `auto`, `passphrase` | `auto` | How the encryption key is managed: auto-generated or user passphrase |
 | `MONEYBIN_DATABASE__TEMP_DIRECTORY` | Path (optional) | `<profile dir>/temp` | DuckDB temp spill directory. Defaults to data/\<profile>/temp/ |
-| `MONEYBIN_DATABASE__ARGON2_TIME_COST` | int (≥ 1) | `3` | Argon2id time cost (iterations) |
-| `MONEYBIN_DATABASE__ARGON2_MEMORY_COST` | int (≥ 8192) | `65536` | Argon2id memory cost in KiB |
-| `MONEYBIN_DATABASE__ARGON2_PARALLELISM` | int (≥ 1) | `4` | Argon2id degree of parallelism |
-| `MONEYBIN_DATABASE__ARGON2_HASH_LEN` | int (≥ 16) | `32` | Argon2id output hash length in bytes |
 | `MONEYBIN_DATABASE__NO_AUTO_UPGRADE` | bool | `false` | Skip versioned migrations, SQLMesh migrate, and the rebuild of calculated tables after an update. Encryption and schema init still run. |
 
 ## data
@@ -69,8 +64,8 @@ MCP server runtime configuration.
 | `MONEYBIN_MCP__REMOTE__UPSTREAM_CLIENT_ID` | text (optional) (min length 1, max length 2048) | unset | Provisioned Pocket ID application ID; distinct from the downstream MCP client. |
 | `MONEYBIN_MCP__REMOTE__OWNER_SUBJECT` | text (optional) (min length 1, max length 1024) | unset | Verified owner subject pinned within the configured identity issuer. |
 | `MONEYBIN_MCP__REMOTE__STATE_DIR` | Path (optional) | unset | Absolute profile-owned directory for encrypted remote authentication state. |
-| `MONEYBIN_MCP__REMOTE__UNLOCK_LEASE_SECONDS` | int (> 0, ≤ 28800) | `3600` | Locally approved unlock lease duration in seconds; never renewed automatically. |
-| `MONEYBIN_MCP__REMOTE__GRANT_SECONDS` | int (> 0, ≤ 604800) | `86400` | Connection and disclosure approval duration in seconds. |
+| `MONEYBIN_MCP__REMOTE__UNLOCK_LEASE_SECONDS` | int (> 0, ≤ 28800) | `3600` | Maximum duration in seconds for an optional timed unlock. Session access ends on Mac lock or session loss. |
+| `MONEYBIN_MCP__REMOTE__GRANT_SECONDS` | int (> 0, ≤ 604800) | `86400` | Duration in seconds for time-limited grants. Remembered report approvals last until revoked. |
 | `MONEYBIN_MCP__REMOTE__ACCESS_TOKEN_SECONDS` | int (> 0, ≤ 300) | `300` | Downstream access token lifetime in seconds; cannot extend grant authority. |
 | `MONEYBIN_MCP__REMOTE__AUTHORIZATION_SECONDS` | int (> 0, ≤ 300) | `300` | Pending browser authorization transaction lifetime in seconds. |
 | `MONEYBIN_MCP__REMOTE__MAX_PENDING_AUTHORIZATIONS` | int (> 0, ≤ 100) | `100` | Maximum simultaneous pending authorization transactions per profile. |
@@ -91,8 +86,6 @@ MCP server runtime configuration.
 | `MONEYBIN_MCP__REMOTE__MAX_METADATA_BYTES` | int (> 0, ≤ 262144) | `262144` | Maximum OIDC or admitted client metadata response size in bytes. |
 | `MONEYBIN_MCP__REMOTE__MAX_AUTH_STORAGE_BYTES` | int (> 0, ≤ 67108864) | `67108864` | Maximum encrypted remote authentication storage size in bytes per profile. |
 | `MONEYBIN_MCP__MAX_ROWS` | int (≥ 1) | `1000` | Maximum rows returned by any MCP query tool |
-| `MONEYBIN_MCP__MAX_CHARS` | int (≥ 1) | `50000` | Deprecated compatibility setting. Accepted but inert. |
-| `MONEYBIN_MCP__ALLOWED_TABLES` | list of text (optional) | unset | Deprecated compatibility setting. Accepted but inert; it does not restrict query access. |
 | `MONEYBIN_MCP__MAX_ITEMS` | int (≥ 1) | `500` | Maximum length of any list-typed parameter accepted by an MCP tool. Validated at the decorator level for any tool whose signature includes list[X] / Sequence[X] / tuple[X, ...]. Exceeding returns a ResponseEnvelope.error with code='too_many_items'. Parallels max_rows for read responses. See docs/specs/moneybin-mcp.md §Collection size cap. |
 | `MONEYBIN_MCP__ELICITATION_WAIT_SECONDS` | float (> 0.0) | `120.0` | How long a destructive-operation confirmation prompt waits for a human before degrading to the opaque-token path. Excluded from tool_timeout_seconds, which bounds machine work only — no DuckDB connection is held across the prompt. |
 | `MONEYBIN_MCP__CONFIRMATION_TTL_SECONDS` | int (≥ 30, ≤ 900) | `300` | Lifetime of process-local destructive-mutation confirmation tokens. |
@@ -174,7 +167,7 @@ Auto-rule proposal and lifecycle configuration.
 | `MONEYBIN_CATEGORIZATION__AUTO_RULE_OVERRIDE_THRESHOLD` | int (≥ 1) | `2` | Deactivate an auto-rule after N user overrides of its assignments |
 | `MONEYBIN_CATEGORIZATION__AUTO_RULE_DEFAULT_PRIORITY` | int (≥ 1) | `200` | Priority assigned to promoted auto-rules (higher number = lower priority) |
 | `MONEYBIN_CATEGORIZATION__AUTO_RULE_SAMPLE_TXN_CAP` | int (≥ 1) | `5` | Maximum number of sample transaction IDs retained per proposal |
-| `MONEYBIN_CATEGORIZATION__AUTO_RULE_LIST_DEFAULT_LIMIT` | int (≥ 1) | `100` | Default LIMIT applied to auto-rule listing endpoints (categorize auto review, categorize auto rules) when no explicit --limit is given. Caps memory and response size for unbounded queues. |
+| `MONEYBIN_CATEGORIZATION__AUTO_RULE_LIST_DEFAULT_LIMIT` | int (≥ 1) | `100` | Default LIMIT applied to auto-rule listing endpoints (`categorize auto rules`) when no explicit --limit is given. Caps memory and response size for unbounded queues. |
 | `MONEYBIN_CATEGORIZATION__AUTO_RULE_MIN_CONTAINS_LENGTH` | int (≥ 1) | `4` | Minimum length for a machine-invented 'contains' pattern. Shorter patterns are proposed as 'exact' instead: a 2-char contains rule (e.g. 'TO', from a truncated 'TRANSFER TO ...') matches STORE, AUTO and TOTAL, so one accepted proposal silently relabels the ledger. |
 | `MONEYBIN_CATEGORIZATION__AUTO_RULE_BROAD_MATCH_MIN` | int (≥ 1) | `20` | Blast-radius floor. A proposal matching fewer transactions than this is never flagged broad, however thin its evidence — keeps the guard from crying wolf on small rules. |
 | `MONEYBIN_CATEGORIZATION__AUTO_RULE_BROAD_MATCH_FACTOR` | int (≥ 1) | `10` | A proposal is broad when its estimated match count exceeds factor x trigger_count — i.e. its blast radius is disproportionate to the evidence behind it. Broad proposals cannot be accepted without an explicit allow_broad override. |
@@ -211,9 +204,6 @@ Per-provider configuration (OFX, Plaid, tabular).
 
 | Variable | Type | Default | Description |
 |---|---|---|---|
-| `MONEYBIN_PROVIDERS__OFX__RAW_DATA_PATH` | Path (optional) | unset | Where raw OFX files are staged; the extractor resolves `<profile dir>/ofx` when unset. Read from a config passed to `OFXExtractor`; this setting is not wired to it yet. |
-| `MONEYBIN_PROVIDERS__OFX__PRESERVE_SOURCE_FILES` | bool | `true` | Keep the original source files after extraction. Not read by the extractor yet. |
-| `MONEYBIN_PROVIDERS__OFX__VALIDATE_BALANCES` | bool | `true` | Validate balance fields during extraction. Not read by the extractor yet. |
 | `MONEYBIN_PROVIDERS__TABULAR__TEXT_SIZE_LIMIT_MB` | int | `25` | Maximum file size (MB) for text formats (CSV/TSV) |
 | `MONEYBIN_PROVIDERS__TABULAR__BINARY_SIZE_LIMIT_MB` | int | `100` | Maximum file size (MB) for binary formats (Excel/Parquet/Feather) |
 | `MONEYBIN_PROVIDERS__TABULAR__ROW_WARN_THRESHOLD` | int | `10000` | Row count above which a warning is logged |

@@ -12,6 +12,7 @@ import re
 import secrets
 import socket
 import stat
+import sys
 import tempfile
 import time
 from collections.abc import AsyncGenerator, Callable, Generator
@@ -288,7 +289,9 @@ def rendezvous(
     """Caller owns a short, private path. Close the listener on the first attempt."""
     if not math.isfinite(timeout) or not 0 < timeout <= MAX_OWNER_AGE_SECONDS:
         raise ValueError("Invalid guardian deadline.")
-    directory = Path(tempfile.mkdtemp(prefix="mbjob-", dir="/private/tmp"))
+    # The Mac guardian accepts only the canonical, short /private/tmp path.
+    root = "/private/tmp" if sys.platform == "darwin" else "/tmp"  # noqa: S108  # mkdtemp creates a private directory
+    directory = Path(tempfile.mkdtemp(prefix="mbjob-", dir=root))
     endpoint = directory / "session.sock"
     identity = None
     try:

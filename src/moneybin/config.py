@@ -32,19 +32,8 @@ from pydantic_settings import (
     SettingsConfigDict,
 )
 
-from moneybin.crypto_constants import (
-    ARGON2_HASH_LEN,
-    ARGON2_MEMORY_COST,
-    ARGON2_PARALLELISM,
-    ARGON2_TIME_COST,
-)
-
-# Direct-path imports of provider configs. We import from the concrete
-# config modules (not the package ``__init__``) to avoid triggering
-# tabular/__init__.py's lazy ``__getattr__``, which gates polars and is
-# load-bearing for the CLI cold-start path.
-from moneybin.extractors.ofx.config import OFXProviderConfig
-from moneybin.extractors.plaid.config import PlaidProviderConfig
+# From the config module, not the package: tabular/__init__.py's lazy
+# ``__getattr__`` keeps polars out of the CLI cold-start path.
 from moneybin.extractors.tabular.config import TabularProviderConfig
 
 # The current distribution name plus the pre-rename one, so a checkout of an
@@ -203,30 +192,9 @@ class DatabaseConfig(BaseModel):
     backup_path: Path | None = Field(
         default=None, description="Path to database backup directory"
     )
-    encryption_key_mode: Literal["auto", "passphrase"] = Field(
-        default="auto",
-        description="How the encryption key is managed: auto-generated or user passphrase",
-    )
     temp_directory: Path | None = Field(
         default=None,
         description="DuckDB temp spill directory. Defaults to data/<profile>/temp/",
-    )
-    # Argon2id parameters for passphrase-based key derivation.
-    # WARNING: changing these after a database is created locks you out —
-    # the derived key will differ and the database will be unreadable.
-    argon2_time_cost: int = Field(
-        default=ARGON2_TIME_COST, ge=1, description="Argon2id time cost (iterations)"
-    )
-    argon2_memory_cost: int = Field(
-        default=ARGON2_MEMORY_COST, ge=8192, description="Argon2id memory cost in KiB"
-    )
-    argon2_parallelism: int = Field(
-        default=ARGON2_PARALLELISM, ge=1, description="Argon2id degree of parallelism"
-    )
-    argon2_hash_len: int = Field(
-        default=ARGON2_HASH_LEN,
-        ge=16,
-        description="Argon2id output hash length in bytes",
     )
     no_auto_upgrade: bool = Field(
         default=False,
@@ -263,16 +231,14 @@ class DataConfig(BaseModel):
 class ProvidersSettings(BaseModel):
     """Per-provider configuration nested under MoneyBinSettings.providers.<name>.
 
-    Each provider declares a ProviderConfig subclass in its package
-    (``extractors/<name>/config.py``); the framework merges them here.
+    Only a provider with settings needs an entry; its model lives in
+    ``extractors/<name>/config.py``.
     Env-var override follows the standard nested-delimiter shape, e.g.
     ``MONEYBIN_PROVIDERS__TABULAR__TEXT_SIZE_LIMIT_MB=20``.
     """
 
     model_config = ConfigDict(frozen=True)
 
-    ofx: OFXProviderConfig = Field(default_factory=OFXProviderConfig)
-    plaid: PlaidProviderConfig = Field(default_factory=PlaidProviderConfig)
     tabular: TabularProviderConfig = Field(default_factory=TabularProviderConfig)
 
 
@@ -347,6 +313,11 @@ def validate_remote_url(value: str, *, issuer: bool = False) -> str:
     return value
 
 
+def pocket_id_issuer(value: str) -> str:
+    """Match Pocket ID's published origin before pinning a user-supplied URL."""
+    return validate_remote_url(value, issuer=True).removesuffix("/")
+
+
 class RemoteMCPConfig(BaseModel):
     """Opt-in profile deployment and finite remote authority limits."""
 
@@ -386,13 +357,13 @@ class RemoteMCPConfig(BaseModel):
         default=3600,
         gt=0,
         le=MAX_REMOTE_UNLOCK_LEASE_SECONDS,
-        description="Locally approved unlock lease duration in seconds; never renewed automatically.",
+        description="Maximum duration in seconds for an optional timed unlock. Session access ends on Mac lock or session loss.",
     )
     grant_seconds: int = Field(
         default=86400,
         gt=0,
         le=MAX_REMOTE_GRANT_SECONDS,
-        description="Connection and disclosure approval duration in seconds.",
+        description="Duration in seconds for time-limited grants. Remembered report approvals last until revoked.",
     )
     access_token_seconds: int = Field(
         default=300,
@@ -560,7 +531,7 @@ class RemoteMCPConfig(BaseModel):
 class MCPConfig(BaseModel):
     """MCP server runtime configuration."""
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     remote: RemoteMCPConfig = Field(
         default_factory=RemoteMCPConfig,
@@ -569,20 +540,6 @@ class MCPConfig(BaseModel):
 
     max_rows: int = Field(
         default=1000, ge=1, description="Maximum rows returned by any MCP query tool"
-    )
-    max_chars: int = Field(
-        default=50000,
-        ge=1,
-        deprecated="Accepted for compatibility but no longer enforced.",
-        description="Deprecated compatibility setting. Accepted but inert.",
-    )
-    allowed_tables: list[str] | None = Field(
-        default=None,
-        deprecated="Accepted for compatibility but no longer enforced.",
-        description=(
-            "Deprecated compatibility setting. Accepted but inert; it does not "
-            "restrict query access."
-        ),
     )
     max_items: int = Field(
         default=500,
@@ -1050,8 +1007,7 @@ class CategorizationSettings(BaseModel):
         ge=1,
         description=(
             "Default LIMIT applied to auto-rule listing endpoints "
-            "(categorize auto review, categorize auto rules) when no explicit "
-            "--limit is given. "
+            "(`categorize auto rules`) when no explicit --limit is given. "
             "Caps memory and response size for unbounded queues."
         ),
     )
@@ -1420,6 +1376,18 @@ class MoneyBinSettings(BaseSettings):
         default="default",
         description="User profile name (e.g., alice, bob, household)",
     )
+
+    @field_validator("mcp")
+    @classmethod
+    def _pocket_id_settings(cls, value: MCPConfig) -> MCPConfig:
+        """Resolve profile and launch inputs without rewriting saved identity records."""
+        issuer = value.remote.identity_issuer
+        if not issuer or not issuer.endswith("/"):
+            return value
+        remote = value.remote.model_copy(
+            update={"identity_issuer": pocket_id_issuer(issuer)}
+        )
+        return value.model_copy(update={"remote": remote})
 
     @field_validator("profile")
     @classmethod
@@ -1900,12 +1868,3 @@ def get_database_path() -> Path:
         Path: The database path
     """
     return get_settings().database.path
-
-
-def get_raw_data_path() -> Path:
-    """Get the configured raw data path for the current profile.
-
-    Returns:
-        Path: The raw data path
-    """
-    return get_settings().data.raw_data_path

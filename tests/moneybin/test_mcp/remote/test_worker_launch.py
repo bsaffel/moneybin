@@ -183,7 +183,8 @@ for fd in range(3,128):
         copies += stat.S_ISREG(info.st_mode) and (info.st_dev,info.st_ino)==(lock.st_dev,lock.st_ino)
     except OSError: pass
 liveness=OwnerLiveness(args.owner_fd)
-Path('ready.json').write_text(json.dumps({'spec':spec.model_dump(mode='json'),'lock_copies':copies,'ambient':os.environ.get('MONEYBIN_SYNTHETIC_AMBIENT')}))
+Path('ready.tmp').write_text(json.dumps({'spec':spec.model_dump(mode='json'),'lock_copies':copies,'ambient':os.environ.get('MONEYBIN_SYNTHETIC_AMBIENT')}))
+Path('ready.tmp').replace('ready.json')
 try:
     while True:
         if liveness.poll(): Path('owner-heartbeat').touch()
@@ -476,6 +477,7 @@ async def test_private_worker_handoff_pins_selected_home_and_positive_env_withou
     elif source == "dotenv":
         (home / f".env.{profile}").write_text("MONEYBIN_MCP__REMOTE__ENABLED=true\n")
     spec = WorkerSpec(
+        launch_fields=("enabled",) if source in {"nested", "json"} else (),
         deployment=deployment,
         config=config,
         database_path=database,
@@ -485,7 +487,8 @@ async def test_private_worker_handoff_pins_selected_home_and_positive_env_withou
 from pathlib import Path
 from moneybin.mcp.remote.worker import _read_launch
 launch=_read_launch(int(__import__('sys').argv[2]))
-Path('ready.json').write_text(json.dumps({'home':str(launch.moneybin_home),'positive':launch.enabled_from_process_env,'payload':launch.model_dump_json(),'secret':os.environ.get('UNRELATED_SECRET')}))
+Path('ready.tmp').write_text(json.dumps({'home':str(launch.moneybin_home),'positive':'enabled' in launch.spec.launch_fields,'payload':launch.model_dump_json(),'secret':os.environ.get('UNRELATED_SECRET')}))
+Path('ready.tmp').replace('ready.json')
 time.sleep(30)
 """
     with profile_launch(profile, deployment, config, database) as launch:

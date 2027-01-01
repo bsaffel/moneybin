@@ -59,8 +59,7 @@ connectionlessly and returns them in projection order — but their Rule B
 computed columns (`reports.md`). `balance_drift.status` is a `CASE` over two
 balances and derives as `BALANCE`; the percentage columns derive as
 `TXN_AMOUNT`. A guard ranking off derived classes would therefore fail a
-correctly ordered file for putting a "measure" among the dimensions. Reading
-declared classes instead is no way out: a runner-less view has none. So the
+correctly ordered file for putting a "measure" among the dimensions. So the
 resolvable part is the half that was never in doubt.
 
 **Guarded at integration tier — `core`.** Rule A is a data-type rule, and

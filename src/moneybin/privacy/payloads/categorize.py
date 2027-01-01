@@ -9,32 +9,27 @@ Tier derivation summary:
   - ``ImproveAiPayload``           → Tier.LOW  (AGGREGATE only — counts)
   - ``CategorizeStatsPayload``     → Tier.LOW  (AGGREGATE only — counts)
   - ``CategorizeCommitPayload``    → Tier.LOW  (AGGREGATE only — counts)
-  - ``RuleRow``                    → Tier.HIGH (TXN_AMOUNT via min/max_amount;
-                                    account_id = RECORD_ID per spec D6)
-  - ``CategorizeRulesPayload``     → Tier.HIGH (via RuleRow)
-  - ``RulesCreatePayload``         → Tier.MEDIUM (USER_NOTE via
-                                    RuleConflictDetail.name)
+  - ``RulesCreatePayload``         → Tier.LOW  (AGGREGATE + IDs)
   - ``PendingTxnRow``              → Tier.HIGH (TXN_AMOUNT via amount;
                                     account_id = RECORD_ID per spec D6)
   - ``CatPendingPayload``          → Tier.HIGH (via PendingTxnRow)
   - ``AutoReviewProposalRow``      → Tier.MEDIUM (merchant_pattern = MERCHANT_NAME)
-  - ``AutoReviewPayload``          → Tier.MEDIUM (via AutoReviewProposalRow)
   - ``AutoAcceptPayload``          → Tier.LOW  (AGGREGATE only — counts + IDs)
   - ``AutoStatsPayload``           → Tier.LOW  (AGGREGATE only — counts)
   - ``AutoRuleRow``                → Tier.MEDIUM (merchant_pattern = MERCHANT_NAME)
   - ``AutoRulesPayload``           → Tier.MEDIUM (via AutoRuleRow)
-  - ``AssistRow``                  → Tier.MEDIUM (description_scrubbed = DESCRIPTION)
-  - ``CatAssistPayload``           → Tier.MEDIUM (via AssistRow)
+  - ``RedactedTransaction``        → Tier.MEDIUM (description_scrubbed = DESCRIPTION)
+  - ``CatAssistPayload``           → Tier.MEDIUM (via RedactedTransaction)
 
 ``transactions_categorize_assist`` deliberately redacts amounts and dates.
 ``account_id`` is RECORD_ID (spec D6) so it passes through without masking.
-``AssistRow`` mirrors that shape — no TXN_AMOUNT or TXN_DATE field. The
+``RedactedTransaction`` holds that line: no TXN_AMOUNT or TXN_DATE field. The
 middleware must not mask further.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from decimal import Decimal
 from typing import Annotated, Literal
 
@@ -47,34 +42,8 @@ from moneybin.protocol.row_set import NO_ROW_SET, row_set
 
 
 @dataclass(frozen=True, slots=True)
-class RuleRow:
-    """One row from app.categorization_rules (transactions_categorize_rules result)."""
-
-    rule_id: Annotated[str, DataClass.RECORD_ID]
-    name: Annotated[str | None, DataClass.USER_NOTE]
-    merchant_pattern: Annotated[str | None, DataClass.MERCHANT_NAME]
-    match_type: Annotated[str | None, DataClass.TXN_TYPE]
-    min_amount: Annotated[float | None, DataClass.TXN_AMOUNT]
-    max_amount: Annotated[float | None, DataClass.TXN_AMOUNT]
-    # RECORD_ID (spec D6): opaque canonical surrogate, not PII; passes through.
-    account_id: Annotated[str | None, DataClass.RECORD_ID]
-    category: Annotated[str | None, DataClass.CATEGORY]
-    subcategory: Annotated[str | None, DataClass.CATEGORY]
-    priority: Annotated[int | None, DataClass.AGGREGATE]
-    is_active: Annotated[bool | None, DataClass.TXN_TYPE]
-
-
-@row_set("rules")
-@dataclass(frozen=True, slots=True)
-class CategorizeRulesPayload:
-    """Payload for transactions_categorize_rules."""
-
-    rules: list[RuleRow]
-
-
-@dataclass(frozen=True, slots=True)
 class CategorizationRuleStateResult:
-    """One result from the dormant declarative rule-state mutation."""
+    """One rule's result from a declared target state."""
 
     rule_id: Annotated[str | None, DataClass.RECORD_ID]
     state: Annotated[Literal["present", "inactive", "absent"], DataClass.TXN_TYPE]
@@ -148,13 +117,13 @@ CategorizationRulesCoarsePayload = (
 
 
 # ---------------------------------------------------------------------------
-# transactions_categorize_stats
+# categorization coverage (system_status, `transactions categorize stats`)
 # ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True, slots=True)
 class CategorizeStatsPayload:
-    """Payload for transactions_categorize_stats — aggregate counts only.
+    """Categorization coverage — aggregate counts only.
 
     The coverage counts — ``total_transactions``, ``categorized``,
     ``uncategorized``, ``percent_categorized``, ``by_source`` — cover the
@@ -184,7 +153,7 @@ class CategorizeStatsPayload:
 
 @dataclass(frozen=True, slots=True)
 class CategorizeStatsWithAutoPayload:
-    """Payload for transactions_categorize_stats(include_auto=True).
+    """Categorization coverage plus auto-rule health.
 
     Composite of the overall coverage stats plus auto-rule health metrics.
     A distinct type (not a bare dict) so the declared return annotation
@@ -252,52 +221,25 @@ class CategorizeCommitPayload:
 
 
 # ---------------------------------------------------------------------------
-# transactions_categorize_rules_create
+# transactions categorize rules create
 # ---------------------------------------------------------------------------
-
-
-@dataclass(frozen=True, slots=True)
-class RuleConflictDetail:
-    """One refused proposal, explained where the caller submitted it.
-
-    Typed rather than a ``dict[str, str]`` so each field carries its own class:
-    ``name`` is the rule name its author wrote — USER_NOTE, exactly as
-    ``RuleRow.name`` and ``app.rule_conflicts.proposed_name`` are — while the
-    ids and the category-naming ``reason`` stay LOW.
-    """
-
-    conflict_id: Annotated[str, DataClass.RECORD_ID]
-    name: Annotated[str, DataClass.USER_NOTE]
-    existing_rule_id: Annotated[str, DataClass.RECORD_ID]
-    reason: Annotated[str, DataClass.CATEGORY]
 
 
 @row_set("rule_ids")
 @dataclass(frozen=True, slots=True)
 class RulesCreatePayload:
-    """Payload for transactions_categorize_rules_create — creation result."""
+    """A saved batch of rules. A refused batch is an error, not a payload."""
 
     created: Annotated[int, DataClass.AGGREGATE]
+    updated: Annotated[int, DataClass.AGGREGATE]
     existing: Annotated[int, DataClass.AGGREGATE]
-    skipped: Annotated[int, DataClass.AGGREGATE]
     rule_ids: Annotated[list[str], DataClass.RECORD_ID]
-    error_details: Annotated[list[dict[str, str]], DataClass.AGGREGATE]
-    conflicts: Annotated[int, DataClass.AGGREGATE] = 0
-    conflict_ids: Annotated[list[str], DataClass.RECORD_ID] = field(
-        default_factory=list
-    )
-    conflict_details: list[RuleConflictDetail] = field(default_factory=list)
     # None unless ``reapply=True`` triggered a post-commit sweep — a bare 0
     # would claim a sweep ran and recategorized nothing. Counts the rows the
     # sweep's rule pass categorized, across every active rule (not only the
     # ones this call created); the merchant and provider passes the same
     # sweep runs are not attributed to rules.
     recategorized: Annotated[int | None, DataClass.AGGREGATE] = None
-
-
-# ---------------------------------------------------------------------------
-# transactions_categorize_rules_delete
-# ---------------------------------------------------------------------------
 
 
 # ---------------------------------------------------------------------------
@@ -311,7 +253,6 @@ class AutoReviewProposalRow:
     """One pending auto-rule proposal row."""
 
     proposed_rule_id: Annotated[str, DataClass.RECORD_ID]
-    # MERCHANT_NAME — drives AutoReviewPayload to Tier.MEDIUM
     merchant_pattern: Annotated[str | None, DataClass.MERCHANT_NAME]
     match_type: Annotated[str | None, DataClass.TXN_TYPE]
     category: Annotated[str | None, DataClass.CATEGORY]
@@ -320,14 +261,6 @@ class AutoReviewProposalRow:
     sample_txn_ids: Annotated[list[str], DataClass.RECORD_ID]
     estimated_match_count: Annotated[int, DataClass.AGGREGATE]
     is_broad: Annotated[bool, DataClass.AGGREGATE]
-
-
-@row_set("proposals")
-@dataclass(frozen=True, slots=True)
-class AutoReviewPayload:
-    """Payload for transactions_categorize_auto_review."""
-
-    proposals: list[AutoReviewProposalRow]
 
 
 # ---------------------------------------------------------------------------
@@ -370,10 +303,10 @@ class AutoStatsPayload:
 class AutoRuleRow:
     """One active auto-generated rule.
 
-    A narrower projection than ``RuleRow``, not a duplicate of it:
+    A narrower projection than ``CategorizationRuleSnapshot``, not a duplicate of it:
     ``AutoRuleService.list_active_rules`` selects six columns of
-    ``app.categorization_rules``, and reusing ``RuleRow`` would emit its other
-    five as ``null`` — reporting "this rule has no amount bounds" where the
+    ``app.categorization_rules``, and reusing the snapshot would emit its other
+    fields as ``null`` — reporting "this rule has no amount bounds" where the
     truth is "this query did not ask".
     """
 
@@ -426,14 +359,13 @@ class ImproveAiPayload:
 
 
 @dataclass(frozen=True, slots=True)
-class AssistRow:
-    """One LLM-safe redacted transaction row.
+class RedactedTransaction:
+    """LLM-safe view of an uncategorized transaction.
 
-    Deliberately mirrors ``RedactedTransaction``'s privacy contract:
-    no full amount (``amount_sign`` only), no date, no account_id.
-    The Phase 6 middleware must not mask further — this shape is already
-    the redacted projection.  Adding any ACCOUNT_IDENTIFIER, TXN_AMOUNT,
-    or TXN_DATE field here would regress that guarantee.
+    No full amount (``amount_sign`` only), no date, no account_id. "Redacted"
+    means PII-scrubbed, not withheld: merchant text is the categorization signal
+    and IS sent in the clear; ``redact_for_llm`` masks only embedded PII. Adding
+    an ACCOUNT_IDENTIFIER, TXN_AMOUNT, or TXN_DATE field would break that.
     """
 
     transaction_id: Annotated[str, DataClass.RECORD_ID]
@@ -444,6 +376,8 @@ class AssistRow:
     transaction_type: Annotated[str | None, DataClass.TXN_TYPE]
     check_number: Annotated[str | None, DataClass.DESCRIPTION]
     is_transfer: Annotated[bool, DataClass.TXN_TYPE]
+    # The source typed this row a transfer, but no matching leg is confirmed.
+    # Categorizing it as spending or income would count money that only moved.
     possible_transfer: Annotated[bool, DataClass.TXN_TYPE]
     transfer_pair_id: Annotated[str | None, DataClass.RECORD_ID]
     payment_channel: Annotated[str | None, DataClass.TXN_TYPE]
@@ -456,4 +390,4 @@ class AssistRow:
 class CatAssistPayload:
     """Payload for transactions_categorize_assist."""
 
-    transactions: list[AssistRow]
+    transactions: list[RedactedTransaction]

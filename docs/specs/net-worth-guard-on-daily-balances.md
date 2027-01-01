@@ -410,9 +410,7 @@ map in `reports/definitions/` gains or keeps `unanchored_account_count` as
 - `docs/roadmap.md`: the M2B.4 entry.
 - `docs/specs/moneybin-doctor.md`: the two net-worth check rows and their
   pointer to this spec.
-- `docs/specs/document-account-binding.md` and
-  `tests/moneybin/test_architecture/test_table_reference_literals.py`: prose
-  that named the deleted `_NEWEST_HOLDINGS_SNAPSHOT_CTE`.
+- `docs/specs/document-account-binding.md`: prose that named the deleted `_NEWEST_HOLDINGS_SNAPSHOT_CTE`.
 - `docs/reference/data-model.md`: the `core.fct_balances_daily` section, and the
   `core.dim_unanchored_accounts` section removed.
 - `docs/reference/cli/reports.md` and `docs/reference/mcp-tools.md`: generated
@@ -615,10 +613,9 @@ merged.
   envisioned. Today they are excluded on every date. That is a follow-up.
   `account_archive_intent_ambiguous` covers a different set of accounts (the
   retired cascade's `include_in_net_worth` flips).
-- **Demo stale-balance warning.** Whether `moneybin demo` and the
-  getting-started profile should raise `net_worth_stale_balance` is the
-  remaining open question from the net-worth correctness work, and it is
-  decided separately.
+- **Demo stale-balance warning.** Decided in MB-285: the demo keeps its fixed
+  history and the warning, and its receipt explains both. See
+  [`demo-preset.md`](demo-preset.md#the-closing-answer).
 - **Audit of the other `core` relations.** An audit of the other `core` tables
   and views is planned. It reviews each one against the core-schema rule and
   records whether it could become a filterable attribute on an existing table,

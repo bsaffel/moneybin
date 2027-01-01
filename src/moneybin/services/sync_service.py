@@ -17,26 +17,24 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
-from hashlib import sha256
 from uuid import UUID
 
 import duckdb
-from pydantic import TypeAdapter, ValidationError
+from pydantic import TypeAdapter
 
 from moneybin import error_codes
 from moneybin.connectors.sync_client import SyncClient
-from moneybin.connectors.sync_errors import SyncAPIError
+from moneybin.connectors.sync_errors import SyncAPIError, SyncError
 from moneybin.connectors.sync_models import (
     ConnectedInstitution,
+    InstitutionResult,
     LinkInitiateResponse,
     LinkResult,
     NativeScope,
     PlaidItemScope,
     PlaidSource,
-    PlaidSyncDataResponse,
     ProviderSourceResult,
     PullResult,
-    ScopeOutcome,
     SimpleFINHistorySnapshot,
     SimpleFINSource,
     SimpleFINSourceResult,
@@ -56,6 +54,8 @@ from moneybin.database import Database
 from moneybin.errors import UserError
 from moneybin.extractors.account_identity import AccountNameFacts, SourceAccount
 from moneybin.extractors.plaid import PlaidExtractor
+from moneybin.extractors.plaid.batches import read_plaid_job
+from moneybin.extractors.plaid.extractor import LoadResult
 from moneybin.extractors.simplefin.extractor import (
     SimpleFINExtractor,
     SimpleFINJobContext,
@@ -66,16 +66,9 @@ from moneybin.matching.reconciliation import record_pending_retirements
 from moneybin.metrics.observations import MetricObservations
 from moneybin.metrics.registry import (
     ACCOUNT_LINK_OUTCOMES_TOTAL,
-    SYNC_CONNECT_OUTCOMES,
-    SYNC_DISCONNECT_OUTCOMES,
-    SYNC_INGESTION_OUTCOMES_TOTAL,
     SYNC_INSTITUTION_ERRORS_TOTAL,
-    SYNC_PARTIAL_SCOPES_TOTAL,
     SYNC_PULL_DURATION_SECONDS,
     SYNC_PULL_OUTCOMES_TOTAL,
-    SYNC_PULL_TRANSACTIONS_LOADED,
-    SYNC_PURGE_ROWS_DELETED,
-    SYNC_REFRESH_OUTCOMES_TOTAL,
 )
 from moneybin.orchestration.refresh import refresh as _refresh
 from moneybin.orchestration.refresh import step_outcome as _step_outcome
@@ -85,6 +78,7 @@ from moneybin.repositories.account_link_decisions_repo import (
 )
 from moneybin.repositories.account_links_repo import AccountLinksRepo
 from moneybin.repositories.sync_job_state_repo import SyncJobState, SyncJobStateRepo
+from moneybin.secrets import SecretStore
 from moneybin.services.account_resolver import (
     AccountResolver,
     fetch_account_name,
@@ -92,6 +86,7 @@ from moneybin.services.account_resolver import (
 )
 from moneybin.services.matching_service import MatchingService
 from moneybin.services.security_resolver import SecurityResolver
+from moneybin.services.sync_delivery_service import SyncDeliveryService
 from moneybin.tables import (
     ACCOUNT_LINK_DECISIONS,
     ACCOUNT_LINKS,
@@ -116,6 +111,18 @@ from moneybin.temporal import as_utc
 logger = logging.getLogger(__name__)
 
 _PROVIDER = "plaid"
+_LOAD_COUNTS = (
+    "transactions_loaded",
+    "accounts_loaded",
+    "balances_loaded",
+    "transactions_removed",
+    "securities_loaded",
+    "investment_transactions_loaded",
+    "holdings_loaded",
+    "holding_lots_loaded",
+    "security_prices_loaded",
+)
+
 _SOURCE_RESULT: TypeAdapter[ProviderSourceResult] = TypeAdapter(ProviderSourceResult)
 _SOURCE_RESULTS: TypeAdapter[list[ProviderSourceResult]] = TypeAdapter(
     list[ProviderSourceResult]
@@ -268,6 +275,26 @@ def _safe_error_code(value: str | None) -> str | None:
     )
 
 
+def _public_institution(inst: InstitutionResult) -> InstitutionResult:
+    """Replace a failed item's provider text with codes MoneyBin knows."""
+    failed = inst.status == "failed"
+    return inst.model_copy(
+        update={
+            "error": "Provider retrieval incomplete" if failed else None,
+            "error_code": inst.error_code
+            if inst.error_code in _ERROR_GUIDANCE
+            else "provider_error"
+            if failed
+            else None,
+        }
+    )
+
+
+def _add_load_counts(result: PullResult, loaded: LoadResult) -> None:
+    for name in _LOAD_COUNTS:
+        setattr(result, name, getattr(result, name) + getattr(loaded, name))
+
+
 def _validate_history_start(history_start: date | None) -> date | None:
     if history_start is not None and history_start > datetime.now(UTC).date():
         raise UserError(
@@ -357,6 +384,95 @@ class SyncService:
 
     # ------------------------------ Pull ------------------------------
 
+    def import_delivery(
+        self, job_id: str, *, secrets: SecretStore, refresh: bool = True
+    ) -> PullResult:
+        """Import a completed encrypted job, or resume its exact durable ACK."""
+        if self.consumer_id != self.client.consumer_id:
+            raise SyncAPIError("Encrypted delivery profile mismatch.")
+        delivery = SyncDeliveryService(self.client, secrets=secrets, loader=self.loader)
+        owner = delivery.keys.delivery_owner()
+        repo = SyncJobStateRepo(self.db)
+        state = repo.get(job_id, self.consumer_id)
+        replay = state is not None
+        if state is None:
+            descriptor = self.client.get_delivery(job_id, expected=owner)
+            validated = delivery.validate_and_decrypt(descriptor)
+            statuses = {o.state for o in validated.receipt.outcomes}
+            result = PullResult(
+                job_id=job_id,
+                job_status=(
+                    "failed"
+                    if not statuses & {"complete", "partial_resumable"}
+                    else "partial"
+                    if statuses & {"failed", "partial_resumable"}
+                    else "completed"
+                ),
+                accounts_loaded=0,
+                transactions_loaded=0,
+                balances_loaded=0,
+                transactions_removed=0,
+                institutions=[],
+                refresh_state="pending" if refresh else "deferred",
+            )
+            with self.db.transaction():
+                for native in validated.data:
+                    institution = native.metadata.institutions[0]
+                    result.institutions.append(institution)
+                    if institution.status == "failed":
+                        continue
+                    _add_load_counts(result, self.loader.apply(native, job_id))
+                retired = (
+                    MatchingService(self.db).retire_removed()
+                    if result.transactions_removed
+                    else 0
+                )
+                repo.ensure(
+                    job_id,
+                    self.consumer_id,
+                    SyncJobDetails(
+                        sources=[],
+                        result=result,
+                        delivery=validated.receipt,
+                    ),
+                )
+            record_pending_retirements(retired)
+            state = repo.get(job_id, self.consumer_id)
+            if state is None:
+                raise RuntimeError("Sync recovery evidence is missing")
+        receipt = state.details.delivery
+        if (
+            receipt is None
+            or receipt.server_url != self.client.server_url
+            or receipt.descriptor.job_id != job_id
+        ):
+            raise SyncAPIError("Encrypted delivery receipt mismatch.")
+        if state.details.result.ack_state != "confirmed":
+            if replay:
+                delivery.keys.delivery_identity(
+                    receipt.descriptor.generation, committed_recipient=receipt.recipient
+                )
+            try:
+                self.client.ack_delivery(
+                    job_id,
+                    manifest_digest=receipt.descriptor.manifest_digest,
+                    expected=owner,
+                )
+            except SyncError:
+                state.details.result.ack_state = "unknown"
+                state.details.result.ack_error_code = "ack_confirmation_unavailable"
+            else:
+                state.details.result.ack_state = "confirmed"
+                state.details.result.ack_error_code = None
+            self._save_recovery(repo, state)
+        finished = self._finish_job(
+            state, refresh=refresh, progress=None, recover=replay, local_only=True
+        )
+
+        if replay:
+            return finished.model_copy(update=dict.fromkeys(_LOAD_COUNTS, 0))
+        return finished
+
     def pull(
         self,
         *,
@@ -389,7 +505,7 @@ class SyncService:
                 SYNC_PULL_OUTCOMES_TOTAL.labels(provider=name, status="failed").inc()
             raise
         else:
-            for name, count in counts.items():
+            for name in counts:
                 sources = [
                     source
                     for source in result.source_results
@@ -409,7 +525,6 @@ class SyncService:
                 SYNC_PULL_OUTCOMES_TOTAL.labels(
                     provider=name, status="success" if complete else "failed"
                 ).inc()
-                SYNC_PULL_TRANSACTIONS_LOADED.labels(provider=name).inc(count)
             for institution_result in result.institutions:
                 if (
                     institution_result.status == "failed"
@@ -542,74 +657,15 @@ class SyncService:
                 )
             ):
                 raise SyncAPIError("Sync source is outside the requested scope")
-        # Validate provider payload shapes before any mutations; never expose Pydantic input dumps.
-        plaid_data: dict[tuple[int, int], PlaidSyncDataResponse] = {}
-        plaid_batch_ids: set[UUID] = set()
-        plaid_batch_digests: dict[UUID, str] = {}
-        plaid_item_ids: set[str] = set()
-        plaid_item_overlap = False
-        try:
-            for source_index, source in enumerate(data.sources):
-                if isinstance(source, PlaidSource):
-                    for batch_index, batch in enumerate(source.batches):
-                        # Plaid snapshot identity contains job and batch, not connection.
-                        if batch.batch_id in plaid_batch_ids:
-                            raise SyncAPIError(
-                                "Sync job contains duplicate Plaid batch IDs"
-                            )
-                        plaid_batch_ids.add(batch.batch_id)
-                        native = PlaidSyncDataResponse.model_validate(batch.payload)
-                        if native.metadata.job_id != job_id:
-                            raise SyncAPIError(
-                                "Sync provider job metadata does not match the accepted result"
-                            )
-                        reported_items = {
-                            inst.provider_item_id
-                            for inst in native.metadata.institutions
-                        }
-                        if plaid_item_ids & reported_items:
-                            plaid_item_overlap = True
-                        plaid_item_ids.update(reported_items)
-                        if native.removed_transactions and not reported_items:
-                            raise SyncAPIError(
-                                "Sync transaction removals require reported item scope"
-                            )
-                        if expected_item_id is not None and any(
-                            row.provider_item_id != expected_item_id
-                            for row in (
-                                *native.metadata.institutions,
-                                *native.securities,
-                                *native.investment_transactions,
-                                *native.investment_holdings,
-                            )
-                        ):
-                            raise SyncAPIError(
-                                "Sync provider item is outside the requested scope"
-                            )
-                        if any(
-                            security.provider_item_id not in reported_items
-                            for security in native.securities
-                        ):
-                            raise SyncAPIError(
-                                "Sync security item scope is not reported by its batch"
-                            )
-                        plaid_batch_digests[batch.batch_id] = sha256(
-                            json.dumps(
-                                {
-                                    "job_id": job_id,
-                                    "connection_id": str(source.connection_id),
-                                    "credential_generation": source.credential_generation,
-                                    "batch": batch.model_dump(mode="json"),
-                                },
-                                sort_keys=True,
-                                separators=(",", ":"),
-                                ensure_ascii=False,
-                                allow_nan=False,
-                            ).encode()
-                        ).hexdigest()
-                        plaid_data[source_index, batch_index] = native
-        except ValidationError:
-            raise SyncAPIError("Sync provider payload validation failed") from None
+        # Every Plaid batch is checked before any mutation.
+        plaid_job = read_plaid_job(
+            [source for source in data.sources if isinstance(source, PlaidSource)],
+            job_id,
+            expected_item_id=expected_item_id,
+        )
+        plaid_batch_digests = {
+            batch_id: batch.digest for batch_id, batch in plaid_job.batches.items()
+        }
         result = PullResult(
             job_id=job_id,
             job_status=data.status,
@@ -629,6 +685,10 @@ class SyncService:
         previous = repo.get(job_id, self.consumer_id)
         new_job = previous is None
         if previous is not None:
+            if previous.details.delivery is not None:
+                raise SyncAPIError(
+                    "Cannot replay an encrypted job as a provider batch."
+                )
             retained_digests = {
                 batch_id: source.batch_digests.get(batch_id)
                 for source in previous.details.sources
@@ -639,18 +699,12 @@ class SyncService:
                 raise SyncAPIError(
                     "Conflicting or unverifiable immutable Plaid batch evidence"
                 )
-        elif plaid_item_overlap:
+        elif plaid_job.items_overlap:
             raise SyncAPIError("Sync job contains overlapping Plaid item batches")
-        observations = MetricObservations()
-        previous_observations = self.loader.observations
-        self.loader.observations = observations
         references: list[SyncJobSource] = []
         matches_retired = 0
-        self.db.begin()
-        try:
-            for source_index, (source, source_result) in enumerate(
-                zip(data.sources, expected, strict=True)
-            ):
+        with self.db.transaction():
+            for source, source_result in zip(data.sources, expected, strict=True):
                 item_ids: set[str] = set()
                 batch_ids = [batch.batch_id for batch in source.batches]
                 if isinstance(source, SimpleFINSource):
@@ -665,119 +719,17 @@ class SyncService:
                     result.balances_loaded += loaded.balances
                     source_result.outcomes = loaded.outcomes
                 else:
-                    account_scopes: set[tuple[str, str]] = set()
-                    for batch_index, batch in enumerate(source.batches):
-                        native = plaid_data[source_index, batch_index]
-                        account_items = self.loader.build_account_to_item_map(native)
-                        item_ids.update(account_items.values())
-                        account_scopes.update(account_items.items())
-                        item_ids.update(
-                            inst.provider_item_id
-                            for inst in native.metadata.institutions
-                        )
-                        # Reapplying an older committed job would overwrite newer Raw.
-                        if not new_job:
-                            continue
-                        result.transactions_removed += (
-                            self.loader.handle_removed_transactions(
-                                native.removed_transactions,
-                                provider_item_ids={
-                                    inst.provider_item_id
-                                    for inst in native.metadata.institutions
-                                },
-                            )
-                        )
-                        loaded_plaid = self.loader.load(
-                            native, job_id, batch_id=batch.batch_id, in_outer_txn=True
-                        )
-                        plaid_rows_written += loaded_plaid.rows_written
-                        counts[source.provider] += loaded_plaid.transactions_loaded
-                        for count_name in (
-                            "accounts_loaded",
-                            "transactions_loaded",
-                            "balances_loaded",
-                            "securities_loaded",
-                            "investment_transactions_loaded",
-                            "holdings_loaded",
-                            "holding_lots_loaded",
-                            "security_prices_loaded",
-                        ):
-                            setattr(
-                                result,
-                                count_name,
-                                getattr(result, count_name)
-                                + getattr(loaded_plaid, count_name),
-                            )
-                        result.institutions.extend(
-                            inst.model_copy(
-                                update={
-                                    "error": "Provider retrieval incomplete"
-                                    if inst.status == "failed"
-                                    else None,
-                                    "error_code": inst.error_code
-                                    if inst.error_code in _ERROR_GUIDANCE
-                                    else "provider_error"
-                                    if inst.status == "failed"
-                                    else None,
-                                }
-                            )
-                            for inst in native.metadata.institutions
-                        )
-                    reported_scopes = {
-                        (outcome.account_id, outcome.native_scope.provider_item_id)
-                        for outcome in source.outcomes
-                        if outcome.account_id is not None
-                        and isinstance(outcome.native_scope, PlaidItemScope)
-                    }
-                    source_result.outcomes.extend(
-                        ScopeOutcome(
-                            account_id=account_id,
-                            native_scope=PlaidItemScope(
-                                kind="plaid_item", provider_item_id=item_id
-                            ),
-                            window=None,
-                            status="partial",
-                            error_code="provider_error",
-                        )
-                        for account_id, item_id in sorted(
-                            account_scopes - reported_scopes
-                        )
+                    plaid = self.loader.load_source(
+                        source, plaid_job, job_id, new_job=new_job
                     )
-                    covered_item_ids = {
-                        outcome.native_scope.provider_item_id
-                        for outcome in source_result.outcomes
-                        if isinstance(outcome.native_scope, PlaidItemScope)
-                    }
-                    source_result.outcomes.extend(
-                        ScopeOutcome(
-                            account_id=None,
-                            native_scope=PlaidItemScope(
-                                kind="plaid_item", provider_item_id=item_id
-                            ),
-                            window=None,
-                            status="partial",
-                            error_code="provider_error",
-                        )
-                        for item_id in sorted(item_ids - covered_item_ids)
+                    item_ids = plaid.item_ids
+                    plaid_rows_written += plaid.counts.rows_written
+                    counts[source.provider] += plaid.counts.transactions_loaded
+                    _add_load_counts(result, plaid.counts)
+                    result.institutions.extend(
+                        _public_institution(inst) for inst in plaid.institutions
                     )
-                    # Broker credit cannot substitute for a delivered native scope.
-                    source_result.outcomes.extend(
-                        outcome.model_copy(
-                            update={"status": "partial", "error_code": "provider_error"}
-                        )
-                        for outcome in source.outcomes
-                        if outcome.status == "complete"
-                        and isinstance(outcome.native_scope, PlaidItemScope)
-                        and (
-                            outcome.native_scope.provider_item_id not in item_ids
-                            if outcome.account_id is None
-                            else (
-                                outcome.account_id,
-                                outcome.native_scope.provider_item_id,
-                            )
-                            not in account_scopes
-                        )
-                    )
+                    source_result.outcomes = plaid.outcomes
                 references.append(
                     SyncJobSource(
                         source=_SOURCE_RESULT.validate_python(
@@ -810,49 +762,12 @@ class SyncService:
             state = repo.get(job_id, self.consumer_id)
             if state is None:
                 raise RuntimeError("Sync recovery evidence is missing")
-            self.db.commit()
-        except BaseException:
-            self.db.rollback()
-            observations.flush("rollback")
-            if new_job:
-                for name in counts:
-                    SYNC_INGESTION_OUTCOMES_TOTAL.labels(
-                        provider=name, status="failed"
-                    ).inc()
-            raise
-        finally:
-            self.loader.observations = previous_observations
         record_pending_retirements(matches_retired)
-        if new_job:
-            for name in counts:
-                SYNC_INGESTION_OUTCOMES_TOTAL.labels(
-                    provider=name, status="committed"
-                ).inc()
-            for source in result.source_results:
-                for outcome in source.outcomes:
-                    if outcome.status in {"partial", "failed", "deferred"}:
-                        SYNC_PARTIAL_SCOPES_TOTAL.labels(
-                            provider=source.provider, status=outcome.status
-                        ).inc()
-        observations.flush()
         finished = self._finish_job(
             state, refresh=refresh, progress=progress, recover=False
         )
         return finished.model_copy(
-            update={
-                name: getattr(result, name)
-                for name in (
-                    "transactions_loaded",
-                    "accounts_loaded",
-                    "balances_loaded",
-                    "transactions_removed",
-                    "securities_loaded",
-                    "investment_transactions_loaded",
-                    "holdings_loaded",
-                    "holding_lots_loaded",
-                    "security_prices_loaded",
-                )
-            }
+            update={name: getattr(result, name) for name in _LOAD_COUNTS}
         )
 
     @staticmethod
@@ -914,7 +829,11 @@ class SyncService:
         repo = SyncJobStateRepo(self.db)
         result = state.details.result
         job_id = str(state.job_id)
-        if not local_only and result.ack_state not in {"confirmed", "unavailable"}:
+        if (
+            not local_only
+            and state.details.delivery is None
+            and result.ack_state not in {"confirmed", "unavailable"}
+        ):
             try:
                 ack = None
                 if recover:
@@ -1010,10 +929,6 @@ class SyncService:
                 result.refresh_state = "failed"
                 result.transforms_error = "Local refresh failed; retry this job locally"
                 logger.warning(f"Sync local refresh requires repair (job_id={job_id})")
-            for name in {item.source.provider for item in state.details.sources}:
-                SYNC_REFRESH_OUTCOMES_TOTAL.labels(
-                    provider=name, status=result.refresh_state
-                ).inc()
             self._save_recovery(repo, state)
         result.inspection_error_code = None
         sources: list[SyncSourceView] = []
@@ -1192,6 +1107,14 @@ class SyncService:
     def _repair_accounts(self, state: SyncJobState) -> bool:
         """Rebuild resolver inputs from durable native evidence after payload expiry."""
         accounts: list[SourceAccount] = []
+        if state.details.delivery is not None:
+            accounts.extend(
+                self._plaid_accounts([
+                    inst.provider_item_id
+                    for inst in state.details.result.institutions
+                    if inst.status == "completed"
+                ])
+            )
         for reference in state.details.sources:
             source = reference.source
             if isinstance(source, SimpleFINSourceResult):
@@ -1227,33 +1150,11 @@ class SyncService:
                     raise ValueError("Durable SimpleFIN batch evidence missing")
                 accounts.extend(SimpleFINExtractor(self.db).source_accounts(restored))
             else:
-                rows = self.db.execute(
-                    f"""SELECT account_id, source_origin, name, institution_name, mask,
-                               persistent_account_id,
-                               COALESCE(account_subtype, account_type) FROM {PLAID_ACCOUNTS.full_name}
-                        WHERE source_origin IN (SELECT UNNEST(?::VARCHAR[])) ORDER BY source_origin, account_id""",
-                    [reference.plaid_item_ids],
-                ).fetchall()
-                accounts.extend(
-                    SourceAccount(
-                        source_type="plaid",
-                        source_origin=row[1],
-                        source_account_key=row[0],
-                        source_label=row[2],
-                        last_four=row[4],
-                        institution=row[3],
-                        persistent_token=row[5],
-                        name_facts=AccountNameFacts(
-                            institution_name=row[3], category=row[6]
-                        ),
-                    )
-                    for row in rows
-                )
+                accounts.extend(self._plaid_accounts(reference.plaid_item_ids))
         observations = MetricObservations()
-        resolver = AccountResolver(self.db, actor="system", observations=observations)
+        resolver = AccountResolver(self.db, actor="system")
         changed = False
-        self.db.begin()
-        try:
+        with self.db.transaction():
             for account in accounts:
                 previous = resolver.accepted_native_account_id(account)
                 resolved = resolver.resolve(account, in_outer_txn=True)
@@ -1261,13 +1162,30 @@ class SyncService:
                     ACCOUNT_LINK_OUTCOMES_TOTAL, labels={"result": resolved.outcome}
                 )
                 changed = changed or previous is None
-            self.db.commit()
-        except BaseException:
-            self.db.rollback()
-            observations.flush("rollback")
-            raise
         observations.flush()
         return changed
+
+    def _plaid_accounts(self, plaid_items: list[str]) -> list[SourceAccount]:
+        rows = self.db.execute(
+            f"""SELECT source_account_key, source_origin, name, institution_name, mask,
+                       persistent_account_id,
+                       COALESCE(account_subtype, account_type) FROM {PLAID_ACCOUNTS.full_name}
+                WHERE source_origin IN (SELECT UNNEST(?::VARCHAR[])) ORDER BY source_origin, source_account_key""",
+            [plaid_items],
+        ).fetchall()
+        return [
+            SourceAccount(
+                source_type="plaid",
+                source_origin=row[1],
+                source_account_key=row[0],
+                source_label=row[2],
+                last_four=row[4],
+                institution=row[3],
+                persistent_token=row[5],
+                name_facts=AccountNameFacts(institution_name=row[3], category=row[6]),
+            )
+            for row in rows
+        ]
 
     def _investment_source_overlap(self) -> list[str]:
         """Canonical accounts with manual and Plaid transaction or holdings evidence."""
@@ -1367,16 +1285,7 @@ class SyncService:
         )
         if on_initiate is not None:
             on_initiate(initiate)
-        try:
-            status = self.client.poll_link_status(initiate.session_id)
-        except Exception:
-            # poll_link_status raises SyncLinkError on terminal 'failed'
-            # status, and SyncTimeoutError when the user abandons the browser.
-            # Surface both as failed-link outcomes; the CLI/MCP layer
-            # re-raises with the specific exception type.
-            SYNC_CONNECT_OUTCOMES.labels(status="failed").inc()
-            raise
-        SYNC_CONNECT_OUTCOMES.labels(status=status.status or "linked").inc()
+        status = self.client.poll_link_status(initiate.session_id)
         pull_result: PullResult | None = None
         if auto_pull and status.status == "linked":
             try:
@@ -1446,7 +1355,7 @@ class SyncService:
                         else account.native_scope.model_dump(by_alias=True),
                     )
                     row = self.db.execute(
-                        f"""SELECT MAX(balance_at) FROM {SIMPLEFIN_BALANCES.full_name} WHERE source_origin = ? AND account_id = ? AND validation_error IS NULL""",
+                        f"""SELECT MAX(balance_at) FROM {SIMPLEFIN_BALANCES.full_name} WHERE source_origin = ? AND source_account_key = ? AND validation_error IS NULL""",
                         [origin, account.account_id],
                     ).fetchone()  # trusted TableRef and bound native identity
                     if row is None or row[0] is None:
@@ -1492,7 +1401,6 @@ class SyncService:
             credential_generation=inst.credential_generation,
             accounts=inst.accounts,
         )
-        SYNC_DISCONNECT_OUTCOMES.labels(scope="remote").inc()
         return SyncDisconnectResult(
             **inst.model_copy(update={"accounts": response.accounts}).model_dump(),
             remote_revocation=response.remote_revocation,
@@ -1559,7 +1467,6 @@ class SyncService:
             credential_generation=inst.credential_generation,
             accounts=inst.accounts,
         )
-        SYNC_DISCONNECT_OUTCOMES.labels(scope="remote").inc()
         return SyncDisconnectResult(
             **inst.model_copy(update={"accounts": response.accounts}).model_dump(),
             remote_revocation=response.remote_revocation,
@@ -1676,60 +1583,45 @@ class SyncService:
         describe are rejected, and every ``raw.plaid_*`` row the item wrote is
         deleted.
         """
-        self.db.begin()
+        remote_result = None
+        # Set once the server half has landed, which no local rollback undoes.
+        disconnected: SyncPurgePlan | None = None
         try:
-            live = self.plan_purge(
-                institution=institution,
-                provider_item_id=provider_item_id,
-                connection_id=connection_id,
-            )
-            verify(live)
-            remote_result = None
-            if live.connection is not None:
-                remote_result = self.client.disconnect(
-                    live.connection.id,
-                    credential_generation=live.connection.credential_generation,
-                    accounts=live.connection.accounts,
+            with self.db.transaction():
+                live = self.plan_purge(
+                    institution=institution,
+                    provider_item_id=provider_item_id,
+                    connection_id=connection_id,
                 )
-            try:
+                verify(live)
+                if live.connection is not None:
+                    remote_result = self.client.disconnect(
+                        live.connection.id,
+                        credential_generation=live.connection.credential_generation,
+                        accounts=live.connection.accounts,
+                    )
+                    disconnected = live
                 self._purge_local(live, actor)
-                self.db.commit()
-            except BaseException as exc:
-                if live.connection is None:
-                    raise
-                # The server half already landed and `sync status` no longer
-                # lists the item, so the one id that still reaches the orphan
-                # has to be named — in the log for an interrupt, which cannot be
-                # wrapped, and in the error for everything else.
-                SYNC_DISCONNECT_OUTCOMES.labels(scope="remote").inc()
-                logger.warning(
-                    f"Server connection for sync item {live.provider_item_id} "
-                    f"was removed but its local purge did not complete; re-run "
-                    f"sync disconnect --purge with that provider_item_id"
-                )
-                if not isinstance(exc, Exception):
-                    raise
-                raise UserError(
-                    f"The server connection was removed, but the local purge of "
-                    f"provider_item_id '{live.provider_item_id}' failed and was "
-                    f"rolled back; its locally pulled rows are still here.",
-                    code=error_codes.SYNC_ERROR,
-                    hint=(
-                        f"Run 'moneybin sync disconnect --provider-item-id "
-                        f"{live.provider_item_id} --purge' to finish removing them."
-                    ),
-                ) from exc
-        except BaseException:
-            # BaseException: a KeyboardInterrupt between the deletes must still
-            # roll back the open transaction (BaseRepo._transaction does the same).
-            self.db.rollback()
-            raise
-        for table_name, count in live.table_counts:
-            if count:
-                SYNC_PURGE_ROWS_DELETED.labels(table=table_name).inc(count)
-        SYNC_DISCONNECT_OUTCOMES.labels(
-            scope="purged" if live.connection is not None else "purged_orphan"
-        ).inc()
+        except BaseException as exc:
+            if disconnected is None:
+                raise
+            logger.warning(
+                f"Server connection for sync item {disconnected.provider_item_id} "
+                f"was removed but its local purge did not complete; re-run "
+                f"sync disconnect --purge with that provider_item_id"
+            )
+            if not isinstance(exc, Exception):
+                raise
+            raise UserError(
+                f"The server connection was removed, but the local purge of "
+                f"provider_item_id '{disconnected.provider_item_id}' failed and was "
+                f"rolled back; its locally pulled rows are still here.",
+                code=error_codes.SYNC_ERROR,
+                hint=(
+                    f"Run 'moneybin sync disconnect --provider-item-id "
+                    f"{disconnected.provider_item_id} --purge' to finish removing them."
+                ),
+            ) from exc
         logger.info(
             f"Purged sync item {live.provider_item_id}: {live.rows_to_delete} raw "
             f"rows deleted, {len(live.account_link_ids)} account links reversed, "

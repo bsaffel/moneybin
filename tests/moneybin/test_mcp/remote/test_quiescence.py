@@ -167,13 +167,13 @@ def test_bad_existing_authority_blocks_mutation(configured: MoneyBinSettings) ->
                 pytest.fail("missing authority keys reached mutation")
 
 
-@pytest.mark.parametrize("command", ["db_lock", "db_unlock", "db_key_rotate"])
-def test_actual_cli_mutations_refuse_busy_remote_before_secrets(
+def test_actual_key_rotation_refuses_busy_remote_before_secrets(
     configured: MoneyBinSettings,
     monkeypatch: pytest.MonkeyPatch,
-    command: str,
 ) -> None:
     import importlib
+
+    import typer
 
     from moneybin.crypto_constants import KEY_NAME
 
@@ -185,11 +185,10 @@ def test_actual_cli_mutations_refuse_busy_remote_before_secrets(
     monkeypatch.setattr("moneybin.secrets.SecretStore", lambda: financial)
     configured.database.path.write_bytes(b"synthetic-database")
     with ProfileOwnership(state_directory(configured)):
-        with pytest.raises(quiescence.RemoteQuiescenceError):
-            if command == "db_key_rotate":
-                commands.db_key_rotate(yes=True)
-            else:
-                getattr(commands, command)()
+        with pytest.raises(typer.Exit) as refusal:
+            commands.db_key_rotate(yes=True)
+    assert refusal.value.exit_code == 1
+    assert isinstance(refusal.value.__cause__, quiescence.RemoteQuiescenceError)
     assert financial.values[KEY_NAME] == "synthetic-retained-key"
     assert configured.database.path.read_bytes() == b"synthetic-database"
 
@@ -254,28 +253,25 @@ def test_profile_delete_refuses_configured_remote_before_credentials_or_data(
     assert config.exists()
 
 
-def test_offline_lock_mutates_key_only_while_ownership_is_held(
+def test_offline_rotation_runs_only_while_ownership_is_held(
     configured: MoneyBinSettings,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import importlib
 
-    from moneybin.crypto_constants import KEY_NAME
-
     commands = importlib.import_module("moneybin.cli.commands.db")
-    financial = MemorySecrets()
-    financial.values[KEY_NAME] = "synthetic-retained-key"
-    monkeypatch.setattr(quiescence, "get_settings", lambda: configured)
+    monkeypatch.setattr("moneybin.config.get_settings", lambda: configured)
+    configured.database.path.write_bytes(b"synthetic-database")
+    rotated: list[Path] = []
 
-    def delete(name: str) -> None:
+    def rotate(path: Path) -> None:
         with pytest.raises(ProfileOwnershipError):
             ProfileOwnership(state_directory(configured))
-        del financial.values[name]
+        rotated.append(path)
 
-    monkeypatch.setattr(financial, "delete_key", delete)
-    monkeypatch.setattr("moneybin.secrets.SecretStore", lambda: financial)
-    commands.db_lock()
-    assert KEY_NAME not in financial.values
+    monkeypatch.setattr(commands, "_rotate_database_key", rotate)
+    commands.db_key_rotate(yes=True)
+    assert rotated == [configured.database.path]
 
 
 def test_actual_restore_holds_process_ownership_during_file_mutation(
@@ -328,6 +324,8 @@ async def test_synchronous_guard_works_inside_running_event_loop(
 
 
 def test_other_process_ownership_blocks_mutation(configured: MoneyBinSettings) -> None:
+    import os
+    import select
     import subprocess  # noqa: S404  # controlled synthetic lock-holder child
     import sys
 
@@ -346,14 +344,21 @@ with ProfileOwnership(Path(sys.argv[1])):
     ) as child:
         try:
             assert child.stdout is not None
-            assert child.stdout.readline().strip() == "owned"
+            readable, _, _ = select.select([child.stdout], [], [], 5)
+            assert readable, "Timed out waiting for the profile lock"
+            assert os.read(child.stdout.fileno(), 6) == b"owned\n"
             with pytest.raises(quiescence.RemoteQuiescenceError):
                 with quiescence.quiesce_remote_mutation(
                     settings=configured, database_path=configured.database.path
                 ):
                     pytest.fail("other process still owns remote profile")
         finally:
-            child.communicate("release\n", timeout=5)
+            try:
+                child.communicate("release\n", timeout=5)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.communicate()
+                raise
     assert child.returncode == 0
 
 
@@ -395,28 +400,17 @@ class BlockRemote(importlib.abc.MetaPathFinder):
         if fullname.startswith(('moneybin.mcp.remote.', 'moneybin.services.remote_access.')) and fullname != 'moneybin.services.remote_access.quiescence':
             raise ImportError('optional remote dependency imported: ' + fullname)
 sys.meta_path.insert(0, BlockRemote())
-from moneybin.cli.commands.db import app, db_lock
+from moneybin.cli.commands.db import app
 from typer.testing import CliRunner
 from moneybin.config import MoneyBinSettings, RemoteMCPConfig
 from moneybin.services.remote_access import quiescence
 from pathlib import Path
 settings = MoneyBinSettings(profile='synthetic')
 settings = settings.model_copy(update={'mcp': settings.mcp.model_copy(update={'remote': RemoteMCPConfig()})})
-quiescence.get_settings = lambda: settings
-@quiescence.guard_database_mutation
-def mutation():
-    return 'local mutation reached'
-assert mutation() == 'local mutation reached'
+with quiescence.quiesce_remote_mutation(settings=settings, database_path=settings.database.path):
+    reached = True
+assert reached
 assert CliRunner().invoke(app, ['--help']).exit_code == 0
-import moneybin.secrets
-class MemorySecrets:
-    deleted = False
-    def delete_key(self, name):
-        self.deleted = True
-financial = MemorySecrets()
-moneybin.secrets.SecretStore = lambda: financial
-db_lock()
-assert financial.deleted
 """
     result = subprocess.run(  # noqa: S603  # fixed import-only child, no shell
         [sys.executable, "-c", script],
@@ -541,29 +535,18 @@ class BlockOptionalRemote(importlib.abc.MetaPathFinder):
         if fullname.startswith(('moneybin.mcp.remote.', 'moneybin.services.remote_access.')) and fullname not in ('moneybin.services.remote_access.quiescence', 'moneybin.services.remote_access.supervisor'):
             raise ImportError('optional remote dependency imported: ' + fullname)
 sys.meta_path.insert(0, BlockOptionalRemote())
-from moneybin.cli.commands.db import db_lock
+import moneybin.cli.commands.db
 from moneybin.config import MoneyBinSettings
 from moneybin.services.remote_access import quiescence
 from moneybin.services.remote_access.supervisor import ProfileLifetimeFence, ProfileOwnershipError
 settings = MoneyBinSettings(profile='synthetic')
-quiescence.get_settings = lambda: settings
-@quiescence.guard_database_mutation
-def mutation():
+with quiescence.quiesce_remote_mutation(settings=settings, database_path=settings.database.path):
     try:
         with ProfileLifetimeFence(settings.profile_dir):
             raise AssertionError('mutation did not retain lifetime fence')
     except ProfileOwnershipError:
-        return 'protected'
-assert mutation() == 'protected'
-import moneybin.secrets
-class MemorySecrets:
-    deleted = False
-    def delete_key(self, name):
-        self.deleted = True
-financial = MemorySecrets()
-moneybin.secrets.SecretStore = lambda: financial
-db_lock()
-assert financial.deleted
+        protected = True
+assert protected
 """
     result = subprocess.run(  # noqa: S603  # fixed child script without shell
         [sys.executable, "-c", script], capture_output=True, text=True, timeout=10

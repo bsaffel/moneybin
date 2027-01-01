@@ -1,7 +1,7 @@
 /* Transaction records extracted from OFX/QFX files; one record per transaction per account per source file */
 CREATE TABLE IF NOT EXISTS raw.ofx_transactions (
     source_transaction_id VARCHAR, -- OFX FITID element; institution-assigned unique transaction identifier
-    account_id VARCHAR, -- Account this transaction belongs to; foreign key to raw.ofx_accounts; part of primary key
+    source_account_key VARCHAR, -- Account this transaction belongs to; foreign key to raw.ofx_accounts; part of primary key
     transaction_type VARCHAR, -- OFX TRNTYPE element, e.g. DEBIT, CREDIT, CHECK, INT, DIV
     date_posted TIMESTAMPTZ, -- UTC instant represented by OFX DTPOSTED
     date_posted_source_date DATE, -- Calendar date stated by DTPOSTED before UTC normalization; maps to transaction_date in core
@@ -19,5 +19,5 @@ CREATE TABLE IF NOT EXISTS raw.ofx_transactions (
     fitid_repaired BOOLEAN DEFAULT FALSE, -- TRUE when the extractor rewrote source_transaction_id to break a FITID collision; the only proof staging may use to retire the id this row superseded
     to_amount DECIMAL(18, 2), -- Received-leg amount for a source-provided single-row currency conversion; NULL when absent
     to_currency VARCHAR, -- Received-leg currency for a source-provided single-row currency conversion; NULL when absent
-    PRIMARY KEY (source_transaction_id, account_id, source_file)
+    PRIMARY KEY (source_transaction_id, source_account_key, source_file)
 );

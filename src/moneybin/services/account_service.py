@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 from moneybin import error_codes
 from moneybin.database import Database, has_column
-from moneybin.errors import UserError
+from moneybin.errors import AuthoredValueError, UserError
 from moneybin.extractors.account_identity import (
     account_handle,
     normalize_account_identifier,
@@ -34,7 +34,6 @@ from moneybin.investments.source_overlap import (
     source_adjective,
     trade_count_phrase,
 )
-from moneybin.metrics.registry import ACCOUNT_REFERENCES_TOTAL
 from moneybin.privacy.payloads.accounts import (
     AccountDetail,
     AccountListPayload,
@@ -48,7 +47,6 @@ from moneybin.services.account_resolution_types import (
     is_a_name,
 )
 from moneybin.services.audit_service import AuditService
-from moneybin.services.mutation_context import current_surface
 from moneybin.services.profile_settings_service import ProfileSettingsService
 from moneybin.sqlmesh_freshness import restating_columns
 from moneybin.tables import (
@@ -337,34 +335,36 @@ class AccountSettings:
     def __post_init__(self) -> None:
         """Normalize free text, then validate string lengths and formats."""
         if not self.account_id:
-            raise ValueError("account_id is required")
+            raise AuthoredValueError("account_id is required")
         for field_name in _TRIMMED_SETTING_FIELDS:
             value: str | None = getattr(self, field_name)
             if value is not None:
                 object.__setattr__(self, field_name, normalize_setting_text(value))
         if self.account_name is not None:
             if not 1 <= len(self.account_name) <= 80:
-                raise ValueError("account_name must be 1-80 characters")
+                raise AuthoredValueError("account_name must be 1-80 characters")
         if self.official_name is not None:
             if not 1 <= len(self.official_name) <= 200:
-                raise ValueError("official_name must be 1-200 characters")
+                raise AuthoredValueError("official_name must be 1-200 characters")
         if self.last_four is not None and not _LAST_FOUR_RE.match(self.last_four):
-            raise ValueError("last_four must be exactly 4 digits")
+            raise AuthoredValueError("last_four must be exactly 4 digits")
         if self.account_type is not None:
             normalized_type = self.account_type.strip().lower()
             if normalized_type not in canonical_account_types():
-                raise ValueError("account_type must be a canonical registry type")
+                raise AuthoredValueError(
+                    "account_type must be a canonical registry type"
+                )
             object.__setattr__(self, "account_type", normalized_type)
         if self.account_subtype is not None:
             if not 1 <= len(self.account_subtype) <= 32:
-                raise ValueError("account_subtype must be 1-32 characters")
+                raise AuthoredValueError("account_subtype must be 1-32 characters")
         if self.holder_category is not None:
             if not 1 <= len(self.holder_category) <= 32:
-                raise ValueError("holder_category must be 1-32 characters")
+                raise AuthoredValueError("holder_category must be 1-32 characters")
         if self.currency_code is not None:
             validate_currency_code(self.currency_code)
         if self.credit_limit is not None and self.credit_limit < Decimal("0"):
-            raise ValueError("credit_limit must be non-negative")
+            raise AuthoredValueError("credit_limit must be non-negative")
 
 
 _LISTED_HANDLES_CAP = 25
@@ -958,8 +958,7 @@ class AccountService:
             return current, warnings
 
         target = dataclasses.replace(current, **cast(dict[str, Any], diff))
-        self._db.begin()
-        try:
+        with self._db.transaction():
             if "investment_source_type" in diff:
                 from moneybin.services.investment_membership_service import (
                     InvestmentMembershipService,
@@ -1020,15 +1019,9 @@ class AccountService:
                     actor=actor,
                     in_outer_txn=True,
                 )
-            self._db.commit()
-        except BaseException:
-            self._db.rollback()
-            raise
         # No account id: a legacy one can be the bank's own account number.
         fields = sorted([*diff, *(["account_name"] if naming else [])])
         logger.info(f"Updated account settings: fields={fields}")
-        if naming:
-            self._name_reviews.refresh_pending_gauge()
         # A display-only edit (a last four) is read by the
         # core.dim_accounts view alone and needs no rebuild.
         if restating_columns(ACCOUNT_SETTINGS, diff):
@@ -1039,19 +1032,18 @@ class AccountService:
             )
         return self._load_or_default(account_id), warnings
 
-    def resolve(self, query: str, limit: int | None = 5) -> AccountResolvePayload:
+    def resolve(self, query: str) -> AccountResolvePayload:
         """Find accounts by a free-text name or by an account number.
 
         A query holding four or more digits is tried as an account number first
         (see :meth:`_match_number`); one made only of digits is never compared
         with names. Otherwise scores each account against account_name,
         account_subtype, and institution_name using difflib.SequenceMatcher.
-        Returns the top-`limit` matches sorted by confidence descending, then
-        stable account ID.
-        ``limit=None`` returns every match; ``limit < 1`` returns an empty payload.
+        Returns every match sorted by confidence descending, then stable
+        account ID; a caller that shows fewer still knows the total.
         """
         query_clean = query.lower().strip()
-        if not query_clean or (limit is not None and limit < 1):
+        if not query_clean:
             return AccountResolvePayload(matches=[])
 
         rows = self._db.execute(
@@ -1084,9 +1076,7 @@ class AccountService:
                 if account_id in account_ids
             ]
             logger.info(f"Resolved number query: {len(found)} accounts")
-            return AccountResolvePayload(
-                matches=found if limit is None else found[:limit]
-            )
+            return AccountResolvePayload(matches=found)
 
         scored: list[AccountResolutionItem] = []
         for account_id, account_name, account_subtype, institution_name in rows:
@@ -1122,12 +1112,10 @@ class AccountService:
                 )
 
         scored.sort(key=lambda row: (-row.confidence, row.account_id))
-        top = scored if limit is None else scored[:limit]
         logger.info(
-            f"Resolved query (len={len(query_clean)}): "
-            f"{len(scored)} candidates, returning {len(top)}"
+            f"Resolved query (len={len(query_clean)}): {len(scored)} candidates"
         )
-        return AccountResolvePayload(matches=top)
+        return AccountResolvePayload(matches=scored)
 
     def _match_number(
         self, query: str
@@ -1162,7 +1150,7 @@ class AccountService:
                   AND links.ref_kind = 'source_native'
                   AND links.source_type = a.source_type
                   AND links.source_origin = a.source_origin
-                  AND links.ref_value = a.account_id
+                  AND links.ref_value = a.source_account_key
                 WHERE a.account_number IS NOT NULL
                 """  # TableRef constants only
             ).fetchall():
@@ -1203,16 +1191,11 @@ class AccountService:
         """
         from moneybin.services.account_resolver import AccountResolver
 
-        outcome = "missing"
         account_id: str | None = None
         if AccountResolver(self._db).knows_account_id(reference):
-            account_id, outcome = reference, "id"
+            account_id = reference
         elif found := self._names.find(account_handle(reference)):
             account_id = found.account_id
-            outcome = "current_name" if found.is_current else "former_name"
-        ACCOUNT_REFERENCES_TOTAL.labels(
-            outcome=outcome, surface=current_surface()
-        ).inc()
         if account_id is None:
             raise AccountNotFoundError(
                 reference, self._names.current_handles(limit=_LISTED_HANDLES_CAP + 1)

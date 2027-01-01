@@ -1,15 +1,18 @@
-"""Rule management for categorization (list, apply, create, delete, resolve)."""
+"""Rule management for categorization (list, apply, create, set, delete)."""
 
 import json
-import logging
-from collections.abc import Sequence
 from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, cast
+from typing import TYPE_CHECKING
 
 import typer
 
-from moneybin import error_codes
+from moneybin.cli.filters import (
+    account_option,
+    max_amount_option,
+    min_amount_option,
+    parse_amount_range,
+)
 from moneybin.cli.output import (
     OutputFormat,
     emit_human_result,
@@ -17,12 +20,10 @@ from moneybin.cli.output import (
     output_option,
     quiet_option,
     render_or_json,
-    wide_option,
 )
 from moneybin.cli.render import (
     build_rows,
     build_summary,
-    column_view,
     compose_human_result,
     render_note,
 )
@@ -31,19 +32,18 @@ from moneybin.cli.utils import (
     generated_cli_command,
     get_terminal_policy,
     handle_cli_errors,
-    parse_cli_decimal,
+    require_confirmation,
 )
 from moneybin.database import get_database
-from moneybin.errors import UserError
-from moneybin.limits import RULE_PRIORITY_MAX, RULE_PRIORITY_MIN
+from moneybin.privacy.payloads.categorize import (
+    CategorizationRulesSetPayload,
+    CategorizeRunPayload,
+)
 from moneybin.protocol.envelope import build_envelope
+from moneybin.services.mutation_context import current_operation_id
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
-
-    from moneybin.services.categorization import ConflictDecision, RuleCreationResult
-
-logger = logging.getLogger(__name__)
+    from moneybin.services.categorization import RuleCreationResult, RuleStateChange
 
 
 class MatchTypeChoice(StrEnum):
@@ -55,27 +55,33 @@ class MatchTypeChoice(StrEnum):
 
 
 app = typer.Typer(
-    help="Rule management (list, apply, create, delete, resolve conflicts)",
+    help="Rule management (list, apply, create, switch on or off, delete)",
     no_args_is_help=True,
 )
 
 
+def _label(category: object, subcategory: object) -> str:
+    """Render a category pair the way the rest of the surface shows it."""
+    return f"{category} / {subcategory}" if subcategory else str(category)
+
+
 @app.command("list")
 def rules_list(
+    include_inactive: bool = typer.Option(
+        False, "--include-inactive", help="Include rules that are switched off."
+    ),
     output: OutputFormat = output_option,
     quiet: bool = quiet_option,
     no_pager: bool = no_pager_option,
 ) -> None:
-    """Display all active categorization rules."""
+    """Display active categorization rules, and switched-off ones on request."""
     from moneybin.services.categorization import CategorizationService
 
     with handle_cli_errors(cli_actor="rules_list"):
         with get_database(read_only=True) as db:
-            rows = [
-                row
-                for row in CategorizationService(db).list_rules().rules
-                if row.is_active
-            ]
+            rows = CategorizationService(db).queries.list_rule_snapshots(
+                active=None if include_inactive else True
+            )
 
     rules = [
         {
@@ -86,6 +92,7 @@ def rules_list(
             "category": row.category,
             "subcategory": row.subcategory,
             "priority": row.priority,
+            "is_active": row.is_active,
         }
         for row in rows
     ]
@@ -99,17 +106,26 @@ def rules_list(
 
     policy = get_terminal_policy(no_pager=no_pager)
     if not rows:
-        parts = [build_summary([("Result", "No active categorization rules.")])]
+        empty = (
+            "categorization rules."
+            if include_inactive
+            else "active categorization rules."
+        )
+        parts = [build_summary([("Result", f"No {empty}")])]
         disclosures = (
             "Next: moneybin transactions categorize rules create <name> --pattern <pattern> --category <category>",
         )
     else:
+        active_count = sum(bool(row.is_active) for row in rows)
+        counts = [("Active rules", f"{active_count:,}")]
+        columns = ["rule id", "name", "pattern", "match", "category", "priority"]
+        if include_inactive:
+            counts.append(("Inactive rules", f"{len(rows) - active_count:,}"))
+            columns.append("status")
         parts = [
-            build_summary(
-                [("Active rules", f"{len(rows):,}")], title="Categorization rules"
-            ),
+            build_summary(counts, title="Categorization rules"),
             build_rows(
-                ["rule id", "name", "pattern", "match", "category", "priority"],
+                columns,
                 [
                     (
                         row.rule_id,
@@ -118,6 +134,11 @@ def rules_list(
                         row.match_type,
                         _label(row.category, row.subcategory),
                         row.priority,
+                        *(
+                            ["active" if row.is_active else "inactive"]
+                            if include_inactive
+                            else []
+                        ),
                     )
                     for row in rows
                 ],
@@ -135,14 +156,24 @@ def rules_list(
 
 
 @app.command("apply")
-def rules_apply() -> None:
+def rules_apply(output: OutputFormat = output_option) -> None:
     """Run all active rules against uncategorized transactions."""
     from moneybin.services.categorization import CategorizationService
 
-    with handle_cli_errors():
+    with handle_cli_errors(payload_type=CategorizeRunPayload):
         with get_database(read_only=False) as db:
             result = CategorizationService(db).categorize_run(methods=["rules"])
-            applied = result["total_applied"]
+    applied = result["total_applied"]
+    render_or_json(
+        build_envelope(
+            data=CategorizeRunPayload(
+                applied_by_method=result["applied_by_method"], total_applied=applied
+            )
+        ),
+        output,
+    )
+    if output == OutputFormat.JSON:
+        return
     emit_human_result(
         compose_human_result([
             build_summary(
@@ -156,67 +187,22 @@ def rules_apply() -> None:
     )
 
 
-def _warn_rule_create_rows(
-    result: "RuleCreationResult", *, carry: Sequence[str] = ()
-) -> None:
-    """Report each failed and each refused row on stderr.
+def _warn_refused_rules(result: "RuleCreationResult") -> None:
+    """Name each refused rule on stderr, even under ``--quiet``.
 
-    Per-row warnings always surface — they're diagnostic, not informational —
-    so neither takes `quiet`. Both go to stderr through `render_note` rather
-    than the logger: each names the rule its author named, and the log pipeline
-    persists to disk.
-
-    The exact-match rerun carries the refused row's own scoping
-    (`account`, amount bounds, a non-default `priority`), read from the
-    row itself so a `--from-file` batch keeps each rule's constraints, plus
-    ``carry`` — the caller's command-level flags (`--reapply`) — so the
-    suggested command creates the rule that was refused, not a broader one:
-    an account-scoped proposal must not come back account-agnostic.
+    Not through the logger: a rule's name is its author's text, and the log
+    pipeline persists to disk.
     """
-    for err in result.error_details:
-        render_note(
-            f"Attention: {err.get('name', '(unknown)')}: {err.get('reason', 'failed')}",
-            warn=True,
+    for problem in result.problems:
+        render_note(f"Attention: {problem['name']}: {problem['reason']}", warn=True)
+    for conflict in result.conflicts:
+        render_note(f"Attention: {conflict.proposed_name}: {conflict.why()}", warn=True)
+        decide = generated_cli_command(
+            "review", "decide", "--type", "rule-conflicts", conflict.conflict_id
         )
-        pattern = err.get("merchant_pattern")
-        category = err.get("category")
-        if pattern is not None and category is not None:
-            args: list[object] = [
-                "transactions",
-                "categorize",
-                "rules",
-                "create",
-                err.get("name", ""),
-                "--pattern",
-                pattern,
-                "--category",
-                category,
-            ]
-            subcategory = err.get("subcategory")
-            if subcategory:
-                args.extend(["--subcategory", subcategory])
-            args.extend(["--match-type", "exact"])
-            if account := err.get("account"):
-                args.extend(["--account", account])
-            if min_amount := err.get("min_amount"):
-                args.extend(["--min-amount", min_amount])
-            if max_amount := err.get("max_amount"):
-                args.extend(["--max-amount", max_amount])
-            if (priority := err.get("priority")) and priority != "100":
-                args.extend(["--priority", priority])
-            args.extend(carry)
-            render_note(
-                f"› Rerun with an exact match: {generated_cli_command(*args)}",
-                warn=True,
-            )
-    for conflict in result.conflict_details:
-        render_note(f"Attention: {conflict.name}: {conflict.reason}", warn=True)
-        resolve_cmd = generated_cli_command(
-            "transactions", "categorize", "rules", "resolve", conflict.conflict_id
-        )
-        render_note(f"› Decide it: {resolve_cmd} --replace", warn=True)
-        render_note(f"› Or: {resolve_cmd} --reprioritize <N>", warn=True)
-        render_note(f"› Or: {resolve_cmd} --cancel", warn=True)
+        render_note(f"› Decide it: {decide} replace", warn=True)
+        render_note(f"› Or: {decide} reprioritize --priority <N>", warn=True)
+        render_note(f"› Or: {decide} cancel", warn=True)
 
 
 @app.command("create")
@@ -237,22 +223,16 @@ def rules_create(
     priority: int | None = typer.Option(
         None, "--priority", help="Lower runs first (default: 100)"
     ),
-    min_amount: str | None = typer.Option(
-        None, "--min-amount", help="Match only amounts at or above this decimal"
-    ),
-    max_amount: str | None = typer.Option(
-        None, "--max-amount", help="Match only amounts at or below this decimal"
-    ),
-    account: str | None = typer.Option(
-        None, "--account", help="Restrict to one account: name, handle or id"
-    ),
+    min_amount: str | None = min_amount_option,
+    max_amount: str | None = max_amount_option,
+    account: str | None = account_option,
     from_file: Path | None = typer.Option(
         None, "--from-file", help="JSON file with a list of rule dicts"
     ),
     reapply: bool = typer.Option(
         False,
         "--reapply",
-        help="Apply newly-created rules to uncategorized rows after insert",
+        help="Apply the saved rules to uncategorized rows right away",
     ),
     allow_broad: bool = typer.Option(
         False,
@@ -269,7 +249,8 @@ def rules_create(
     """Create one or more categorization rules.
 
     Single rule: pass NAME positionally with --pattern and --category.
-    Batch: pass --from-file pointing at a JSON list of rule dicts.
+    Batch: pass --from-file pointing at a JSON list of rule dicts. If any rule
+    is refused, nothing is saved and every problem is listed.
 
     A 'contains' rule whose pattern is too short to discriminate is refused
     unless --allow-broad is passed — see --allow-broad help.
@@ -277,6 +258,7 @@ def rules_create(
     # defer import; CLI cold-start hygiene
     from moneybin.services.categorization import (
         CategorizationService,
+        is_unselective_contains,
         validate_rule_items,
     )
 
@@ -339,6 +321,9 @@ def rules_create(
                 "Single-rule mode requires NAME + --pattern + --category, "
                 "or use --from-file for batch."
             )
+        lowest, highest = parse_amount_range(
+            min_amount, max_amount, cli_actor="rules_create"
+        )
         rules = [
             {
                 "name": name,
@@ -347,16 +332,8 @@ def rules_create(
                 "subcategory": subcategory,
                 "match_type": (match_type or MatchTypeChoice.CONTAINS).value,
                 "priority": priority if priority is not None else 100,
-                "min_amount": parse_cli_decimal(
-                    min_amount, "--min-amount", cli_actor="rules_create"
-                )
-                if min_amount is not None
-                else None,
-                "max_amount": parse_cli_decimal(
-                    max_amount, "--max-amount", cli_actor="rules_create"
-                )
-                if max_amount is not None
-                else None,
+                "min_amount": lowest,
+                "max_amount": highest,
                 "account": account,
             }
         ]
@@ -370,508 +347,236 @@ def rules_create(
                 created_by="user",
                 actor="cli",
                 allow_broad=allow_broad,
+                problems=parse_errors,
             )
-        result.merge_parse_errors(parse_errors)
-        # The command-level flag a refused rule's exact-match rerun keeps. Its
-        # scoping (account, amounts, priority) rides on the refused row itself,
-        # so a --from-file batch keeps each rule's own.
-        carry: list[str] = ["--reapply"] if reapply else []
-        if output == OutputFormat.JSON and result.conflicts > 0 and result.created == 0:
-            # An error promises the call changed nothing. This batch routes
-            # each row independently, so one call can create a rule *and*
-            # refuse another; only a batch that wrote nothing fails, and
-            # `data.conflicts` reports the refusals either way. Text mode prints
-            # the receipt below instead, the same one a short-pattern refusal gets.
-            #
-            # The notes go out first: the refusal below names no rule — a rule
-            # name is its author's text —
-            # so they carry the conflict id the resolve command needs.
-            _warn_rule_create_rows(result, carry=carry)
-            raise UserError(
-                "A rule in this batch matches the same transactions as an "
-                "active rule and assigns a different category.",
-                code=error_codes.TAXONOMY_RULE_CONFLICT,
-                details={"conflict_ids": list(result.conflict_ids)},
+        if output == OutputFormat.JSON:
+            if result.refused:
+                # The refusal names no rule in a conflict, so these notes go first.
+                _warn_refused_rules(result)
+                raise result.refusal_error()
+            payload = result.to_payload()
+            render_or_json(
+                build_envelope(
+                    data=payload,
+                    sensitivity="low",
+                    returned_count=len(payload.rule_ids),
+                    actions=[
+                        "Use `moneybin transactions categorize rules list` "
+                        "to review all rules"
+                    ],
+                ),
+                output,
+                cli_actor="rules_create",
             )
+            return
 
-    if output == OutputFormat.JSON:
-        actions = [
-            "Use `moneybin transactions categorize rules list` to review all rules"
+    policy = get_terminal_policy()
+    counts: list[tuple[str, str | int]]
+    if result.refused:
+        title = f"{policy.symbols.failure} No rules saved"
+        counts = [
+            ("Submitted", len(rules)),
+            ("Refused", len(result.problems) + len(result.conflicts)),
         ]
-        if result.conflicts:
-            actions.insert(
-                0,
-                "Use `moneybin transactions categorize rules resolve` to decide "
-                "the refused rule(s)",
-            )
-        payload = result.to_payload()
-        envelope = build_envelope(
-            data=payload,
-            sensitivity="low",
-            # No total_count: this is a completed, non-paginated write, not a
-            # partial page. len(rules) counts the submitted batch, not "how
-            # many more exist" — pairing it with total_count made has_more=True
-            # whenever a rule was skipped/refused rather than written (MB-175
-            # review, matches the MCP tool's fix).
-            returned_count=len(payload.rule_ids),
-            actions=actions,
-        )
-        render_or_json(envelope, output, cli_actor="rules_create")
     else:
-        policy = get_terminal_policy()
-        refused = bool(result.skipped or result.conflicts)
-        if result.created > 0 and not refused:
+        if result.created:
             title = f"{policy.symbols.success} Rules created"
-        elif result.created > 0:
-            title = f"{policy.symbols.attention} Rules partially created"
-        elif not refused and result.existing > 0:
-            # Every submitted rule already exists and nothing was refused:
-            # re-running the same create is an idempotent success, not a
-            # failure, and the command exits 0.
+        elif result.updated:
+            title = f"{policy.symbols.success} Rules updated"
+        elif result.existing:
             title = f"{policy.symbols.success} Rules already exist"
         else:
-            # Every proposed rule was refused, or the batch was empty.
             title = f"{policy.symbols.failure} No rules created"
-        summary_pairs: list[tuple[str, str | int]] = [
+        counts = [
             ("Created", result.created),
+            ("Updated", result.updated),
             ("Existing", result.existing),
-            ("Skipped", result.skipped),
-            ("Conflicts", result.conflicts),
         ]
         if result.recategorized is not None:
-            summary_pairs.append((
+            counts.append((
                 "Recategorized",
                 f"{result.recategorized:,} rows (every active rule, not just this one)",
             ))
-        emit_human_result(
-            compose_human_result([build_summary(summary_pairs, title=title)]),
-            policy=policy,
-            finite_read=False,
-            receipt=True,
+    emit_human_result(
+        compose_human_result([build_summary(counts, title=title)]),
+        policy=policy,
+        finite_read=False,
+        receipt=True,
+    )
+    if not result.refused:
+        return
+    _warn_refused_rules(result)
+    if (
+        name
+        and pattern
+        and category
+        and not allow_broad
+        and is_unselective_contains(pattern, str(rules[0]["match_type"]))
+    ):
+        rerun: list[object] = ["transactions", "categorize", "rules", "create", name]
+        for flag, value in (
+            ("--pattern", pattern),
+            ("--category", category),
+            ("--subcategory", subcategory),
+            ("--match-type", "exact"),
+            ("--account", account),
+            ("--min-amount", min_amount),
+            ("--max-amount", max_amount),
+            ("--priority", priority),
+        ):
+            if value is not None:
+                rerun.extend([flag, value])
+        if reapply:
+            rerun.append("--reapply")
+        render_note(
+            f"› Rerun with an exact match: {generated_cli_command(*rerun)}", warn=True
         )
+    raise typer.Exit(1)
 
-    _warn_rule_create_rows(result, carry=carry)
 
-    if result.skipped > 0 or result.conflicts > 0:
-        raise typer.Exit(1)
+@app.command("set")
+def rules_set(
+    rule_id: str = typer.Argument(..., help="Rule ID or name"),
+    is_active: bool = typer.Option(
+        ..., "--active/--inactive", help="Switch the rule on or off"
+    ),
+    reapply: bool = typer.Option(
+        False,
+        "--reapply",
+        help=(
+            "Categorize again right away: with --inactive, clear what this rule "
+            "categorized and run the remaining rules"
+        ),
+    ),
+    output: OutputFormat = output_option,
+    quiet: bool = quiet_option,
+) -> None:
+    """Switch a categorization rule on or off. The rule is kept either way.
+
+    Transactions the rule already categorized keep their category unless you
+    pass --reapply. To remove a rule for good, use `rules delete`.
+    """
+    from moneybin.services.categorization import CategorizationService
+
+    with handle_cli_errors(
+        cli_actor="rules_set", payload_type=CategorizationRulesSetPayload
+    ):
+        with get_database(read_only=False) as db:
+            change = CategorizationService(db).set_rule_state(
+                rule_id,
+                "present" if is_active else "inactive",
+                reapply=reapply,
+                actor="cli",
+            )
+        operation_id = current_operation_id()
+
+    switched = "on" if is_active else "off"
+    _render_rule_state(
+        change,
+        operation_id,
+        output,
+        cli_actor="rules_set",
+        title=f"Rule switched {switched}"
+        if change.result.changed
+        else f"Rule already {switched}",
+        status="active" if is_active else "inactive",
+    )
 
 
 @app.command("delete")
 def rules_delete(
-    rule_id: str = typer.Argument(..., help="Rule ID to deactivate (soft-delete)"),
+    rule_id: str = typer.Argument(..., help="Rule ID or name"),
     reapply: bool = typer.Option(
         False,
         "--reapply",
-        help="Re-evaluate transactions previously categorized by this rule",
-    ),
-    output: OutputFormat = output_option,
-    quiet: bool = quiet_option,
-) -> None:
-    """Soft-delete (deactivate) a categorization rule by ID.
-
-    The rule remains in the database with is_active=false. Use --reapply to
-    strip categorizations written by this rule and re-evaluate those rows
-    against remaining active matchers.
-    """
-    # defer import; CLI cold-start hygiene
-    from moneybin.services.categorization import (
-        CategorizationService,
-    )
-
-    with handle_cli_errors(cli_actor="rules_delete"):
-        with get_database(read_only=False) as db:
-            deactivated = CategorizationService(db).deactivate_rule(
-                rule_id, reapply=reapply, actor="cli"
-            )
-        if not deactivated:
-            raise UserError(
-                f"Rule {rule_id} not found", code=error_codes.TAXONOMY_RULE_NOT_FOUND
-            )
-
-    if output == OutputFormat.JSON:
-        render_or_json(
-            build_envelope(
-                data={"rule_id": rule_id, "action": "deactivated"},
-                sensitivity="low",
-            ),
-            output,
-            cli_actor="rules_delete",
-        )
-        return
-
-    emit_human_result(
-        compose_human_result([
-            build_summary(
-                [("Rule ID", rule_id), ("Action", "Deactivated")], title="Rule deleted"
-            )
-        ]),
-        policy=get_terminal_policy(),
-        finite_read=False,
-        receipt=True,
-    )
-
-
-_CONFLICT_COLUMNS: tuple[
-    tuple[str, "Callable[[Mapping[str, object]], object]"], ...
-] = (
-    ("conflict", lambda row: str(row["conflict_id"])),
-    ("pattern", lambda row: str(row["proposed_merchant_pattern"])),
-    ("match", lambda row: str(row["proposed_match_type"])),
-    ("existing rule", lambda row: str(row["existing_rule_id"])),
-    (
-        "assigns",
-        lambda row: _label(row["existing_category"], row["existing_subcategory"]),
-    ),
-    ("proposed rule", lambda row: str(row["proposed_name"])),
-    (
-        "wants",
-        lambda row: _label(row["proposed_category"], row["proposed_subcategory"]),
-    ),
-    ("priority", lambda row: row["proposed_priority"]),
-)
-
-_CONFLICT_DEFAULT = ("conflict", "pattern", "assigns", "wants")
-"""The id is what `rules resolve` takes, so it is never the column dropped.
-
-A conflict id is 21 characters, which leaves an 80-column terminal room for
-the pattern and the two categories in disagreement — the question the queue
-exists to answer. Which rule and which proposal follow under `--wide`.
-"""
-
-
-@app.command("list-conflicts")
-def rules_list_conflicts(
-    output: OutputFormat = output_option,
-    quiet: bool = quiet_option,
-    wide: bool = wide_option,
-    no_pager: bool = no_pager_option,
-) -> None:
-    """Show categorization rules refused because another rule owns the matcher."""
-    # defer import; CLI cold-start hygiene
-    from moneybin.services.categorization import (
-        CategorizationService,
-    )
-
-    with handle_cli_errors():
-        with get_database(read_only=True) as db:
-            conflicts = CategorizationService(db).list_rule_conflicts()
-
-    render_or_json(
-        build_envelope(
-            data=[
-                {
-                    "conflict_id": row["conflict_id"],
-                    "merchant_pattern": row["proposed_merchant_pattern"],
-                    "match_type": row["proposed_match_type"],
-                    "existing_rule_id": row["existing_rule_id"],
-                    "existing_category": row["existing_category"],
-                    "existing_subcategory": row["existing_subcategory"],
-                    "proposed_name": row["proposed_name"],
-                    "proposed_category": row["proposed_category"],
-                    "proposed_subcategory": row["proposed_subcategory"],
-                    "proposed_priority": row["proposed_priority"],
-                }
-                for row in conflicts
-            ],
-            sensitivity="medium",
-        ),
-        output,
-    )
-    if output == OutputFormat.JSON:
-        return
-
-    policy = get_terminal_policy(no_pager=no_pager)
-    if not conflicts:
-        emit_human_result(
-            compose_human_result(
-                [build_summary([("Result", "No rule conflicts awaiting a decision.")])],
-                disclosures=("Next: moneybin transactions categorize rules list",),
-            ),
-            policy=policy,
-            finite_read=True,
-            no_pager=no_pager,
-        )
-        return
-
-    # Rows go to stdout through `render_rows`, never through `logger`: the
-    # pattern is merchant text and the proposed name is text its author wrote,
-    # and the log pipeline persists to disk.
-    view = column_view(
-        _CONFLICT_COLUMNS, conflicts, default=_CONFLICT_DEFAULT, wide=wide
-    )
-    emit_human_result(
-        compose_human_result(
-            [
-                build_summary(
-                    [("Conflicts", f"{len(conflicts):,}")], title="Rule conflicts"
-                ),
-                build_rows(
-                    view.names,
-                    view.rows,
-                    numeric=("priority",),
-                    total_columns=view.total,
-                    terminal=policy,
-                ),
-            ],
-            disclosures=(
-                "Next: moneybin transactions categorize rules resolve <conflict-id> --replace",
-            ),
-        ),
-        policy=policy,
-        finite_read=True,
-        no_pager=no_pager,
-        wide=wide,
-    )
-
-
-def _label(category: object, subcategory: object) -> str:
-    """Render a category pair the way the rest of the surface shows it."""
-    return f"{category} / {subcategory}" if subcategory else str(category)
-
-
-def _load_resolution_file(from_file: Path, *, output: OutputFormat) -> list[object]:
-    """Read a batch resolution file, mapping every read failure to an exit code."""
-    try:
-        with from_file.open(encoding="utf-8") as f:
-            loaded = json.load(f)
-    except FileNotFoundError as e:
-        abort_cli_error(
-            e, output=output, exit_code=2, message=f"File not found: {from_file}"
-        )
-    except json.JSONDecodeError as e:
-        abort_cli_error(
-            e, output=output, exit_code=1, message=f"Invalid JSON in {from_file}: {e}"
-        )
-    except OSError as e:
-        # PermissionError, IsADirectoryError, broken-mount OSError, etc.
-        abort_cli_error(
-            e, output=output, exit_code=2, message=f"Cannot read {from_file}: {e}"
-        )
-    if not isinstance(loaded, list):
-        raise typer.BadParameter(
-            "--from-file must point at a JSON list of resolution dicts"
-        )
-    return cast("list[object]", loaded)
-
-
-_RESOLUTIONS: tuple[str, ...] = ("replace", "reprioritize", "cancel")
-
-
-def _decision_from_row(index: int, row: object) -> "ConflictDecision":
-    """Validate one batch-file row into a typed decision, naming its position."""
-    # defer import; CLI cold-start hygiene
-    from moneybin.services.categorization import (
-        ConflictDecision,
-    )
-
-    if not isinstance(row, dict):
-        raise typer.BadParameter(f"Row {index} is not an object")
-    fields = cast("dict[str, object]", row)
-    conflict_id = fields.get("conflict_id")
-    resolution = fields.get("resolution")
-    priority = fields.get("priority")
-    if not isinstance(conflict_id, str) or not conflict_id:
-        raise typer.BadParameter(f"Row {index} is missing a conflict_id")
-    if resolution not in _RESOLUTIONS:
-        raise typer.BadParameter(
-            f"Row {index} resolution must be one of {', '.join(_RESOLUTIONS)}"
-        )
-    narrowed = cast('Literal["replace", "reprioritize", "cancel"]', resolution)
-    # `isinstance(True, int)` is True, so the bool arm has to come first or a
-    # JSON `true` reaches the repository as priority 1.
-    if priority is not None and (
-        isinstance(priority, bool) or not isinstance(priority, int)
-    ):
-        raise typer.BadParameter(f"Row {index} priority must be an integer")
-    if priority is not None and not (
-        RULE_PRIORITY_MIN <= priority <= RULE_PRIORITY_MAX
-    ):
-        raise typer.BadParameter(
-            f"Row {index} priority must be between {RULE_PRIORITY_MIN} and "
-            f"{RULE_PRIORITY_MAX}"
-        )
-    return ConflictDecision(
-        conflict_id=conflict_id,
-        resolution=narrowed,
-        priority=priority,
-    )
-
-
-def _resolution_from_flags(
-    replace: bool, reprioritize: int | None, cancel: bool
-) -> tuple[Literal["replace", "reprioritize", "cancel"], int | None]:
-    """Narrow the three mutually exclusive resolution flags to one decision."""
-    chosen = [
-        flag
-        for flag, given in (
-            ("--replace", replace),
-            ("--reprioritize", reprioritize is not None),
-            ("--cancel", cancel),
-        )
-        if given
-    ]
-    if len(chosen) != 1:
-        raise typer.BadParameter(
-            "Choose exactly one of --replace, --reprioritize N, or --cancel."
-        )
-    if replace:
-        return "replace", None
-    if cancel:
-        return "cancel", None
-    return "reprioritize", reprioritize
-
-
-@app.command("resolve")
-def rules_resolve(
-    conflict_id: str | None = typer.Argument(
-        None, help="Conflict ID to resolve (omit when --from-file is used)"
-    ),
-    replace: bool = typer.Option(
-        False,
-        "--replace",
-        help="Deactivate the existing rule and activate the refused one",
-    ),
-    reprioritize: int | None = typer.Option(
-        None,
-        "--reprioritize",
-        min=RULE_PRIORITY_MIN,
-        max=RULE_PRIORITY_MAX,
         help=(
-            "Activate the refused rule beside the existing one at this priority "
-            f"({RULE_PRIORITY_MIN}-{RULE_PRIORITY_MAX}, lower runs first)"
-        ),
-    ),
-    cancel: bool = typer.Option(
-        False, "--cancel", help="Discard the refused rule and keep live state"
-    ),
-    from_file: Path | None = typer.Option(
-        None,
-        "--from-file",
-        help=(
-            'JSON file with a list of {"conflict_id", "resolution", "priority"} dicts'
+            "Categorize again right away: clear what this rule categorized and "
+            "run the remaining rules"
         ),
     ),
     yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation"),
     output: OutputFormat = output_option,
     quiet: bool = quiet_option,
 ) -> None:
-    """Resolve categorization rule conflicts.
+    """Delete a categorization rule for good, after asking.
 
-    Single conflict: pass CONFLICT_ID with exactly one of --replace,
-    --reprioritize N, or --cancel. Batch: pass --from-file pointing at a JSON
-    list of resolution dicts; the whole batch applies atomically or not at all.
-
-    A conflict recorded against a rule that has since been edited is refused
-    as stale — re-read the queue with `rules list-conflicts` and decide again.
+    Transactions the rule already categorized keep their category unless you
+    pass --reapply. The receipt names the command that undoes the deletion. To
+    stop a rule but keep it, use `rules set --inactive`.
     """
-    # defer import; CLI cold-start hygiene
-    from moneybin.services.categorization import (
-        CategorizationService,
-        ConflictDecision,
+    from moneybin.services.categorization import CategorizationService
+
+    with handle_cli_errors(
+        cli_actor="rules_delete", payload_type=CategorizationRulesSetPayload
+    ):
+        # Ask with the database closed: a write connection held through the
+        # prompt would block every other writer.
+        with get_database(read_only=True) as db:
+            rule = CategorizationService(db).find_rule(rule_id)
+        effect = (
+            "Transactions it categorized will be categorized again by the "
+            "remaining rules."
+            if reapply
+            else "Transactions it categorized keep their category."
+        )
+        if not require_confirmation(
+            yes=yes,
+            output=output,
+            prompt=f"Delete rule {rule.name} ({rule.rule_id}) for good? {effect}",
+        ):
+            typer.echo("Delete cancelled.", err=True)
+            raise typer.Exit(0)
+        with get_database(read_only=False) as db:
+            change = CategorizationService(db).set_rule_state(
+                rule.rule_id, "absent", reapply=reapply, actor="cli"
+            )
+        operation_id = current_operation_id()
+
+    _render_rule_state(
+        change,
+        operation_id,
+        output,
+        cli_actor="rules_delete",
+        title="Rule deleted",
+        status="deleted for good",
     )
 
-    if from_file is not None:
-        single_flags = {
-            "CONFLICT_ID": conflict_id,
-            "--replace": replace or None,
-            "--reprioritize": reprioritize,
-            "--cancel": cancel or None,
-        }
-        conflicting = [flag for flag, val in single_flags.items() if val is not None]
-        if conflicting:
-            raise typer.BadParameter(
-                f"--from-file is mutually exclusive with single-conflict flags: "
-                f"{', '.join(conflicting)}"
-            )
-        decisions = [
-            _decision_from_row(index, row)
-            for index, row in enumerate(_load_resolution_file(from_file, output=output))
-        ]
-    else:
-        if not conflict_id:
-            raise typer.BadParameter(
-                "Single-conflict mode requires CONFLICT_ID, or use --from-file "
-                "for a batch."
-            )
-        resolution, priority = _resolution_from_flags(replace, reprioritize, cancel)
-        decisions = [
-            ConflictDecision(
-                conflict_id=conflict_id,
-                resolution=resolution,
-                priority=priority,
-            )
-        ]
 
-    if not yes:
-        if output == OutputFormat.JSON or not get_terminal_policy().interactive:
-            abort_cli_error(
-                UserError(
-                    "Explicit confirmation is required.",
-                    code=error_codes.MUTATION_CONFIRMATION_REQUIRED,
-                    hint="Re-run with --yes after reviewing the requested change.",
-                ),
-                output=output,
-                exit_code=2,
-            )
-        verbs = ", ".join(sorted({d.resolution for d in decisions}))
-        confirmed = typer.confirm(
-            f"Apply {len(decisions)} rule-conflict resolution(s) ({verbs})?"
-        )
-        if not confirmed:
-            emit_human_result(
-                compose_human_result([
-                    build_summary(
-                        [("Saved state", "No rule conflicts were changed")],
-                        title="Rule conflict resolution cancelled",
-                    )
-                ]),
-                policy=get_terminal_policy(),
-                finite_read=False,
-                receipt=True,
-            )
-            raise typer.Exit(0)
-
-    with handle_cli_errors():
-        with get_database(read_only=False) as db:
-            results = CategorizationService(db).resolve_rule_conflicts(
-                decisions, actor="cli"
-            )
-
-    if output == OutputFormat.JSON:
-        render_or_json(
-            build_envelope(
-                data=[
-                    {
-                        "conflict_id": item.conflict_id,
-                        "resolution": item.resolution,
-                        "rule_id": item.rule_id,
-                        "superseded_rule_ids": item.superseded_rule_ids,
-                    }
-                    for item in results
-                ],
-                sensitivity="low",
-                actions=[
-                    "Use `moneybin transactions categorize rules list` to review "
-                    "the active rules"
-                ],
+def _render_rule_state(
+    change: "RuleStateChange",
+    operation_id: str,
+    output: OutputFormat,
+    *,
+    cli_actor: str,
+    title: str,
+    status: str,
+) -> None:
+    """Render one rule-state receipt, with the undo command if anything changed."""
+    undo = (
+        [f"Undo with: moneybin system audit undo {operation_id}"]
+        if change.result.changed or change.recategorized
+        else []
+    )
+    summary = [("Rule ID", str(change.result.rule_id)), ("Status", status)]
+    if change.recategorized:
+        summary.append(("Transactions", "categorized again"))
+    render_or_json(
+        build_envelope(
+            data=CategorizationRulesSetPayload(
+                results=[change.result], operation_id=operation_id
             ),
-            output,
-        )
+            actions=undo,
+        ),
+        output,
+        cli_actor=cli_actor,
+    )
+    if output == OutputFormat.JSON:
         return
-
-    activated = sum(1 for item in results if item.rule_id is not None)
-    superseded = sum(len(item.superseded_rule_ids) for item in results)
     emit_human_result(
-        compose_human_result([
-            build_summary(
-                [
-                    ("Resolved", len(results)),
-                    ("Activated", activated),
-                    ("Superseded", superseded),
-                ],
-                title="Rule conflicts resolved",
-            )
-        ]),
+        compose_human_result(
+            [build_summary(summary, title=title)],
+            disclosures=undo,
+        ),
         policy=get_terminal_policy(),
         finite_read=False,
         receipt=True,

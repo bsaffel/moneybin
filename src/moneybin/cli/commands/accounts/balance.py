@@ -13,6 +13,13 @@ from decimal import Decimal
 
 import typer
 
+from moneybin.cli.filters import (
+    account_option,
+    from_option,
+    parse_date_range,
+    required_account_option,
+    to_option,
+)
 from moneybin.cli.output import (
     OutputFormat,
     currency_label,
@@ -40,6 +47,7 @@ from moneybin.cli.utils import (
 )
 from moneybin.database import Database, get_database
 from moneybin.errors import UserError, error_codes
+from moneybin.privacy.payloads.accounts import BalanceAssertionStatePayload
 from moneybin.privacy.payloads.balances import (
     BalanceAssertionListPayload,
     BalanceAssertionRow,
@@ -54,7 +62,9 @@ from moneybin.services.balance_service import (
     BalanceAssertionSnapshot,
     BalanceService,
     balances_display_currency,
+    resolve_assertion_notes,
 )
+from moneybin.services.mutation_context import current_operation_id
 
 logger = logging.getLogger(__name__)
 
@@ -91,12 +101,11 @@ def _confirm_assertion_change(
     """Preview replacement or removal after releasing the read connection."""
     policy = get_terminal_policy()
     if not policy.interactive:
-        typer.echo(
+        raise UserError(
             "Changing an existing balance assertion requires an interactive "
             "terminal. Use --yes after reviewing the assertion.",
-            err=True,
+            code=error_codes.MUTATION_CONFIRMATION_REQUIRED,
         )
-        raise typer.Exit(1)
     currency = currency_label(currency_code)
     pairs = [
         ("Account", name),
@@ -132,6 +141,10 @@ def _confirm_assertion_change(
     if not typer.confirm(question, default=False, err=True):
         typer.echo("Cancelled — nothing was changed.", err=True)
         raise typer.Exit(0)
+
+
+def _undo_step(operation_id: str) -> str:
+    return f"Undo with: moneybin system audit undo {operation_id}"
 
 
 def _account_id(db: Database, account: str | None) -> str | None:
@@ -197,9 +210,7 @@ def _emit_observations(
 def accounts_balance_show(
     output: OutputFormat = output_option,
     quiet: bool = quiet_option,  # show has no informational chatter
-    account: str | None = typer.Option(
-        None, "--account", help="Filter to one account: name, handle or id"
-    ),
+    account: str | None = account_option,
     as_of: str | None = typer.Option(
         None, "--as-of", help="ISO date (YYYY-MM-DD); shows balance on or before"
     ),
@@ -236,11 +247,9 @@ def accounts_balance_show(
 
 @app.command("history")
 def accounts_balance_history(
-    account: str = typer.Option(
-        ..., "--account", help="Account name, handle or id (required)"
-    ),
-    from_date: str | None = typer.Option(None, "--from"),
-    to_date: str | None = typer.Option(None, "--to"),
+    account: str = required_account_option,
+    from_date: str | None = from_option,
+    to_date: str | None = to_option,
     output: OutputFormat = output_option,
     quiet: bool = quiet_option,  # history has no informational chatter
     wide: bool = wide_option,
@@ -251,8 +260,7 @@ def accounts_balance_history(
         cli_actor="accounts_balance_history",
         payload_type=BalanceObservationListPayload,
     ):
-        from_d = parse_cli_date(from_date, "--from") if from_date else None
-        to_d = parse_cli_date(to_date, "--to") if to_date else None
+        from_d, to_d = parse_date_range(from_date, to_date)
         with get_database(read_only=True) as db:
             result = BalanceService(db).history(
                 AccountService(db).resolve_account(account),
@@ -281,17 +289,23 @@ def accounts_balance_assert(
     account: str = typer.Argument(..., help="Account name, handle or id"),
     assertion_date: str = typer.Argument(..., help="ISO date (YYYY-MM-DD)"),
     amount: str = typer.Argument(..., help="Balance amount as decimal"),
-    notes: str | None = typer.Option(None, "--notes"),
+    notes: str | None = typer.Option(
+        None,
+        "--notes",
+        help="Note to store. Leave it out to keep the existing note; "
+        'pass "" to clear it',
+    ),
     yes: bool = typer.Option(
         False,
         "--yes",
         "-y",
         help="Skip confirmation when replacing an existing assertion",
     ),
+    output: OutputFormat = output_option,
 ) -> None:
     """Assert a balance for an account on a specific date."""
     parsed_date: _date
-    with handle_cli_errors():
+    with handle_cli_errors(payload_type=BalanceAssertionStatePayload):
         parsed_date = parse_cli_date(assertion_date, "ASSERTION_DATE")
         parsed_amount = parse_cli_decimal(amount, "AMOUNT")
         verify = None
@@ -304,19 +318,24 @@ def accounts_balance_assert(
                 parsed_amount = service.prepare_assertion_balance(parsed_amount)
                 before = service.get_assertion_snapshot(account_id, parsed_date)
                 row = service.get_assertion(account_id, parsed_date)
+            resolved_notes = resolve_assertion_notes(
+                notes, before.notes if before is not None else None
+            )
             if before is not None and (
-                before.balance != parsed_amount or before.notes != notes
+                before.balance != parsed_amount or before.notes != resolved_notes
             ):
                 _confirm_assertion_change(
                     before,
                     name=name,
                     balance=parsed_amount,
-                    notes=notes,
+                    notes=resolved_notes,
                     currency_code=row.currency_code if row is not None else None,
                 )
             verify = _assertion_drift_check(before)
         with get_database(read_only=False) as db:
-            result = BalanceService(db).assert_balance(
+            service = BalanceService(db)
+            existed = service.get_assertion(account_id, parsed_date) is not None
+            result = service.assert_balance(
                 account_id=account_id,
                 assertion_date=parsed_date,
                 balance=parsed_amount,
@@ -324,6 +343,22 @@ def accounts_balance_assert(
                 actor="cli",
                 verify=verify,
             )
+        operation_id = current_operation_id()
+    render_or_json(
+        build_envelope(
+            data=BalanceAssertionStatePayload(
+                account_id=account_id,
+                as_of=parsed_date,
+                prior_state="present" if existed else "absent",
+                state="present",
+                operation_id=operation_id,
+            ),
+            actions=[_undo_step(operation_id)],
+        ),
+        output,
+    )
+    if output == OutputFormat.JSON:
+        return
     policy = get_terminal_policy()
     emit_human_result(
         compose_human_result([
@@ -349,9 +384,7 @@ def accounts_balance_assert(
 
 @app.command("list")
 def accounts_balance_list(
-    account: str | None = typer.Option(
-        None, "--account", help="Filter to one account: name, handle or id"
-    ),
+    account: str | None = account_option,
     output: OutputFormat = output_option,
     quiet: bool = quiet_option,  # list has no informational chatter
     wide: bool = wide_option,
@@ -413,10 +446,11 @@ def accounts_balance_assertion_delete(
         "-y",
         help="Skip confirmation when deleting an existing assertion",
     ),
+    output: OutputFormat = output_option,
 ) -> None:
     """Delete a balance assertion. Silent no-op if no row exists."""
     parsed_date: _date
-    with handle_cli_errors():
+    with handle_cli_errors(payload_type=BalanceAssertionStatePayload):
         parsed_date = parse_cli_date(assertion_date, "ASSERTION_DATE")
         verify = None
         with get_database(read_only=True) as db:
@@ -440,6 +474,23 @@ def accounts_balance_assertion_delete(
             deleted = BalanceService(db).delete_assertion(
                 account_id, parsed_date, actor="cli", verify=verify
             )
+        # A no-op records nothing, so its id would name no operation.
+        operation_id = current_operation_id() if deleted else None
+    render_or_json(
+        build_envelope(
+            data=BalanceAssertionStatePayload(
+                account_id=account_id,
+                as_of=parsed_date,
+                prior_state="present" if deleted else "absent",
+                state="absent",
+                operation_id=operation_id,
+            ),
+            actions=[_undo_step(operation_id)] if operation_id else [],
+        ),
+        output,
+    )
+    if output == OutputFormat.JSON:
+        return
     emit_human_result(
         compose_human_result([
             build_summary(
@@ -459,9 +510,7 @@ def accounts_balance_assertion_delete(
 
 @app.command("reconcile")
 def accounts_balance_reconcile(
-    account: str | None = typer.Option(
-        None, "--account", help="Filter to one account: name, handle or id"
-    ),
+    account: str | None = account_option,
     threshold: str = typer.Option("0.01", "--threshold"),
     output: OutputFormat = output_option,
     quiet: bool = quiet_option,  # reconcile has no informational chatter

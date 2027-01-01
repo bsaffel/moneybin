@@ -41,9 +41,9 @@ _ROTATED_SUFFIX = ".jsonl"
 _LOCK = threading.Lock()
 _EVENT_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 
-# Upper bound on a single read_privacy_events call. A read scans JSONL files
+# Upper bound on a single privacy-log read. A read scans JSONL files
 # line-by-line into memory; cap here (one enforcement point for both the CLI
-# --last flag and the MCP last param) so an unbounded request can't pull every
+# --limit flag and the MCP limit param) so an unbounded request can't pull every
 # rotated log into a Python list.
 MAX_LOG_ROWS = 1000
 
@@ -111,17 +111,22 @@ def build_remote_access_event(
 def _resolve_privacy_log_dir() -> Path:
     """Return the directory the privacy log lives in.
 
+    Reads the active or saved profile without resolving it. Every failed command
+    writes here, and resolving can start the first-run questions after the error.
+
     Indirected via this helper so tests can monkey-patch the location
     without touching the real profile dir.
     """
     from moneybin.config import get_base_dir, get_current_profile
+    from moneybin.utils.user_config import get_default_profile
 
     base = get_base_dir()
     try:
-        profile = get_current_profile()
+        profile = get_current_profile(auto_resolve=False)
     except RuntimeError:
-        # No profile resolved — fall back to base dir. Single-user
-        # bootstrap path before a profile is set.
+        profile = get_default_profile()
+    if profile is None:
+        # No profile exists yet; the base dir is the only place to record it.
         return base
     profile_dir = base / "profiles" / profile
     # Recovery surfaces can intentionally select a deleted profile without
@@ -265,29 +270,6 @@ def write_privacy_event(event: dict[str, Any]) -> None:
         # cross-process rotation race raises FileNotFoundError. All are logged
         # at WARNING and swallowed per the module's never-raise contract.
         logger.warning(f"privacy log write failed: {type(exc).__name__}: {exc}")
-
-
-def read_privacy_events(
-    filters: dict[str, Any],
-    max_rows: int,
-) -> list[dict[str, Any]]:
-    """Return recent events (newest first), optionally filtered by ``filters``.
-
-    Reads ``privacy.log.jsonl`` plus any rotated files in reverse date
-    order. ``filters`` is a flat dict of ``field -> exact-match value``.
-    Returns up to ``max_rows`` events.
-    """
-    # The per-row cap is checked AFTER append below, so max_rows=0 would
-    # otherwise return the first matching row (1 >= 0). Short-circuit here.
-    if max_rows <= 0:
-        return []
-    max_rows = min(max_rows, MAX_LOG_ROWS)
-    out: list[dict[str, Any]] = []
-    for event in _iter_privacy_events(filters):
-        out.append(event)
-        if len(out) >= max_rows:
-            break
-    return out
 
 
 @dataclass(frozen=True)
@@ -455,7 +437,7 @@ def _privacy_events_with_ids(
     filters: dict[str, Any],
 ) -> tuple[list[dict[str, Any]], str]:
     """Return events with persisted or deterministic legacy identities."""
-    oldest_first = list(reversed(list(_iter_privacy_events({}))))
+    oldest_first = list(reversed(list(_iter_privacy_events())))
     assigned: set[str] = set()
     occurrences: dict[str, int] = {}
     legacy_material: list[str] = []
@@ -535,8 +517,8 @@ def _privacy_log_files(
     return list(reversed(files)) if newest_first else files
 
 
-def _iter_privacy_events(filters: dict[str, Any]) -> Iterator[dict[str, Any]]:
-    """Yield matching privacy events newest-first across current and rotated logs."""
+def _iter_privacy_events() -> Iterator[dict[str, Any]]:
+    """Yield privacy events newest-first across current and rotated logs."""
     for path in _privacy_log_files(newest_first=True):
         try:
             text = path.read_text(encoding="utf-8")
@@ -554,6 +536,4 @@ def _iter_privacy_events(filters: dict[str, Any]) -> Iterator[dict[str, Any]]:
                 continue
             if not isinstance(event, dict):
                 continue
-            event_dict = cast(dict[str, Any], event)
-            if all(event_dict.get(k) == v for k, v in filters.items()):
-                yield event_dict
+            yield cast(dict[str, Any], event)

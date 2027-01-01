@@ -50,7 +50,7 @@ def categories_list(
 
     with handle_cli_errors():
         with get_database(read_only=True) as db:
-            payload = CategorizationService(db).get_all_categories(
+            payload = CategorizationService(db).queries.get_all_categories(
                 include_inactive=include_inactive
             )
 
@@ -107,7 +107,7 @@ def categories_create(
     subcategory = name if parent else None
     with handle_cli_errors():
         with get_database(read_only=False) as db:
-            category_id = CategorizationService(db).create_category(
+            category_id = CategorizationService(db).applier.create_category(
                 category,
                 subcategory=subcategory,
                 actor="cli",
@@ -153,7 +153,7 @@ def categories_set(
 
     with handle_cli_errors():
         with get_database(read_only=False) as db:
-            CategorizationService(db).toggle_category(
+            CategorizationService(db).applier.toggle_category(
                 category_id,
                 is_active=is_active,
                 actor="cli",
@@ -209,7 +209,7 @@ def categories_delete(
     # committed deletion would strand the user with no confirmation/envelope.
     with handle_cli_errors():
         with get_database(read_only=False) as db:
-            CategorizationService(db).delete_category(
+            CategorizationService(db).applier.delete_category(
                 category_id, force=force, actor="cli"
             )
 

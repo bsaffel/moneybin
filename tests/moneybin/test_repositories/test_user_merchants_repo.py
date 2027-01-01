@@ -15,10 +15,6 @@ import pytest
 from moneybin.database import Database
 from moneybin.repositories.user_merchants_repo import UserMerchantsRepo
 from tests.moneybin.test_repositories.conftest import audit_rows_for as _audit_rows_for
-from tests.moneybin.test_repositories.conftest import metric_for
-
-_metric = metric_for("user_merchants")
-
 
 # ---------------------------------------------------------------------------
 # insert
@@ -27,15 +23,12 @@ _metric = metric_for("user_merchants")
 
 def test_insert_writes_merchant_and_audit_row(db: Database) -> None:
     repo = UserMerchantsRepo(db)
-    before_metric = _metric("user_merchant.insert")
 
     event = repo.insert(
         raw_pattern="AMZN",
         match_type="contains",
         canonical_name="Amazon",
-        category="Shopping",
-        subcategory=None,
-        category_id=None,
+        category_id="cat_shopping",
         created_by="ai",
         exemplars=[],
         actor="mcp",
@@ -45,11 +38,11 @@ def test_insert_writes_merchant_and_audit_row(db: Database) -> None:
     assert len(mid) == 12  # truncated UUID4 hex per identifiers.md
 
     rows = db.conn.execute(
-        "SELECT raw_pattern, match_type, canonical_name, category, created_by "
+        "SELECT raw_pattern, match_type, canonical_name, category_id, created_by "
         "FROM app.user_merchants WHERE merchant_id = ?",
         [mid],
     ).fetchall()
-    assert rows == [("AMZN", "contains", "Amazon", "Shopping", "ai")]
+    assert rows == [("AMZN", "contains", "Amazon", "cat_shopping", "ai")]
 
     audit = _audit_rows_for(db, mid)
     assert len(audit) == 1
@@ -64,8 +57,6 @@ def test_insert_writes_merchant_and_audit_row(db: Database) -> None:
     assert actor == "mcp"
     assert parent is None
 
-    assert _metric("user_merchant.insert") - before_metric == 1.0
-
 
 def test_insert_records_parent_audit_id_when_supplied(db: Database) -> None:
     repo = UserMerchantsRepo(db)
@@ -73,8 +64,6 @@ def test_insert_records_parent_audit_id_when_supplied(db: Database) -> None:
         raw_pattern=None,
         match_type="oneOf",
         canonical_name="Costco",
-        category=None,
-        subcategory=None,
         category_id=None,
         created_by="ai",
         exemplars=[],
@@ -95,8 +84,6 @@ def _insert_oneof(repo: UserMerchantsRepo, name: str) -> str:
         raw_pattern=None,
         match_type="oneOf",
         canonical_name=name,
-        category=None,
-        subcategory=None,
         category_id=None,
         created_by="ai",
         exemplars=[],
@@ -155,8 +142,6 @@ def test_delete_and_delete_by_category_preserve_audited_before_images(
             raw_pattern=name,
             match_type="exact",
             canonical_name=name,
-            category="Shopping",
-            subcategory=None,
             category_id=category_id,
             created_by="user",
             exemplars=[],
@@ -198,8 +183,6 @@ def test_insert_rolls_back_when_audit_raises(db: Database) -> None:
             raw_pattern=None,
             match_type="oneOf",
             canonical_name="GhostMerchant",
-            category=None,
-            subcategory=None,
             category_id=None,
             created_by="ai",
             exemplars=[],

@@ -20,7 +20,7 @@ The standard registry exposes 50 tools. Each entry below is the tool's client-vi
 | [`gsheet_pull`](#gsheet_pull) | Pull one or all connections. | write, not idempotent, open world | at least `medium` |
 | [`identity_links_decide`](#identity_links_decide) | Atomically accept or reject account, merchant, and security identity link decisions. | write, destructive, idempotent | at least `medium` |
 | [`import_confirm`](#import_confirm) | Atomically consume an unchanged preview and import its file, then refresh derived tables (refresh=False defers it). | write, not idempotent | up to `critical` |
-| [`import_files`](#import_files) | Import one or more files. | write, not idempotent | at least `critical` |
+| [`import_files`](#import_files) | Import files. | write, not idempotent | at least `critical` |
 | [`import_inbox_sync`](#import_inbox_sync) | Synchronize the import inbox. | write, not idempotent | at least `critical` |
 | [`import_labels_set`](#import_labels_set) | Set labels on one import. | write, idempotent | at least `medium` |
 | [`import_preview`](#import_preview) | Persist an exact, expiring staged-import preview. | write, not idempotent | up to `critical` |
@@ -43,7 +43,7 @@ The standard registry exposes 50 tools. Each entry below is the tool's client-vi
 | [`sync_disconnect`](#sync_disconnect) | Disconnect one institution connection or clear profile-scoped sync credentials. | write, destructive, not idempotent, open world | at least `medium` |
 | [`sync_link`](#sync_link) | Start a hosted institution-link or nonblocking device-login session. | write, not idempotent, open world | at least `medium` |
 | [`sync_pull`](#sync_pull) | Pull connected financial data. | write, not idempotent, open world | at least `medium` |
-| [`sync_status`](#sync_status) | Read global health, one link session, or advance one device-login session. | write, idempotent, open world | up to `medium` |
+| [`sync_status`](#sync_status) | Read connection and encrypted delivery readiness, inspect one link session, or advance one device-login session. | write, idempotent, open world | up to `medium` |
 | [`system_audit`](#system_audit) | List recent audit events or operation history, or inspect one operation or parent audit event in detail. | read-only, idempotent | up to `high` |
 | [`system_audit_undo`](#system_audit_undo) | Undo one complete audited operation by operation_id. | write, idempotent | at least `low` |
 | [`system_status`](#system_status) | Return selected operator status sections. | write, idempotent | up to `critical` |
@@ -54,7 +54,7 @@ The standard registry exposes 50 tools. Each entry below is the tool's client-vi
 | [`transactions_categorize_assist`](#transactions_categorize_assist) | Fetch uncategorized transactions as PII-scrubbed records for LLM-assisted categorization. | read-only, idempotent | at least `medium` |
 | [`transactions_categorize_commit`](#transactions_categorize_commit) | Commit a caller-reviewed categorization batch to app.transaction_categories and app.user_merchants. | write, idempotent | at least `low` |
 | [`transactions_categorize_rules`](#transactions_categorize_rules) | Read active, inactive, or audit-backed historical categorization rules. | read-only, idempotent | at least `high` |
-| [`transactions_categorize_rules_set`](#transactions_categorize_rules_set) | Atomically declare categorization rules present, inactive, or absent. | write, destructive, idempotent | at least `low` |
+| [`transactions_categorize_rules_set`](#transactions_categorize_rules_set) | Atomically declare categorization rules present, inactive (switched off but kept), or absent (deleted for good). | write, destructive, idempotent | at least `low` |
 | [`transactions_categorize_run`](#transactions_categorize_run) | Run deterministic categorization engines or upgrade confident AI guesses to provider-native categories. | write, idempotent | at least `low` |
 | [`transactions_create`](#transactions_create) | Create manual transactions as a validated batch. | write, not idempotent | at least `low` |
 
@@ -67,15 +67,15 @@ Access: read-only, idempotent. Sensitivity: up to `critical`.
 | Parameter | Type | Default | Notes |
 |---|---|---|---|
 | `view` | one of `list`, `detail`, `summary`, `resolve` | `list` |  |
-| `account` | string |  |  |
+| `account` | string |  | Account name, handle or id |
 | `query` | string |  |  |
-| `include_closed` | boolean | `false` |  |
+| `include_archived` | boolean | `false` | Include archived items |
 | `limit` | integer | `100` | ≥ 1 |
 | `cursor` | string |  |  |
 
 ### accounts_balance_assert
 
-Declare a manual balance assertion present or absent for one resolved account and date. Present requires amount and upserts app.balance_assertions; absent forbids amount, requires exact payload-bound confirmation, and hard-deletes the assertion. Repeat an unchanged target state returns mutation_nothing_to_do. Reverse a mutation with system_audit_undo(operation_id=...). Amounts are positions in the currency named by summary.display_currency.
+Declare a manual balance assertion present or absent for one resolved account and date. Present requires amount and upserts app.balance_assertions; omitted notes keep the existing note and "" clears it. Absent forbids amount and notes, requires exact payload-bound confirmation, and hard-deletes the assertion. Repeat an unchanged target state returns mutation_nothing_to_do. Reverse a mutation with system_audit_undo(operation_id=...). Amounts are positions in the currency named by summary.display_currency.
 
 Access: write, destructive, idempotent. Sensitivity: at least `medium`.
 
@@ -85,6 +85,7 @@ Access: write, destructive, idempotent. Sensitivity: at least `medium`.
 | `as_of` | string |  | required; format date |
 | `state` | one of `present`, `absent` | `present` |  |
 | `amount` | integer or number |  |  |
+| `notes` | string |  |  |
 | `confirmation_token` | string |  |  |
 
 ### accounts_balances
@@ -96,9 +97,9 @@ Access: read-only, idempotent. Sensitivity: up to `high`.
 | Parameter | Type | Default | Notes |
 |---|---|---|---|
 | `view` | one of `latest`, `history`, `assertions`, `reconcile` | `latest` |  |
-| `account` | string |  |  |
-| `start` | string |  | format date |
-| `end` | string |  | format date |
+| `account` | string |  | Account name, handle or id |
+| `start` | string |  | format date; Start date YYYY-MM-DD, inclusive |
+| `end` | string |  | format date; End date YYYY-MM-DD, inclusive |
 | `as_of` | string |  | format date |
 | `threshold` | integer or number |  |  |
 | `limit` | integer | `100` | ≥ 1 |
@@ -351,7 +352,7 @@ Access: write, not idempotent. Sensitivity: up to `critical`.
 
 ### import_files
 
-Import one or more files. When a file's account identity is unresolved it imports nothing and returns account proposals whose source_account_key is masked; answer with account_bindings={ref: account or "new"}, where ref is a proposal's proposal_ref (@0 is the file's first source account), and name a new one with account_metadata={ref: {"account_name": ...}}. A completed import runs the refresh cascade, whose match step can reverse a transfer the user already accepted: `transfers_retired` counts those, and system_audit_undo(operation_id=...) restores them. PDFs needing AI help send nothing until the person consents: MoneyBin returns one consent_request, or prompts the person directly. Relay its risk_statement verbatim; only on a yes repeat with confirmation_token, which covers that request only. Consented PDFs return a preview_id for import_confirm.
+Import files. Unresolved accounts pause that file. Retry pending files with account_bindings_by_path={path: {proposal_ref: name, handle, id or "new"}}. Use each file's own refs (@0 is first), never last four. For one file use account_bindings={proposal_ref: choice} instead, optionally with account_metadata={proposal_ref: {"account_name": ...}} to name a new account. Refresh can reverse accepted transfers. `transfers_retired` counts them and system_audit_undo(operation_id=...) restores them. PDFs needing AI help send nothing until the person consents: MoneyBin returns one consent_request, or prompts the person directly. Relay its risk_statement verbatim; only on a yes repeat with confirmation_token, which covers that request only. Consented PDFs return a preview_id for import_confirm.
 
 Access: write, not idempotent. Sensitivity: at least `critical`.
 
@@ -363,6 +364,7 @@ Access: write, not idempotent. Sensitivity: at least `critical`.
 | `account_bindings` | object of string |  |  |
 | `account_metadata` | object of object of string |  |  |
 | `confirmation_token` | string |  |  |
+| `account_bindings_by_path` | object of object of string |  |  |
 
 ### import_inbox_sync
 
@@ -387,7 +389,7 @@ Access: write, idempotent. Sensitivity: at least `medium`.
 
 ### import_preview
 
-Persist an exact, expiring staged-import preview. For a tabular file, mapping={destination_field: source_column} corrects the detected column mapping — it merges onto the proposal rather than replacing it, so name only the fields to change. Destinations are transaction_date, description, and either amount or the debit_amount/credit_amount pair (never both shapes). A staged preview is immutable, so this is the only place to correct a mapping; import_confirm ratifies the preview unchanged. A PDF needing AI help first returns ai_assistance_required: nothing is sent until the person consents. Show them consent_request.risk_statement verbatim; only on a yes repeat with confirmation_token, which covers that request only. Only the account numbers, routing numbers and SSNs MoneyBin identified are redacted.
+Persist an exact, expiring staged-import preview. For a tabular file, mapping={destination_field: source_column} corrects only the fields it names. Destinations are transaction_date, description, and either amount or the debit_amount/credit_amount pair (never both shapes). sheet picks a workbook's sheet (see data.other_sheets), date_format is a strptime string, and number_format says how amounts are written. import_confirm ratifies the preview unchanged, so correct any of these here. A PDF needing AI help first returns ai_assistance_required: nothing is sent until the person consents. Show them consent_request.risk_statement verbatim; only on a yes repeat with confirmation_token, which covers that request only. Only the account numbers, routing numbers and SSNs MoneyBin identified are redacted. outcome, row_count and row_kind predict the import (in error.details on refusal).
 
 Access: write, not idempotent. Sensitivity: up to `critical`.
 
@@ -397,6 +399,9 @@ Access: write, not idempotent. Sensitivity: up to `critical`.
 | `mapping` | object of string |  |  |
 | `omit_fields` | array of string |  |  |
 | `confirmation_token` | string |  |  |
+| `sheet` | string |  |  |
+| `date_format` | string |  |  |
+| `number_format` | one of `us`, `european`, `swiss_french`, `zero_decimal` |  |  |
 
 ### import_revert
 
@@ -433,10 +438,12 @@ Access: read-only, idempotent. Sensitivity: up to `high`.
 | Parameter | Type | Default | Notes |
 |---|---|---|---|
 | `view` | one of `events`, `holdings`, `lots`, `gains`, `securities` | `holdings` |  |
-| `account` | string |  |  |
-| `security` | string |  |  |
-| `start` | string |  | format date |
-| `end` | string |  | format date |
+| `account` | string |  | Account name, handle or id |
+| `security` | string |  | Security ticker, CUSIP, ISIN, name or id |
+| `start` | string |  | format date; Start date YYYY-MM-DD, inclusive |
+| `end` | string |  | format date; End date YYYY-MM-DD, inclusive |
+| `type` | string |  |  |
+| `term` | one of `short`, `long` |  |  |
 | `open_only` | boolean |  |  |
 | `limit` | integer | `100` | ≥ 1 |
 | `cursor` | string |  |  |
@@ -706,7 +713,7 @@ Access: write, not idempotent, open world. Sensitivity: at least `medium`.
 
 ### sync_status
 
-Read global health, one link session, or advance one device-login session.
+Read connection and encrypted delivery readiness, inspect one link session, or advance one device-login session.
 
 Access: write, idempotent, open world. Sensitivity: up to `medium`.
 
@@ -741,7 +748,7 @@ Access: write, idempotent. Sensitivity: at least `low`.
 
 ### system_status
 
-Return selected operator status sections. Sections cover overview inventory, integrity doctor checks, categorization coverage, and export readiness. detail='full' deepens the doctor scan and includes auto-categorization health. overview.build names the version and commit this server is running; cite it before concluding that live behavior contradicts the code, because a long-lived process can predate the checkout.
+Return selected operator status sections. Sections cover overview inventory, integrity doctor checks, categorization coverage, and export readiness. detail='full' deepens the doctor scan and includes auto-categorization health. overview.profile names the profile this server is bound to and whether it holds sample, mixed or personal data; check it before writing or comparing with the CLI, whose active profile can differ. overview.build names the version and commit this server is running; cite it before concluding that live behavior contradicts the code, because a long-lived process can predate the checkout.
 
 Access: write, idempotent. Sensitivity: up to `critical`.
 
@@ -766,7 +773,7 @@ Access: read-only, idempotent. Sensitivity: up to `medium`.
 
 ### taxonomy_set
 
-Atomically declare category, merchant, and imported category-term target states. Categories are present, inactive, or absent; merchant mappings present or absent; imported terms (kind='source_category', listed by reviews(kind='source_categories')) present, mapped to a category that may be one the same batch creates, ignored, or absent. A changed term re-categorizes its transactions at once; results report categorized and recategorized. Terms are stored in app.category_source_map; every write is audited and undone with system_audit_undo(operation_id=...). The tool advertises maximum destructive risk and confirms only batches containing a resolved hard delete.
+Atomically declare category, merchant, and imported category-term target states. Categories are present, inactive, or absent; merchant mappings present (with merchant_id, edited in place: fields you omit are kept) or absent; imported terms (kind='source_category', listed by reviews(kind='source_categories')) present, mapped to a category that may be one the same batch creates, ignored, or absent. A changed term re-categorizes its transactions at once; results report categorized and recategorized. Terms are stored in app.category_source_map; every write is audited and undone with system_audit_undo(operation_id=...). The tool advertises maximum destructive risk and confirms only batches containing a resolved hard delete.
 
 Access: write, destructive, idempotent. Sensitivity: at least `low`.
 
@@ -800,8 +807,8 @@ Declare one merchant mapping's target state.
 | `kind` | `merchant` |  | required |
 | `state` | one of `present`, `absent` |  | required |
 | `merchant_id` | string |  | min length 1; max length 64; required when `state` is `absent` |
-| `raw_pattern` | string |  | min length 1; max length 500; required when `state` is `present`; forbidden when `state` is `absent` |
-| `canonical_name` | string |  | min length 1; max length 200; required when `state` is `present`; forbidden when `state` is `absent` |
+| `raw_pattern` | string |  | min length 1; max length 500; required unless `merchant_id` is set; forbidden when `state` is `absent` |
+| `canonical_name` | string |  | min length 1; max length 200; required unless `merchant_id` is set; forbidden when `state` is `absent` |
 | `match_type` | one of `exact`, `contains`, `regex` |  | forbidden when `state` is `absent` |
 | `category` | string |  | min length 1; max length 100; forbidden when `state` is `absent`; required when `subcategory` is set |
 | `subcategory` | string |  | min length 1; max length 100; forbidden when `state` is `absent` |
@@ -824,20 +831,21 @@ Declare one imported category term's mapping state.
 
 ### transactions
 
-Query operational transactions with exact cursor pagination. Filter by resolved account or merchant, date, category, amount, or text. Amounts use the accounting convention: negative = expense, positive = income; transfers exempt. Currency is named by summary.display_currency.
+Query operational transactions with exact cursor pagination. Filter by accounts or merchant (name or id), date, categories (exact top-level names), amount, text, or uncategorized (still needs a category). Amounts use the accounting convention: negative = expense, positive = income; transfers exempt. Currency is named by summary.display_currency.
 
 Access: read-only, idempotent. Sensitivity: at least `high`.
 
 | Parameter | Type | Default | Notes |
 |---|---|---|---|
-| `account` | string |  |  |
-| `start` | string |  | format date |
-| `end` | string |  | format date |
+| `accounts` | array of string |  | Account name, handle or id |
+| `start` | string |  | format date; Start date YYYY-MM-DD, inclusive |
+| `end` | string |  | format date; End date YYYY-MM-DD, inclusive |
 | `merchant` | string |  |  |
-| `category` | string |  |  |
-| `min_amount` | integer or number |  |  |
-| `max_amount` | integer or number |  |  |
+| `categories` | array of string |  |  |
+| `min_amount` | integer or number |  | Lowest signed amount, inclusive; expenses \< 0 |
+| `max_amount` | integer or number |  | Highest signed amount, inclusive; expenses \< 0 |
 | `text` | string |  |  |
+| `uncategorized` | boolean | `false` |  |
 | `limit` | integer | `100` | ≥ 1 |
 | `cursor` | string |  |  |
 
@@ -921,9 +929,10 @@ Access: read-only, idempotent. Sensitivity: at least `medium`.
 
 | Parameter | Type | Default | Notes |
 |---|---|---|---|
-| `limit` | integer |  | Max records to return. Defaults to assist_default_batch_size (100). |
-| `accounts` | array of string |  | Only transactions in these accounts, by name, handle or id. |
-| `date_range` | object of string |  | Dict with "start" and "end" keys (ISO date strings). |
+| `limit` | integer |  | ≥ 1; Max records to return. Defaults to assist_default_batch_size (100). |
+| `accounts` | array of string |  | Account name, handle or id |
+| `start` | string |  | format date; Start date YYYY-MM-DD, inclusive |
+| `end` | string |  | format date; End date YYYY-MM-DD, inclusive |
 
 ### transactions_categorize_commit
 
@@ -947,7 +956,7 @@ Access: read-only, idempotent. Sensitivity: at least `high`.
 
 ### transactions_categorize_rules_set
 
-Atomically declare categorization rules present, inactive, or absent. Present requires matcher, category, and priority; inactive and absent require rule_id and forbid replacement fields. The tool advertises its maximum destructive risk, but asks for exact payload-bound confirmation only before a present rule is hard-deleted. Rule removal is recoverable with system_audit_undo(operation_id=...). A target matching the same transactions as an active rule under a different category fails the whole batch with taxonomy_rule_conflict: nothing is written, and error.details.conflict_ids names each refusal for reviews(kind='rule_conflicts').
+Atomically declare categorization rules present, inactive (switched off but kept), or absent (deleted for good). Present requires matcher, category, and priority; inactive and absent require rule_id and forbid replacement fields. The tool advertises its maximum destructive risk, but asks for exact payload-bound confirmation only before a present rule is hard-deleted. Rule removal is recoverable with system_audit_undo(operation_id=...). A target matching the same transactions as an active rule under a different category fails the whole batch with taxonomy_rule_conflict: nothing is written, and error.details.conflict_ids names each refusal for reviews(kind='rule_conflicts').
 
 Access: write, destructive, idempotent. Sensitivity: at least `low`.
 

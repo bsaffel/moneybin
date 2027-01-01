@@ -13,6 +13,7 @@ from typer.testing import CliRunner
 from moneybin.cli.commands.transactions.categorize import app
 from moneybin.database import Database
 from tests.integration.conftest import make_secret_store as _make_secret_store
+from tests.moneybin.db_helpers import add_user_categories
 
 pytestmark = pytest.mark.integration
 
@@ -54,6 +55,7 @@ def _make_db(tmp_path: Path) -> tuple[Database, MagicMock]:
     """Create a seeded test database and return (db, secret_store)."""
     store = _make_secret_store()
     db = Database(tmp_path / "test.duckdb", secret_store=store, read_only=False)
+    add_user_categories(db, "Food", ("Food", "Coffee"))
     return db, store
 
 

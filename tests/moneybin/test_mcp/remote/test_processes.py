@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import select
 import signal
 import subprocess  # noqa: S404  # synthetic local children only
 import sys
@@ -204,6 +205,8 @@ def test_only_explicit_fds_are_inherited(tmp_path: Path) -> None:
 
 def test_owner_sigkill_does_not_release_surviving_child_lock(tmp_path: Path) -> None:
     state = tmp_path / "alpha"
+    read_gate, write_gate = os.pipe()
+    read_ready, write_ready = os.pipe()
     script = """
 import sys
 from pathlib import Path
@@ -211,42 +214,41 @@ from moneybin.services.remote_access.supervisor import ProfileOwnership
 from moneybin.mcp.remote.processes import OwnedProcess
 owner = ProfileOwnership(Path(sys.argv[1]))
 child = OwnedProcess.launch(owner, Path(sys.executable),
-    ['-c', 'import sys; sys.stdin.read()'], pass_fds=())
-print(child.process.pid, flush=True)
+    ['-c', 'import os,sys; os.write(int(sys.argv[2]),b"ready"); os.read(int(sys.argv[1]),1)', sys.argv[2], sys.argv[3]],
+    pass_fds=(int(sys.argv[2]),int(sys.argv[3])))
 sys.stdin.read()
 """
-    # The child must stay alive independently of the owner's standard streams.
-    script = script.replace(
-        "import sys; sys.stdin.read()", "import time; time.sleep(30)"
-    )
     owner = subprocess.Popen(  # noqa: S603  # fixed synthetic child program
-        [sys.executable, "-c", script, str(state)],
+        [sys.executable, "-c", script, str(state), str(read_gate), str(write_ready)],
+        pass_fds=(read_gate, write_ready),
         stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
     )
-    child_pid: int | None = None
+    os.close(read_gate)
+    os.close(write_ready)
     try:
-        assert owner.stdout is not None
-        child_pid = int(owner.stdout.readline())
+        assert select.select([read_ready], [], [], 5)[0]
+        assert os.read(read_ready, 5) == b"ready"
         owner.kill()
         owner.communicate(timeout=5)
+        assert owner.returncode == -signal.SIGKILL
         with pytest.raises(ProfileOwnershipError):
             ProfileOwnership(state)
     finally:
-        if child_pid is not None:
-            os.kill(child_pid, signal.SIGKILL)
+        os.close(write_gate)
         if owner.poll() is None:
             owner.kill()
-        owner.communicate(timeout=5)
+        try:
+            owner.communicate(timeout=5)
+            assert select.select([read_ready], [], [], 5)[0]
+            assert os.read(read_ready, 1) == b""
+        finally:
+            os.close(read_ready)
 
 
 def test_surviving_child_keeps_stable_profile_fence_after_owner_exit(
     tmp_path: Path,
 ) -> None:
-    import select
-
     profile = tmp_path / "profiles" / "alpha"
     profile.mkdir(mode=0o700, parents=True)
     state = tmp_path / "old-state"
@@ -261,7 +263,6 @@ owner = ProfileOwnership(Path(sys.argv[1]), profile_dir=Path(sys.argv[2]))
 child = OwnedProcess.launch(owner, Path(sys.executable),
     ['-c', 'import os,sys; os.write(int(sys.argv[2]),b"ready"); os.read(int(sys.argv[1]),1)', sys.argv[3], sys.argv[4]],
     pass_fds=(int(sys.argv[3]),int(sys.argv[4])))
-print(child.process.pid, flush=True)
 sys.stdin.read(1)
 os._exit(0)
 """
@@ -276,18 +277,14 @@ os._exit(0)
             str(write_ready),
         ],
         stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         pass_fds=(read_gate, write_ready),
         text=True,
     )
     os.close(read_gate)
     os.close(write_ready)
-    child_pid: int | None = None
     try:
-        assert parent.stdout is not None
         assert parent.stdin is not None
-        child_pid = int(parent.stdout.readline())
         assert select.select([read_ready], [], [], 5)[0]
         assert os.read(read_ready, 5) == b"ready"
         parent.stdin.write("x")
@@ -311,11 +308,6 @@ os._exit(0)
         if write_gate != -1:
             os.close(write_gate)
         os.close(read_ready)
-        if child_pid is not None:
-            try:
-                os.kill(child_pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
         if parent.poll() is None:
             parent.kill()
         parent.communicate(timeout=5)

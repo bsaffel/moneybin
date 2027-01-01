@@ -24,13 +24,8 @@ from moneybin.extractors.account_identity import (
     written_label,
 )
 from moneybin.extractors.institution_resolution import slug_for_institution_name
-from moneybin.extractors.pdf.identity import legacy_pdf_identifier_key
+from moneybin.extractors.pdf.identity import printed_identifier
 from moneybin.extractors.tabular.account_matching import AccountMatch, match_account
-from moneybin.metrics.observations import MetricObservations, record_observation
-from moneybin.metrics.registry import (
-    ACCOUNT_LINK_CONFIDENCE,
-    ACCOUNT_LINK_REVIEW_PENDING,
-)
 from moneybin.repositories.account_link_decisions_repo import AccountLinkDecisionsRepo
 from moneybin.repositories.account_links_repo import AccountLinksRepo
 from moneybin.repositories.account_name_reviews_repo import AccountNameReviewsRepo
@@ -42,14 +37,12 @@ from moneybin.services.account_resolution_types import (
 )
 from moneybin.services.ledger_overlap import fetch_ledger_spans, probe_ledger_overlap
 from moneybin.tables import (
-    ACCOUNT_LINK_DECISIONS,
     ACCOUNT_LINKS,
     ACCOUNT_NAMES,
     DIM_ACCOUNTS,
     INT_ACCOUNTS_MERGED,
     PLAID_ACCOUNTS,
     TABULAR_ACCOUNTS,
-    TABULAR_TRANSACTIONS,
 )
 from moneybin.utils import slugify
 
@@ -61,42 +54,6 @@ def new_account_id() -> str:
     while (account_id := uuid.uuid4().hex[:12]).isdigit():
         pass
     return account_id
-
-
-def refresh_account_link_pending_gauge(db: Database) -> None:
-    """Set ACCOUNT_LINK_REVIEW_PENDING from the live review-queue depth.
-
-    Called at the two sites that change the count: the resolver's candidate
-    pass (adds proposals) and ``AccountLinksService.set`` (accept/reject clears
-    them). Keeps the gauge honest in both directions rather than only counting
-    up. Counts DISTINCT provisional accounts — the review *unit* is the
-    provisional, not the raw decision row — so the gauge matches
-    ``AccountLinksService.count_pending`` and the queue users actually see.
-
-    Best-effort by construction. Two of its callers refresh this gauge in the
-    post-commit tail of an accepted merge, immediately before the rematch that
-    keeps that merge's newly co-resident duplicates from going unproposed
-    (``AccountLinksService.set`` and, on the batched path,
-    ``record_committed_outer_decisions``). Propagating a metrics failure there
-    would skip the rematch while the accept stayed committed — and an accepted
-    decision is refused on a retry, so the duplicates would wait for an
-    unrelated refresh with nothing reporting it. A stale gauge is the far
-    cheaper loss, so the gauge is what gives way.
-    """
-    try:
-        row = db.execute(
-            f"SELECT COUNT(DISTINCT provisional_account_id) "  # TableRef constant, no user input
-            f"FROM {ACCOUNT_LINK_DECISIONS.full_name} "
-            "WHERE status = 'pending' AND reversed_at IS NULL"
-        ).fetchone()
-        ACCOUNT_LINK_REVIEW_PENDING.set(int(row[0]) if row else 0)
-    except Exception as exc:  # telemetry must not abort its caller's tail
-        # Type, not message: this query names the profile database, so a DuckDB
-        # connection or encryption error can carry that path into the durable
-        # log.
-        logger.warning(
-            f"Could not refresh the account-link pending gauge: {type(exc).__name__}"
-        )
 
 
 def fetch_account_name(db: Database, account_id: str) -> str:
@@ -113,7 +70,7 @@ def fetch_account_names(db: Database, account_ids: Iterable[str]) -> dict[str, s
     return AccountNamesRepo(db).current_names(account_ids)
 
 
-def _institution_key(institution: str | None) -> str | None:
+def institution_key(institution: str | None) -> str | None:
     """Comparison key for an institution, canonical wherever the registry knows it.
 
     Both sides of every institution comparison pass through here. Sources carry
@@ -184,7 +141,7 @@ class _Candidate:
     """
 
     account_id: str
-    # "legacy_pdf_identity" | "institution_last4" | "name" |
+    # "institution_identifier" | "institution_last4" | "name" |
     # "institution_reissue" | "institution" | "fallback" — the last two are
     # the gate's last-resort pick-list.
     signal: str
@@ -232,14 +189,14 @@ def _retyped_reissue_candidates(
 
     ``label`` is the source's own, already cleaned by ``written_label``.
     """
-    target_inst = _institution_key(src.institution) if src.institution else None
+    target_inst = institution_key(src.institution) if src.institution else None
     if not target_inst:
         return []
     vetoed = [
         {"account_id": known.account_id, "account_name": known.name}
         for known in known_names
         if _last_fours_disagree(src.last_four, known.last_four)
-        and _institution_key(known.institution) == target_inst
+        and institution_key(known.institution) == target_inst
     ]
     if not vetoed:
         return []
@@ -271,20 +228,14 @@ class AccountResolver:
         *,
         actor: str = "system",
         include_unmaterialized_candidates: bool = False,
-        emit_metrics: bool = True,
-        observations: MetricObservations | None = None,
     ) -> None:
         """Bind the resolver to a database + audit actor for its link writes."""
         self._db = db
         self._actor = actor
         self._include_unmaterialized_candidates = include_unmaterialized_candidates
-        self._emit_metrics = emit_metrics
-        self._observations = observations
         self._links = AccountLinksRepo(db)
         self._decisions = AccountLinkDecisionsRepo(db)
-        self._names = AccountNamesRepo(
-            db, emit_metrics=emit_metrics, observations=observations
-        )
+        self._names = AccountNamesRepo(db)
         self._name_reviews = AccountNameReviewsRepo(db)
 
     def resolve(
@@ -302,16 +253,8 @@ class AccountResolver:
         composes succeed today, proving no enclosing transaction), so the
         composed writes pass in_outer_txn=True to join this one.
         """
-        if in_outer_txn:
+        with self._db.transaction(join=in_outer_txn):
             return self._run_ladder(src)
-        self._db.begin()
-        try:
-            result = self._run_ladder(src)
-        except BaseException:
-            self._db.rollback()
-            raise
-        self._db.commit()
-        return result
 
     def _name_new_account(self, src: SourceAccount, account_id: str) -> str:
         """Store the account's first name, in the transaction that mints it."""
@@ -323,10 +266,6 @@ class AccountResolver:
         )
         if ask:
             self._name_reviews.open(account_id, actor=self._actor, in_outer_txn=True)
-            if self._observations is not None:
-                self._observations.callback(self._name_reviews.refresh_pending_gauge)
-            elif self._emit_metrics:
-                self._name_reviews.refresh_pending_gauge()
         return name
 
     def _run_ladder(self, src: SourceAccount) -> ResolvedAccount:
@@ -415,20 +354,7 @@ class AccountResolver:
                 match_reason=cand.signal,
                 in_outer_txn=True,  # joins resolve()'s per-account transaction
             )
-            record_observation(
-                ACCOUNT_LINK_CONFIDENCE,
-                cand.confidence,
-                labels={},
-                emit_metrics=self._emit_metrics,
-                observations=self._observations,
-            )
             pending_ids.append(decision_id)
-        if self._observations is not None:
-            self._observations.callback(
-                lambda: refresh_account_link_pending_gauge(self._db)
-            )
-        elif self._emit_metrics:
-            refresh_account_link_pending_gauge(self._db)
         return ResolvedAccount(
             account_id=account_id,
             is_new=True,
@@ -652,6 +578,59 @@ class AccountResolver:
             for account_id, name in sorted(names)
             if account_id in accounts
         ]
+
+    def _linked_account_names(self, exclude_account_id: str) -> set[tuple[str, str]]:
+        """``(account_id, name)`` for every stored name of the other accounts.
+
+        An id is an account only through an accepted link, so a name left behind
+        by an undone import is not one.
+        """
+        rows = self._db.execute(
+            f"""
+            SELECT names.account_id, names.account_name
+            FROM {ACCOUNT_NAMES.full_name} AS names
+            WHERE names.account_id != ?
+              AND EXISTS (
+                  SELECT 1 FROM {ACCOUNT_LINKS.full_name} AS links
+                  WHERE links.account_id = names.account_id
+                    AND links.status = 'accepted'
+              )
+            """,  # TableRef constants + parameterized value
+            [exclude_account_id],
+        ).fetchall()
+        return {(str(row[0]), str(row[1])) for row in rows}
+
+    def name_matches_another_account(
+        self, src: SourceAccount, *, account_id: str
+    ) -> bool:
+        """Whether the source's own label resembles any account but ``account_id``.
+
+        For a caller about to bind without asking. ``propose`` cannot tell it:
+        the candidate pass stops at a shared institution and last four, before it
+        compares names. Broader than that pass's name rung: a last four that
+        disagrees does not excuse the match, because here doubt costs one question.
+        For the same reason it reads the stored names of accounts that core lacks
+        until the next refresh, which ``_known_names`` leaves out.
+        """
+        label = written_label(src.source_label)
+        if not label:
+            return False
+        others = self._linked_account_names(account_id)
+        try:
+            others |= {
+                (known.account_id, known.name)
+                for known in self._known_names(account_id)
+            }
+        except duckdb.CatalogException:
+            logger.debug("core.dim_accounts unavailable; comparing stored names only")
+        match = match_account(
+            label,
+            existing_accounts=[
+                {"account_id": other_id, "account_name": name}
+                for other_id, name in sorted(others)
+            ],
+        )
+        return match.matched or bool(match.candidates)
 
     def accepted_native_account_id(self, src: SourceAccount) -> str | None:
         """The canonical account this source's native key is already accepted onto.
@@ -1022,7 +1001,6 @@ class AccountResolver:
         empty set. Off by default so ``accounts_links_run`` isn't flooded with an
         all-accounts proposal for every provisional account.
         """
-        legacy_candidates = self._legacy_source_candidates(src, exclude_account_id)
         pending_candidates = (
             self._pending_pdf_candidates(src, exclude_account_id)
             if self._include_unmaterialized_candidates
@@ -1043,7 +1021,7 @@ class AccountResolver:
             if pending_candidates or any(
                 c.signal == "institution_last4" for c in last_four_candidates
             ):
-                return _dedupe_candidates(out, legacy_candidates)
+                return _dedupe_candidates(out)
             label = written_label(src.source_label)
             known_names = self._known_names(exclude_account_id) if label else []
             existing = [
@@ -1109,11 +1087,11 @@ class AccountResolver:
                 )
             if not out and fallback:
                 out = self._fallback_candidates(src, exclude_account_id)
-                return _dedupe_candidates(legacy_candidates, out)
-            return _dedupe_candidates(out, legacy_candidates)
+                return out
+            return _dedupe_candidates(out)
         except duckdb.CatalogException:
             logger.debug("core.dim_accounts unavailable; using raw candidates only")
-            return _dedupe_candidates(pending_candidates, legacy_candidates)
+            return pending_candidates
 
     def _last_four_candidates(
         self, src: SourceAccount, exclude_account_id: str
@@ -1140,7 +1118,7 @@ class AccountResolver:
 
         Match on ``institution_slug``, never ``institution_name``: the name is
         for display and the dim's per-field merge lets a later source win it
-        outright. Both sides go through ``_institution_key`` so the spellings a
+        outright. Both sides go through ``institution_key`` so the spellings a
         source happens to carry meet the registry's curated slug, and the
         comparison happens in Python because the two still differ in case. An
         institution that normalizes to nothing (all punctuation) reads as
@@ -1148,7 +1126,7 @@ class AccountResolver:
         """
         if not src.last_four:
             return []
-        target_inst = _institution_key(src.institution) if src.institution else None
+        target_inst = institution_key(src.institution) if src.institution else None
         rows = self._db.execute(
             f"SELECT account_id, institution_slug FROM {DIM_ACCOUNTS.full_name} "  # TableRef + parameterized values
             "WHERE last_four = ? AND account_id != ? ORDER BY account_id",
@@ -1156,7 +1134,7 @@ class AccountResolver:
         ).fetchall()
         candidates: list[_Candidate] = []
         for row in rows:
-            candidate_inst = _institution_key(str(row[1])) if row[1] else None
+            candidate_inst = institution_key(str(row[1])) if row[1] else None
             if target_inst and candidate_inst and target_inst != candidate_inst:
                 continue
             shared_institution = target_inst is not None and candidate_inst is not None
@@ -1273,7 +1251,7 @@ class AccountResolver:
                  AND links.ref_kind = 'source_native'
                  AND links.source_type = a.source_type
                  AND links.source_origin = a.source_origin
-                 AND links.ref_value = a.account_id
+                 AND links.ref_value = a.source_account_key
             )
             SELECT DISTINCT other.account_id
             FROM delivered AS own
@@ -1322,9 +1300,8 @@ class AccountResolver:
         """
         if src.source_type != "pdf" or not src.institution:
             return []
-        target_institution = _institution_key(src.institution)
-        legacy_key = src.legacy_source_account_key
-        if target_institution is None or (not src.last_four and not legacy_key):
+        target_institution = institution_key(src.institution)
+        if target_institution is None or not (src.last_four or src.printed_identifier):
             return []
         try:
             materialized_ids = {
@@ -1343,7 +1320,7 @@ class AccountResolver:
                 "ON link.status = 'accepted' AND link.ref_kind = 'source_native' "
                 "AND link.source_type = raw.source_type "
                 "AND link.source_origin = raw.source_origin "
-                "AND link.ref_value = raw.account_id "
+                "AND link.ref_value = raw.source_account_key "
                 "WHERE raw.source_type = 'pdf' AND link.account_id != ?",
                 [exclude_account_id],
             ).fetchall()
@@ -1355,7 +1332,7 @@ class AccountResolver:
                 str(account_id) in materialized_ids
                 or masked_number is None
                 or institution is None
-                or _institution_key(str(institution)) != target_institution
+                or institution_key(str(institution)) != target_institution
             ):
                 continue
             digits = "".join(
@@ -1367,16 +1344,10 @@ class AccountResolver:
                 signal = "institution_last4"
                 value = f"{target_institution}:{src.last_four}"
             else:
-                candidate_legacy_key = legacy_pdf_identifier_key(
-                    issuer=str(institution), identifier=str(masked_number)
-                )
-                if candidate_legacy_key != legacy_key:
+                if printed_identifier(str(masked_number)) != src.printed_identifier:
                     continue
-                # Keep the literal out of the decision payload. The exact
-                # issuer-scoped pre-document key is evidence only, never a
-                # source_native or full_number ref.
-                signal = "legacy_pdf_identity"
-                value = "legacy_pdf_identity"
+                # Keep the literal out of the decision payload.
+                signal = value = "institution_identifier"
             candidates.append(
                 _Candidate(
                     account_id=str(account_id),
@@ -1385,98 +1356,6 @@ class AccountResolver:
                     confidence=0.5,
                 )
             )
-        return _dedupe_candidates(candidates)
-
-    def _legacy_source_candidates(
-        self, src: SourceAccount, exclude_account_id: str
-    ) -> list[_Candidate]:
-        """Return superseded PDF native links as review-only evidence.
-
-        A historical tuple must be proven by raw account metadata or the same
-        source path. Filename aliases and suffixes are not account identity.
-        """
-        legacy_key = src.legacy_source_account_key
-        if not legacy_key or legacy_key == src.source_account_key:
-            return []
-        rows = self._db.execute(
-            f"SELECT account_id, source_origin, ref_value "  # TableRef + parameterized values
-            f"FROM {ACCOUNT_LINKS.full_name} "
-            "WHERE status = 'accepted' AND ref_kind = 'source_native' "
-            "AND source_type = ? ORDER BY account_id, source_origin, ref_value",
-            [src.source_type],
-        ).fetchall()
-        try:
-            identifier_refs = {
-                (str(row[0]), str(row[1]))
-                for row in self._db.execute(
-                    f"SELECT DISTINCT source_origin, account_id, "  # TableRef only
-                    f"account_number_masked FROM {TABULAR_ACCOUNTS.full_name} "
-                    "WHERE source_type = 'pdf' AND account_number_masked IS NOT NULL"
-                ).fetchall()
-                if legacy_pdf_identifier_key(issuer=str(row[0]), identifier=str(row[2]))
-                == str(row[1])
-            }
-        except duckdb.CatalogException:
-            identifier_refs = set()
-        try:
-            alias_refs = {
-                (str(row[0]), str(row[1]))
-                for row in self._db.execute(
-                    f"SELECT DISTINCT source_origin, account_id "  # TableRef only
-                    f"FROM {TABULAR_ACCOUNTS.full_name} "
-                    "WHERE source_type = 'pdf' AND account_number_masked IS NULL"
-                ).fetchall()
-            }
-        except duckdb.CatalogException:
-            alias_refs = set()
-        expected_origin = src.legacy_source_origin or src.source_origin
-        exact = [
-            row
-            for row in rows
-            if str(row[1]) == expected_origin
-            and str(row[2]) == legacy_key
-            and (
-                (str(row[1]), str(row[2])) in identifier_refs
-                or (
-                    src.legacy_source_account_key_is_filename_alias
-                    and (str(row[1]), str(row[2])) in alias_refs
-                )
-            )
-        ]
-        if src.source_type == "pdf":
-            try:
-                provenance_refs = (
-                    {
-                        (str(row[0]), str(row[1]))
-                        for row in self._db.execute(
-                            f"SELECT DISTINCT source_origin, account_id "  # TableRef + parameterized source path
-                            f"FROM {TABULAR_TRANSACTIONS.full_name} "
-                            "WHERE source_type = 'pdf' AND source_file = ?",
-                            [src.source_file],
-                        ).fetchall()
-                    }
-                    if src.source_file
-                    else set()
-                )
-            except duckdb.CatalogException:
-                provenance_refs = set()
-            historical = [
-                row
-                for row in rows
-                if row not in exact and (str(row[1]), str(row[2])) in provenance_refs
-            ]
-        else:
-            historical = []
-        candidates = [
-            _Candidate(
-                account_id=str(row[0]),
-                signal="legacy_pdf_identity",
-                value="legacy_pdf_identity",
-                confidence=0.5,
-            )
-            for row in [*exact, *historical]
-            if str(row[0]) != exclude_account_id
-        ]
         return _dedupe_candidates(candidates)
 
     def _reissue_candidates(
@@ -1497,7 +1376,7 @@ class AccountResolver:
         and low confidence — a reissue is proposed, never auto-merged, because a
         wrong silent merge is the hardest inference to notice and undo.
         """
-        target_inst = _institution_key(src.institution) if src.institution else None
+        target_inst = institution_key(src.institution) if src.institution else None
         if not target_inst or not src.last_four:
             return []
         rows = self._db.execute(
@@ -1519,7 +1398,7 @@ class AccountResolver:
                 confidence=0.3,
             )
             for r in rows
-            if r[1] and _institution_key(str(r[1])) == target_inst
+            if r[1] and institution_key(str(r[1])) == target_inst
         ][:_FALLBACK_CANDIDATE_CAP]
 
     def _fallback_candidates(
@@ -1561,7 +1440,7 @@ class AccountResolver:
             "WHERE account_id != ? ORDER BY institution_slug, account_id",
             [exclude_account_id],
         ).fetchall()
-        target_inst = _institution_key(src.institution) if src.institution else None
+        target_inst = institution_key(src.institution) if src.institution else None
         scoped: list[_Candidate] = []
         if target_inst:
             scoped = [
@@ -1572,7 +1451,7 @@ class AccountResolver:
                     confidence=0.2,
                 )
                 for r in rows
-                if r[1] and _institution_key(str(r[1])) == target_inst
+                if r[1] and institution_key(str(r[1])) == target_inst
             ]
             if scoped and not forced:
                 return scoped[:cap]

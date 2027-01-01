@@ -309,6 +309,20 @@ def test_stable_backend_collision_fails_closed(
     assert path.lstat().st_ino == inode
 
 
+def test_private_registration_retires_both_endpoints_after_shutdown(
+    tmp_path: Path,
+) -> None:
+    with ProfileOwnership(tmp_path / "registration") as owner:
+        provider = owner.backend_path("pocket.sock")
+        node = owner.endpoint_path("tailscale.sock")
+        for path in (provider, node):
+            bind_socket(path.parent, path.name)
+            owner.record_socket(path)
+        owner.retire_provider_socket()
+        assert not provider.exists() and not node.exists()
+        owner.assert_authority_bootstrap()
+
+
 def test_owned_stable_socket_is_removed_after_shutdown(tmp_path: Path) -> None:
     with ProfileOwnership(tmp_path / "alpha") as owner:
         path = owner.backend_path("mcp.sock")
@@ -626,7 +640,6 @@ from moneybin.services.remote_access.supervisor import ProfileOwnership
 state=Path(sys.argv[1])
 owner=ProfileOwnership.borrow(state,generation=sys.argv[2],lock_fd=int(sys.argv[3]))
 (state/'ready').touch()
-print(os.getpid(),flush=True)
 sys.stdin.readline()
 owner.close()
 (state/'closed').touch()
@@ -651,27 +664,21 @@ os._exit(0)
         stderr=subprocess.PIPE,
         text=True,
     )
-    worker_pid: int | None = None
     try:
-        assert original.stdout is not None and original.stdin is not None
-        worker_pid = int(original.stdout.readline())
         assert original.wait(timeout=5) == 0
+        assert (state / "ready").exists()
         with pytest.raises(ProfileOwnershipError):
             ProfileOwnership(state)
         runtime = list(state.glob("runtime-*"))
-        original.stdin.write("close\n")
-        original.stdin.flush()
-        assert original.stdout.read() == ""
+        stdout, _ = original.communicate(input="close\n", timeout=5)
+        assert stdout == ""
         assert (state / "closed").exists()
         assert len(runtime) == 1 and runtime[0].is_dir()
         with ProfileOwnership(state):
             pass
-        worker_pid = None
     finally:
         if original.poll() is None:
             original.kill()
-        if worker_pid is not None:
-            import signal
-
-            os.kill(worker_pid, signal.SIGKILL)
-        original.communicate(timeout=5)
+        if original.stdin is not None:
+            original.stdin.close()
+        original.wait(timeout=5)

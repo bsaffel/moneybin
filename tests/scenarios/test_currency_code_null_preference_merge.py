@@ -111,7 +111,7 @@ def _seed_ofx_twin(db: Database, *, account_id: str) -> None:
         OFX_ACCOUNTS.full_name,
         pl.DataFrame([
             {
-                "account_id": account_id,
+                "source_account_key": account_id,
                 "routing_number": None,
                 "account_type": "CHECKING",
                 "institution_org": "fixture",
@@ -128,7 +128,7 @@ def _seed_ofx_twin(db: Database, *, account_id: str) -> None:
         pl.DataFrame([
             {
                 "source_transaction_id": "ofx_currency_gap_001",
-                "account_id": account_id,
+                "source_account_key": account_id,
                 "transaction_type": "DEBIT",
                 "date_posted": datetime(2026, 6, 1, tzinfo=UTC),
                 "date_posted_source_date": date.fromisoformat(_DEDUP_DATE),

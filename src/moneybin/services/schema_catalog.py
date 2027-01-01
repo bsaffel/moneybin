@@ -20,6 +20,7 @@ from moneybin import error_codes
 from moneybin.database import Database, get_database
 from moneybin.errors import UserError
 from moneybin.privacy.sql_query import ALLOWED_QUERY_SCHEMAS
+from moneybin.sql.seed_view import seed_view_name
 from moneybin.tables import GSHEET_CONNECTIONS, IMPORT_LOG, INTERFACE_TABLES
 from moneybin.temporal import format_utc
 
@@ -234,7 +235,10 @@ EXAMPLES: dict[str, list[Example]] = {
         Example(
             question="Active budgets with their target amounts",
             sql="""
-                SELECT * FROM app.budgets ORDER BY category
+                SELECT dc.category, b.monthly_amount, b.start_month, b.end_month
+                FROM app.budgets AS b
+                JOIN core.dim_categories AS dc USING (category_id)
+                ORDER BY dc.category
             """,
         ),
     ],
@@ -267,10 +271,12 @@ EXAMPLES: dict[str, list[Example]] = {
             question="Split children of a parent transaction "
             "(substitute YOUR_TRANSACTION_ID)",
             sql="""
-                SELECT split_id, transaction_id, amount, category, subcategory, ord
-                FROM app.transaction_splits
-                WHERE transaction_id = 'YOUR_TRANSACTION_ID'
-                ORDER BY ord, split_id
+                SELECT s.split_id, s.transaction_id, s.amount, dc.category,
+                       dc.subcategory, s.ord
+                FROM app.transaction_splits AS s
+                LEFT JOIN core.dim_categories AS dc USING (category_id)
+                WHERE s.transaction_id = 'YOUR_TRANSACTION_ID'
+                ORDER BY s.ord, s.split_id
             """,
         ),
     ],
@@ -323,10 +329,12 @@ EXAMPLES: dict[str, list[Example]] = {
         Example(
             question="Active categorization rules",
             sql="""
-                SELECT rule_id, merchant_pattern, category, subcategory, priority
-                FROM app.categorization_rules
-                WHERE is_active
-                ORDER BY priority DESC
+                SELECT r.rule_id, r.merchant_pattern, dc.category,
+                       dc.subcategory, r.priority
+                FROM app.categorization_rules AS r
+                JOIN core.dim_categories AS dc USING (category_id)
+                WHERE r.is_active
+                ORDER BY r.priority
             """,
         ),
     ],
@@ -334,9 +342,11 @@ EXAMPLES: dict[str, list[Example]] = {
         Example(
             question="Per-transaction category assignments",
             sql="""
-                SELECT transaction_id, category, subcategory, categorized_by
-                FROM app.transaction_categories
-                ORDER BY categorized_at DESC
+                SELECT tc.transaction_id, dc.category, dc.subcategory,
+                       tc.categorized_by
+                FROM app.transaction_categories AS tc
+                JOIN core.dim_categories AS dc USING (category_id)
+                ORDER BY tc.categorized_at DESC
                 LIMIT 100
             """,
         ),
@@ -797,7 +807,7 @@ EXAMPLES: dict[str, list[Example]] = {
 _BEYOND_NOTE = (
     "The tables above are the curated query surface. sql_query also reads raw "
     "ingest (raw) and staging (prep) — use them only when the curated tables "
-    "cannot answer the question, and note they carry 68 column declarations "
+    "cannot answer the question, and note they carry 70 column declarations "
     "with every other value returned as stored, and that raw.pdf_* rows need "
     "the person's remembered PDF consent. Provenance (meta) and seed data "
     "(seeds) are not readable through this surface."
@@ -834,13 +844,8 @@ def _read_snapshot() -> Generator[Database]:
     listed as uncurated while its curated entry is already there.
     """
     with get_database(read_only=True) as db:
-        db.begin()
-        try:
+        with db.transaction():
             yield db
-            db.commit()
-        except BaseException:
-            db.rollback()
-            raise
 
 
 def build_schema_doc(
@@ -1126,7 +1131,7 @@ def _pdf_seed_views(db: Database) -> list[dict[str, Any]]:
 
     entries: list[dict[str, Any]] = []
     for (alias,) in aliases:
-        view_name = f"pdf_{alias}"
+        view_name = seed_view_name(alias)
         if view_name not in live_views:
             continue
         cols = db.execute(

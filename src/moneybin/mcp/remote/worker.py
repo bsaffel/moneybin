@@ -44,7 +44,11 @@ from moneybin.services.remote_access.control import (
     LocalControlServer,
     StatusRequest,
 )
-from moneybin.services.remote_access.launch_gate import persisted_disabled
+from moneybin.services.remote_access.launch_gate import (
+    launch_settings,
+    persisted_disabled,
+    validate_launch_fields,
+)
 from moneybin.services.remote_access.models import ProfileDeployment
 from moneybin.services.remote_access.state import RemoteStateStore
 from moneybin.services.remote_access.supervisor import ProfileOwnership
@@ -76,10 +80,12 @@ class WorkerSpec(BaseModel):
     deployment: ProfileDeployment
     config: RemoteMCPConfig
     database_path: Path
+    launch_fields: tuple[str, ...] = ()
     approved_redirect_uris: tuple[str, ...] = Field(min_length=1, max_length=32)
 
     @model_validator(mode="after")
     def _pinned(self) -> Self:
+        validate_launch_fields(self.launch_fields)
         if type(self.deployment) is not ProfileDeployment or not self.config.enabled:
             raise ValueError(_UNAVAILABLE)
         if (
@@ -127,7 +133,6 @@ class _WorkerLaunch(BaseModel):
     )
     spec: WorkerSpec
     moneybin_home: Path
-    enabled_from_process_env: bool
 
     @model_validator(mode="after")
     def _canonical_home(self) -> Self:
@@ -143,17 +148,19 @@ def _settings_for_launch(launch: _WorkerLaunch) -> MoneyBinSettings:
     """Load fresh sources at the admitted home without reentering the config lock."""
     try:
         os.environ["MONEYBIN_HOME"] = str(launch.moneybin_home)
-        if launch.enabled_from_process_env:
-            os.environ["MONEYBIN_MCP__REMOTE__ENABLED"] = "true"
-        else:
-            os.environ.pop("MONEYBIN_MCP__REMOTE__ENABLED", None)
+        os.environ.pop("MONEYBIN_MCP__REMOTE__ENABLED", None)
         spec = launch.spec
         profile_dir = canonical_profile_directory(
             launch.moneybin_home / "profiles" / spec.deployment.profile_id
         )
         if persisted_disabled(read_profile_config(profile_dir)):
             raise ValueError
-        selected = MoneyBinSettings(profile=spec.deployment.profile_id)
+        selected = launch_settings(
+            spec.deployment.profile_id,
+            spec.config,
+            spec.database_path,
+            spec.launch_fields,
+        )
         if (
             selected.profile != spec.deployment.profile_id
             or canonical_profile_directory(selected.profile_dir) != profile_dir
@@ -286,11 +293,11 @@ async def run_worker(
             owner.check()
             if stopping:
                 raise WorkerUnavailableError(_UNAVAILABLE)
+            issuer_base = spec.deployment.identity_issuer.rstrip("/")
             metadata = BoundedMetadataClient(
                 allowed_urls=(
-                    spec.deployment.identity_issuer
-                    + "/.well-known/openid-configuration",
-                    spec.deployment.identity_issuer + "/.well-known/jwks.json",
+                    issuer_base + "/.well-known/openid-configuration",
+                    issuer_base + "/.well-known/jwks.json",
                 ),
                 config=spec.config,
                 transport=PrivateIdentityTransport(
@@ -307,6 +314,7 @@ async def run_worker(
                 state,
                 authority,
                 approved_redirect_uris=spec.approved_redirect_uris,
+                signed_chatgpt=True,
                 metadata_client=metadata,
                 upstream_transport_factory=lambda: PrivateIdentityTransport(
                     deployment=spec.deployment,
@@ -323,6 +331,9 @@ async def run_worker(
                 database_path=spec.database_path,
                 session_healthy=session_healthy,
                 verified_connection=proxy.is_known_connection,
+                verified_assistant=lambda connection: proxy.is_known_connection(
+                    connection, require_verified_host=True
+                ),
                 generation=ownership.generation,
                 connection_catalog=proxy.connections,
                 begin_pairing=proxy.begin_pairing,
@@ -358,8 +369,8 @@ async def run_worker(
                 ownership.backend_path("control.sock"), control
             )
             await control_server.start()
-            ownership.record_socket(ownership.state_dir / "control.sock")
             cleanup.push_async_callback(control_server.close)
+            ownership.record_socket(ownership.state_dir / "control.sock")
             served = asyncio.create_task(server.serve())
             stopped = asyncio.create_task(stop.wait())
             tasks.append(stopped)

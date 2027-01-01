@@ -29,10 +29,10 @@ from moneybin.mcp.remote.context import remote_request_scope
 from moneybin.mcp.remote.egress import authorize_envelope
 from moneybin.mcp.tools.taxonomy import (
     _taxonomy_binding,  # pyright: ignore[reportPrivateUsage]  # exercise actual taxonomy binding
-    taxonomy_set_coarse,
+    taxonomy_set,
 )
 from moneybin.privacy.authorization import DISCLOSURE_POLICY_VERSION
-from moneybin.privacy.classified_envelope import classify
+from moneybin.privacy.classification import classify
 from moneybin.privacy.payloads.taxonomy import TaxonomySetPayload
 from moneybin.protocol.write_contracts import CategoryStateRequest
 from moneybin.repositories.user_categories_repo import UserCategoriesRepo
@@ -86,7 +86,9 @@ def _target(db: Database, state: State) -> CategoryStateTarget:
     create_core_tables(db)
     if state == "present":
         return CategoryStateTarget(state=state, category=_CATEGORY, force=False)
-    category_id = CategorizationService(db).create_category(_CATEGORY, actor="fixture")
+    category_id = CategorizationService(db).applier.create_category(
+        _CATEGORY, actor="fixture"
+    )
     return CategoryStateTarget(state=state, category_id=category_id, force=False)
 
 
@@ -217,7 +219,7 @@ async def test_taxonomy_confirmation_cannot_cross_remote_authority_generations(
     store, authority = remote_authority
     target = _target(db, "present")
     item = CategoryStateRequest(kind="category", state="present", category=_CATEGORY)
-    plan = CategorizationService(db).plan_taxonomy_targets([target])
+    plan = CategorizationService(db).applier.plan_taxonomy_targets([target])
     connection = make_connection(store.deployment)
     first = await authority.register_request(connection, "taxonomy.category.present")
     broker = ConfirmationBroker(ttl_seconds=300)
@@ -339,7 +341,7 @@ async def test_actual_taxonomy_success_recovery_metadata_crosses_strict_egress(
             side_effect=preopened_database,
         ),
     ):
-        response = await taxonomy_set_coarse(
+        response = await taxonomy_set(
             items=[
                 CategoryStateRequest(
                     kind="category", state="present", category=_CATEGORY

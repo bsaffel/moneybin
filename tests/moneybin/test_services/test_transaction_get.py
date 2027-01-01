@@ -3,18 +3,21 @@
 from __future__ import annotations
 
 from decimal import Decimal
+from typing import Any
 
 import pytest
 
+from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import UserError
+from moneybin.privacy.payloads.transactions import TransactionRow
 from moneybin.services.transaction_service import (
-    Transaction,
     TransactionGetResult,
     TransactionService,
 )
 from tests.moneybin.db_helpers import (
     create_core_tables_raw,
+    install_categories,
     link_dim_accounts,
     name_account,
 )
@@ -75,6 +78,26 @@ def txn_db(db: Database) -> Database:
     return db
 
 
+def _add_merchants(db: Database) -> None:
+    """Give both coffee rows one merchant and the rent row another."""
+    db.execute(
+        "UPDATE core.fct_transactions SET merchant_id = "
+        "CASE description WHEN 'Coffee Shop' THEN 'M1' WHEN 'Rent Payment' THEN 'M2' END"
+    )
+    db.execute(
+        """
+        CREATE OR REPLACE VIEW core.dim_merchants AS
+        SELECT
+            m.merchant_id, m.name AS raw_pattern, 'contains' AS match_type,
+            m.name AS canonical_name, NULL::VARCHAR AS category_id,
+            NULL::VARCHAR AS category, NULL::VARCHAR AS subcategory,
+            'test' AS created_by, []::VARCHAR[] AS exemplars,
+            CURRENT_TIMESTAMP AS created_at, CURRENT_TIMESTAMP AS updated_at
+        FROM (VALUES ('M1', 'Coffee Shop'), ('M2', 'Landlord')) AS m(merchant_id, name)
+        """
+    )
+
+
 class TestTransactionGet:
     """Tests for TransactionService.get()."""
 
@@ -88,7 +111,7 @@ class TestTransactionGet:
     def test_transaction_fields(self, txn_db: Database) -> None:
         result = TransactionService(txn_db).get()
         t = next(x for x in result.transactions if x.transaction_id == "T1")
-        assert isinstance(t, Transaction)
+        assert isinstance(t, TransactionRow)
         assert t.account_id == "A1"
         assert t.amount == Decimal("-50.00")
         assert t.description == "Coffee Shop"
@@ -146,6 +169,51 @@ class TestTransactionGet:
             assert t.category == "Food & Drink"
 
     @pytest.mark.unit
+    def test_valid_category_with_no_rows_in_the_period_is_an_empty_answer(
+        self, txn_db: Database
+    ) -> None:
+        result = TransactionService(txn_db).get(
+            categories=["Food & Drink"], date_from="2026-05-01"
+        )
+        assert result.transactions == []
+        assert result.total_count == 0
+
+    @pytest.mark.unit
+    def test_unknown_category_is_refused_with_a_suggestion(
+        self, txn_db: Database
+    ) -> None:
+        """One bad name rejects the whole repeated filter, and only it is named."""
+        with pytest.raises(UserError) as exc:
+            TransactionService(txn_db).get(categories=["Food & Drink", "Food & Drnik"])
+
+        error = exc.value
+        assert error.code == error_codes.TAXONOMY_CATEGORY_REFERENCE_NOT_FOUND
+        assert error.details == {
+            "close_matches": [{"category": "Food & Drink", "subcategory": None}]
+        }
+        # Typed text is unvetted, so it stays out of the logged message.
+        assert "Drnik" not in error.message
+        assert "'Food & Drnik'" in (error.hint or "")
+        assert "'Food & Drink'" not in (error.hint or "")
+
+    @pytest.mark.unit
+    def test_inactive_category_is_still_a_valid_filter(self, txn_db: Database) -> None:
+        install_categories(txn_db, ("Hobbies", None, False))
+        result = TransactionService(txn_db).get(categories=["Hobbies"])
+        assert result.transactions == []
+
+    @pytest.mark.unit
+    def test_subcategory_given_as_category_names_its_parent(
+        self, txn_db: Database
+    ) -> None:
+        install_categories(
+            txn_db, ("Food & Drink", None, True), ("Food & Drink", "Groceries", True)
+        )
+        with pytest.raises(UserError) as exc:
+            TransactionService(txn_db).get(categories=["Groceries"])
+        assert "Food & Drink / Groceries" in exc.value.message
+
+    @pytest.mark.unit
     def test_filter_uncategorized_only(self, txn_db: Database) -> None:
         result = TransactionService(txn_db).get(uncategorized_only=True)
         assert len(result.transactions) == 2
@@ -176,6 +244,43 @@ class TestTransactionGet:
     def test_multi_account_filter(self, txn_db: Database) -> None:
         result = TransactionService(txn_db).get(accounts=["A1", "A2"])
         assert len(result.transactions) == 4
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize("reference", ["coffee shop", "M1"])
+    def test_filter_by_merchant_name_or_id(
+        self, txn_db: Database, reference: str
+    ) -> None:
+        _add_merchants(txn_db)
+        result = TransactionService(txn_db).get(merchant=reference)
+        assert [t.transaction_id for t in result.transactions] == ["T1", "T3"]
+
+    @pytest.mark.unit
+    def test_unknown_merchant_is_rejected(self, txn_db: Database) -> None:
+        _add_merchants(txn_db)
+        with pytest.raises(UserError) as exc:
+            TransactionService(txn_db).get(merchant="Nowhere")
+        assert exc.value.code == error_codes.ENTITY_REFERENCE_NOT_FOUND
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize(
+        ("filters", "code"),
+        [
+            (
+                {"date_from": "2026-04-02", "date_to": "2026-04-01"},
+                error_codes.TRANSACTION_DATE_RANGE_INVALID,
+            ),
+            (
+                {"amount_min": Decimal("1"), "amount_max": Decimal("0")},
+                error_codes.TRANSACTION_AMOUNT_RANGE_INVALID,
+            ),
+        ],
+    )
+    def test_a_range_nothing_can_match_is_refused(
+        self, txn_db: Database, filters: dict[str, Any], code: str
+    ) -> None:
+        with pytest.raises(UserError) as exc:
+            TransactionService(txn_db).get(**filters)
+        assert exc.value.code == code
 
     @pytest.mark.unit
     def test_unresolvable_account_is_rejected(self, txn_db: Database) -> None:
@@ -275,7 +380,7 @@ class TestTransactionGet:
         service = TransactionService(txn_db)
         first = service.get(limit=2)
 
-        with pytest.raises(ValueError, match="invalid cursor"):
+        with pytest.raises(UserError, match="different request"):
             service.get(limit=2, cursor=first.next_cursor, accounts=["A1"])
 
     @pytest.mark.unit
@@ -308,7 +413,7 @@ class TestTransactionGet:
 
     @pytest.mark.unit
     def test_malformed_cursor_raises(self, txn_db: Database) -> None:
-        with pytest.raises(ValueError, match="invalid cursor"):
+        with pytest.raises(UserError, match="Invalid pagination cursor"):
             TransactionService(txn_db).get(cursor="not-valid-base64!!!")
 
     @pytest.mark.unit
@@ -319,7 +424,7 @@ class TestTransactionGet:
         import base64
 
         stale = base64.b64encode(b"2").decode()
-        with pytest.raises(ValueError, match="invalid cursor"):
+        with pytest.raises(UserError, match="Invalid pagination cursor"):
             TransactionService(txn_db).get(limit=2, cursor=stale)
 
     @pytest.mark.unit
@@ -347,29 +452,20 @@ class TestTransactionGet:
         """
         from moneybin.protocol.pagination import encode_keyset_cursor
         from moneybin.services.transaction_service import (
-            _TRANSACTION_LIST_CURSOR,  # pyright: ignore[reportPrivateUsage]
+            TRANSACTION_CURSOR,
         )
 
         service = TransactionService(txn_db)
-        scope = service._get_cursor_scope(  # pyright: ignore[reportPrivateUsage]
-            accounts=None,
-            date_from=None,
-            date_to=None,
-            categories=None,
-            amount_min=None,
-            amount_max=None,
-            description=None,
-            uncategorized_only=False,
-        )
+        scope = service._get_cursor_scope()  # pyright: ignore[reportPrivateUsage]
         forged = encode_keyset_cursor(
-            namespace=_TRANSACTION_LIST_CURSOR,
+            namespace=TRANSACTION_CURSOR,
             scope=scope,
             snapshot=snapshot,  # type: ignore[arg-type]
             after=after,  # type: ignore[arg-type]
             total=4,
         )
 
-        with pytest.raises(ValueError, match="invalid cursor"):
+        with pytest.raises(UserError, match="Invalid pagination cursor"):
             service.get(limit=2, cursor=forged)
 
     @pytest.mark.unit
@@ -389,22 +485,13 @@ class TestTransactionGet:
             encode_keyset_cursor,
         )
         from moneybin.services.transaction_service import (
-            _TRANSACTION_LIST_CURSOR,  # pyright: ignore[reportPrivateUsage]
+            TRANSACTION_CURSOR,
         )
 
         service = TransactionService(txn_db)
-        scope = service._get_cursor_scope(  # pyright: ignore[reportPrivateUsage]
-            accounts=None,
-            date_from=None,
-            date_to=None,
-            categories=None,
-            amount_min=None,
-            amount_max=None,
-            description=None,
-            uncategorized_only=False,
-        )
+        scope = service._get_cursor_scope()  # pyright: ignore[reportPrivateUsage]
         basic_form = encode_keyset_cursor(
-            namespace=_TRANSACTION_LIST_CURSOR,
+            namespace=TRANSACTION_CURSOR,
             scope=scope,
             snapshot=("20260415", "T2"),
             after=("20260415", "T2"),
@@ -416,7 +503,7 @@ class TestTransactionGet:
         assert result.next_cursor is not None
         continuation = decode_keyset_cursor(
             result.next_cursor,
-            namespace=_TRANSACTION_LIST_CURSOR,
+            namespace=TRANSACTION_CURSOR,
             scope=scope,
         )
         assert continuation.snapshot == ("2026-04-15", "T2")
@@ -437,32 +524,23 @@ class TestTransactionGet:
         """
         from moneybin.protocol.pagination import encode_keyset_cursor
         from moneybin.services.transaction_service import (
-            _TRANSACTION_LIST_CURSOR,  # pyright: ignore[reportPrivateUsage]
+            TRANSACTION_CURSOR,
         )
 
         service = TransactionService(txn_db)
-        scope = service._get_cursor_scope(  # pyright: ignore[reportPrivateUsage]
-            accounts=None,
-            date_from=None,
-            date_to=None,
-            categories=None,
-            amount_min=None,
-            amount_max=None,
-            description=None,
-            uncategorized_only=False,
-        )
+        scope = service._get_cursor_scope()  # pyright: ignore[reportPrivateUsage]
         # Rows sort transaction_date DESC, transaction_id ASC: T2, T1, T3, T4.
         # Swapping a real page-two cursor's two keys puts `after` (T2, newer)
         # ahead of `snapshot` (T1) instead of behind it.
         forged = encode_keyset_cursor(
-            namespace=_TRANSACTION_LIST_CURSOR,
+            namespace=TRANSACTION_CURSOR,
             scope=scope,
             snapshot=("2026-04-10", "T1"),
             after=("2026-04-15", "T2"),
             total=4,
         )
 
-        with pytest.raises(ValueError, match="invalid cursor"):
+        with pytest.raises(UserError, match="Invalid pagination cursor"):
             service.get(limit=2, cursor=forged)
 
     @pytest.mark.unit

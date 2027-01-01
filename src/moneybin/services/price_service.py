@@ -29,7 +29,6 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, NoReturn, Protocol
 
 import duckdb
-import polars as pl
 
 from moneybin import error_codes
 from moneybin.connectors.prices.errors import PriceFeedError
@@ -39,12 +38,13 @@ from moneybin.connectors.prices.protocol import (
     SecurityRef,
 )
 from moneybin.errors import UserError
-from moneybin.metrics.registry import (
-    PRICE_REFRESH_DURATION_SECONDS,
-    PRICE_REFRESH_SECURITIES_TOTAL,
-    PRICE_ROWS_WRITTEN_TOTAL,
-)
 from moneybin.price_sources import price_source, source_for_security_type
+from moneybin.privacy.payloads.investments import (
+    InvestmentFailedSourceEntry,
+    InvestmentPriceRow,
+    InvestmentPricesPayload,
+    InvestmentUnpricedEntry,
+)
 from moneybin.repositories.security_link_decisions_repo import (
     SecurityLinkDecisionsRepo,
 )
@@ -52,7 +52,6 @@ from moneybin.repositories.security_links_repo import SecurityLinksRepo
 from moneybin.repositories.security_price_repo import SecurityPriceRepo
 from moneybin.services._validators import validate_currency_code, validate_note_text
 from moneybin.tables import (
-    AUDIT_LOG,
     DIM_HOLDINGS,
     FCT_SECURITY_PRICES,
     SECURITIES,
@@ -137,7 +136,7 @@ _CORPORATE_SUFFIXES = frozenset({
 
 # How far back a pull reaches when the caller names no window. Four days absorbs
 # a weekend plus a holiday, which is what an incremental refresh needs; a deeper
-# backfill is an explicit `since`, never a silent default that re-requests years
+# backfill is an explicit `date_from`, never a silent default that re-requests years
 # of history on every sync.
 _DEFAULT_LOOKBACK_DAYS = 4
 
@@ -162,28 +161,12 @@ PRICE_WHOLE_DIGITS = PRICE_PRECISION - PRICE_SCALE
 PRICE_QUANTUM = Decimal(1).scaleb(-PRICE_SCALE)
 MAX_STORED_PRICE = Decimal(10) ** PRICE_WHOLE_DIGITS - PRICE_QUANTUM
 
-_RAW_PRICE_SCHEMA = {
-    "provider_security_key": pl.Utf8,
-    "price_date": pl.Date,
-    "quote_currency": pl.Utf8,
-    "source_type": pl.Utf8,
-    "source_origin": pl.Utf8,
-    "close": pl.Decimal(PRICE_PRECISION, PRICE_SCALE),
-    "price_basis": pl.Utf8,
-}
-
 # app.security_links.reversed_by is a closed vocabulary ('auto' | 'user' |
 # 'system'). A reversal this service performs to retire a binding whose catalog
 # value moved is machine bookkeeping, so it records 'auto' — and must stay
 # distinguishable from 'user', which is a judgement about the pairing that a
 # later pull must not silently overturn.
 _AUTO_REVERSAL = "auto"
-
-# The audit action a `system audit undo` of a feed-key binding leaves behind.
-# BaseRepo.undo_event names an undo "<original action>.undo" and carries the
-# deleted row in its before_value, which is the only surviving record that the
-# binding existed — undoing an INSERT removes the app.security_links row itself.
-_LINK_INSERT_UNDO = "security_link.insert.undo"
 
 
 @dataclass(frozen=True, slots=True)
@@ -200,41 +183,6 @@ class HeldSecurity:
 
 
 @dataclass(frozen=True, slots=True)
-class PriceRow:
-    """One resolved price from core.fct_security_prices."""
-
-    price_date: date
-    quote_currency: str
-    close: Decimal
-    source_type: str
-    price_basis: str
-
-
-@dataclass(frozen=True, slots=True)
-class PricesResult:
-    """The resolved series for one security, newest first."""
-
-    security_id: str
-    rows: tuple[PriceRow, ...]
-
-
-@dataclass(frozen=True, slots=True)
-class UnpricedSecurity:
-    """A held security no observation was stored for, and why."""
-
-    security_id: str
-    reason: str
-
-
-@dataclass(frozen=True, slots=True)
-class FailedSource:
-    """One price source that failed as a whole, and the message to act on."""
-
-    source_type: str
-    message: str
-
-
-@dataclass(frozen=True, slots=True)
 class PullResult:
     """What one refresh did. Partial success is the normal outcome."""
 
@@ -242,8 +190,8 @@ class PullResult:
     observations: int
     securities_priced: int
     queued_for_review: int
-    unpriced: tuple[UnpricedSecurity, ...]
-    failed_sources: tuple[FailedSource, ...] = ()
+    unpriced: tuple[InvestmentUnpricedEntry, ...]
+    failed_sources: tuple[InvestmentFailedSourceEntry, ...] = ()
 
 
 class _PriceAdapter(Protocol):
@@ -375,7 +323,7 @@ class PriceService:
         self,
         *,
         security_ids: Sequence[str] | None = None,
-        since: date | None = None,
+        date_from: date | None = None,
     ) -> PullResult:
         """Refresh stored prices for held securities over the requested window."""
         # Never today. raw.security_prices is append-only with on_conflict="ignore"
@@ -389,21 +337,21 @@ class PriceService:
         # providers agree on the newest date a pull can produce — which
         # investment_price_disagreement compares them on.
         end = self._today - timedelta(days=1)
-        if since is not None and since > end:
+        if date_from is not None and date_from > end:
             # An inverted window is a usage error, and every provider expresses it
             # as something else: Tiingo is handed start > end, CoinGecko matches no
             # observation at all, and both come back as "this security could not be
             # priced". The user reads a feed outage where they mistyped a date. Refuse
             # before the first request so no quota answers the question either.
             raise UserError(
-                f"--since {since.isoformat()} is after the last complete day. "
+                f"--from {date_from.isoformat()} is after the last complete day. "
                 f"A pull never requests today's in-progress close, so the newest "
                 f"date it can return is {end.isoformat()}.",
                 code=error_codes.INVESTMENT_DATE_RANGE_INVALID,
             )
-        start = since or end - timedelta(days=_DEFAULT_LOOKBACK_DAYS)
+        start = date_from or end - timedelta(days=_DEFAULT_LOOKBACK_DAYS)
         held = self.held_securities(security_ids)
-        unpriced: list[UnpricedSecurity] = []
+        unpriced: list[InvestmentUnpricedEntry] = []
         queued = 0
         by_source: dict[str, list[tuple[HeldSecurity, str]]] = {}
         # Sources whose key derivation hit a whole-batch condition, keyed to the
@@ -414,22 +362,16 @@ class PriceService:
             source_type, adapter = self._route(security)
             if adapter is None:
                 unpriced.append(
-                    UnpricedSecurity(security.security_id, "no_price_source")
+                    InvestmentUnpricedEntry(security.security_id, "no_price_source")
                 )
-                PRICE_REFRESH_SECURITIES_TOTAL.labels(
-                    source_type=source_type, outcome="skipped"
-                ).inc()
                 continue
             if source_type in derivation_failures:
                 # Already answered for this source. Asking again buys the same
                 # error and spends another request — and on a rate limit, deepens
                 # the very limit that caused it.
                 unpriced.append(
-                    UnpricedSecurity(security.security_id, "price_feed_error")
+                    InvestmentUnpricedEntry(security.security_id, "price_feed_error")
                 )
-                PRICE_REFRESH_SECURITIES_TOTAL.labels(
-                    source_type=source_type, outcome="failed"
-                ).inc()
                 continue
             try:
                 derivation = self._feed_key(security, source_type, adapter)
@@ -448,25 +390,21 @@ class PriceService:
                 )
                 derivation_failures[source_type] = str(exc)
                 unpriced.append(
-                    UnpricedSecurity(security.security_id, "price_feed_error")
+                    InvestmentUnpricedEntry(security.security_id, "price_feed_error")
                 )
-                PRICE_REFRESH_SECURITIES_TOTAL.labels(
-                    source_type=source_type, outcome="failed"
-                ).inc()
                 continue
             if derivation.ref_value is None:
-                PRICE_REFRESH_SECURITIES_TOTAL.labels(
-                    source_type=source_type, outcome="skipped"
-                ).inc()
                 if derivation.review_reason is not None:
                     if self._queue_review(security, source_type, derivation):
                         queued += 1
                     unpriced.append(
-                        UnpricedSecurity(security.security_id, "queued_for_review")
+                        InvestmentUnpricedEntry(
+                            security.security_id, "queued_for_review"
+                        )
                     )
                 else:
                     unpriced.append(
-                        UnpricedSecurity(
+                        InvestmentUnpricedEntry(
                             security.security_id,
                             derivation.unpriced_reason or "no_feed_key",
                         )
@@ -479,7 +417,7 @@ class PriceService:
 
         observations: list[PriceObservation] = []
         priced_keys: set[tuple[str, str]] = set()
-        failed_sources: list[FailedSource] = []
+        failed_sources: list[InvestmentFailedSourceEntry] = []
         for source_type, entries in by_source.items():
             adapter = self._adapter_for(source_type)
             if adapter is None:  # pragma: no cover — routed above
@@ -491,10 +429,7 @@ class PriceService:
                 for sec, key in entries
             ]
             try:
-                with PRICE_REFRESH_DURATION_SECONDS.labels(
-                    source_type=source_type
-                ).time():
-                    result = adapter.fetch(refs, start, end)
+                result = adapter.fetch(refs, start, end)
             except PriceFeedError as exc:
                 # A whole-batch condition — an absent credential, a rate limit, an
                 # unreachable host. By construction it says nothing about any
@@ -507,14 +442,13 @@ class PriceService:
                     f"{source_type} price fetch failed for {len(refs)} "
                     f"securities ({type(exc).__name__}) — other sources continue"
                 )
-                failed_sources.append(FailedSource(source_type, str(exc)))
+                failed_sources.append(
+                    InvestmentFailedSourceEntry(source_type, str(exc))
+                )
                 for sec, _key in entries:
                     unpriced.append(
-                        UnpricedSecurity(sec.security_id, "price_feed_error")
+                        InvestmentUnpricedEntry(sec.security_id, "price_feed_error")
                     )
-                    PRICE_REFRESH_SECURITIES_TOTAL.labels(
-                        source_type=source_type, outcome="failed"
-                    ).inc()
                 continue
             # Both halves of what DECIMAL(28,10) cannot hold, checked here so one
             # unrepresentable quote costs one security instead of the batch.
@@ -545,28 +479,19 @@ class PriceService:
             for sec, key in entries:
                 priced = (source_type, key) in priced_keys
                 if key in failed:
-                    unpriced.append(UnpricedSecurity(sec.security_id, failed[key]))
+                    unpriced.append(
+                        InvestmentUnpricedEntry(sec.security_id, failed[key])
+                    )
                 elif key in unstorable and not priced:
-                    unpriced.append(UnpricedSecurity(sec.security_id, unstorable[key]))
-                # Exhaustive and disjoint over the fetched set: a security the
-                # adapter answered for neither way returned no data without
-                # calling it an error, which is a skip, not a failure.
-                outcome = (
-                    "failed"
-                    if key in failed or (key in unstorable and not priced)
-                    else "written"
-                    if priced
-                    else "skipped"
-                )
-                PRICE_REFRESH_SECURITIES_TOTAL.labels(
-                    source_type=source_type, outcome=outcome
-                ).inc()
+                    unpriced.append(
+                        InvestmentUnpricedEntry(sec.security_id, unstorable[key])
+                    )
 
         # A source can fail at derivation, at fetch, or both. Report it once,
         # preferring the fetch message already collected: contained failures are
         # only useful if the remedy still reaches the user.
         failed_sources.extend(
-            FailedSource(source_type, message)
+            InvestmentFailedSourceEntry(source_type, message)
             for source_type, message in derivation_failures.items()
             if all(failed.source_type != source_type for failed in failed_sources)
         )
@@ -820,9 +745,10 @@ class PriceService:
         self,
         security_id: str,
         *,
-        since: date | None = None,
+        date_from: date | None = None,
+        date_to: date | None = None,
         source_type: str | None = None,
-    ) -> PricesResult:
+    ) -> InvestmentPricesPayload:
         """The resolved series for one security, newest first.
 
         Reads ``core.fct_security_prices`` rather than ``raw``: the question a user
@@ -831,9 +757,12 @@ class PriceService:
         """
         clauses = ["security_id = ?"]
         params: list[object] = [security_id]
-        if since is not None:
+        if date_from is not None:
             clauses.append("price_date >= ?")
-            params.append(since)
+            params.append(date_from)
+        if date_to is not None:
+            clauses.append("price_date <= ?")
+            params.append(date_to)
         if source_type is not None:
             clauses.append("source_type = ?")
             params.append(source_type)
@@ -849,11 +778,11 @@ class PriceService:
             logger.warning(
                 "core.fct_security_prices is absent — run 'moneybin refresh'"
             )
-            return PricesResult(security_id=security_id, rows=())
-        return PricesResult(
+            return InvestmentPricesPayload(security_id=security_id, rows=[])
+        return InvestmentPricesPayload(
             security_id=security_id,
-            rows=tuple(
-                PriceRow(
+            rows=[
+                InvestmentPriceRow(
                     price_date=row[0],
                     quote_currency=str(row[1]),
                     close=row[2],
@@ -861,7 +790,7 @@ class PriceService:
                     price_basis=str(row[4]),
                 )
                 for row in rows
-            ),
+            ],
         )
 
     # --------------------------- key derivation ---------------------------
@@ -869,9 +798,7 @@ class PriceService:
     def _route(self, security: HeldSecurity) -> tuple[str, _PriceAdapter | None]:
         """Which provider prices this security type, per the registry.
 
-        The returned ``source_type`` labels the outcome even when no adapter
-        answers, so a skip is counted under a real source rather than a
-        synthetic bucket the metric's other rows never use.
+        The ``source_type`` comes back even when no adapter answers.
         """
         source = source_for_security_type(security.security_type)
         if source is None:
@@ -923,8 +850,13 @@ class PriceService:
             # Kept so this dispatch stays exhaustive if that upstream call moves.
             _no_derivation(source_type)
 
-        if derivation.ref_value is not None and self._was_reversed_by_user(
-            security.security_id, ref_kind, source_type, derivation.ref_value
+        if derivation.ref_value is not None and self._links.was_undone(
+            security.security_id,
+            {
+                "ref_kind": ref_kind,
+                "source_type": source_type,
+                "ref_value": derivation.ref_value,
+            },
         ):
             # The user reversed exactly this binding. Re-deriving reaches the same
             # conclusion from the same inputs, so re-binding silently would undo
@@ -1122,52 +1054,6 @@ class PriceService:
             link_id=str(row[0]), reversed_by=_AUTO_REVERSAL, actor=self._actor
         )
 
-    def _was_reversed_by_user(
-        self, security_id: str, ref_kind: str, source_type: str, ref_value: str
-    ) -> bool:
-        """Whether the user undid this exact binding.
-
-        Scoped to the identical ``ref_value``: a derivation that now produces a
-        *different* key is new information and may still bind.
-
-        Two mechanisms, because undoing a binding leaves two different traces.
-        ``system audit undo`` — the path a user has today — DELETEs the row, so
-        nothing survives in ``app.security_links`` and the audit log is the only
-        record. ``SecurityLinksRepo.reverse`` leaves a ``reversed`` row instead;
-        no surface calls it on a feed key yet, so that arm is checked for the
-        surfaces that will. Reversals this service made itself record ``auto``
-        and are excluded — retiring a binding whose catalog value moved is
-        bookkeeping, not a judgement about the pairing.
-        """
-        try:
-            reversed_row = self._db.execute(
-                f"SELECT 1 FROM {SECURITY_LINKS.full_name} "  # TableRef constant
-                "WHERE status = 'reversed' AND security_id = ? AND ref_kind = ? "
-                "AND source_type = ? AND ref_value = ? "
-                "AND reversed_by IS DISTINCT FROM ? LIMIT 1",
-                [security_id, ref_kind, source_type, ref_value, _AUTO_REVERSAL],
-            ).fetchone()
-            if reversed_row is not None:
-                return True
-            undone = self._db.execute(
-                f"SELECT 1 FROM {AUDIT_LOG.full_name} "  # TableRef constant
-                "WHERE is_undo AND action = ? "
-                "AND json_extract_string(before_value, '$.security_id') = ? "
-                "AND json_extract_string(before_value, '$.ref_kind') = ? "
-                "AND json_extract_string(before_value, '$.source_type') = ? "
-                "AND json_extract_string(before_value, '$.ref_value') = ? LIMIT 1",
-                [
-                    _LINK_INSERT_UNDO,
-                    security_id,
-                    ref_kind,
-                    source_type,
-                    ref_value,
-                ],
-            ).fetchone()
-        except duckdb.CatalogException:
-            return False
-        return undone is not None
-
     def _review_settled(
         self, ref_kind: str, source_type: str, security: HeldSecurity
     ) -> str | None:
@@ -1242,39 +1128,26 @@ class PriceService:
         """
         if not observations:
             return 0
-        by_source: dict[str, list[PriceObservation]] = {}
-        for obs in observations:
-            by_source.setdefault(obs.source_type, []).append(obs)
-        # Written one source at a time so PRICE_ROWS_WRITTEN_TOTAL can carry a
-        # truthful per-source count. ingest_dataframe returns one total for the
-        # whole frame, so a mixed batch could only attribute it by guessing — and
-        # on a re-pull, where most rows are duplicates, that guess is wrong in the
-        # exact case the counter exists to expose.
-        total = 0
-        for source_type, rows in by_source.items():
-            frame = pl.DataFrame(
-                [
-                    {
-                        "provider_security_key": obs.provider_security_key,
-                        "price_date": obs.price_date,
-                        "quote_currency": obs.quote_currency.upper(),
-                        "source_type": obs.source_type,
-                        # Single-tenant feeds have no connection that produced
-                        # them; '' is what raw.security_prices expects (NOT NULL).
-                        "source_origin": "",
-                        "close": obs.close,
-                        "price_basis": obs.price_basis,
-                    }
-                    for obs in rows
-                ],
-                schema=_RAW_PRICE_SCHEMA,
-            )
-            written = self._db.ingest_dataframe(
-                SECURITY_PRICES.full_name, frame, on_conflict="ignore"
-            )
-            PRICE_ROWS_WRITTEN_TOTAL.labels(source_type=source_type).inc(written)
-            total += written
-        return total
+        frame = self._db.table_frame(
+            SECURITY_PRICES.full_name,
+            [
+                {
+                    "provider_security_key": obs.provider_security_key,
+                    "price_date": obs.price_date,
+                    "quote_currency": obs.quote_currency.upper(),
+                    "source_type": obs.source_type,
+                    # Single-tenant feeds have no connection that produced
+                    # them; '' is what raw.security_prices expects (NOT NULL).
+                    "source_origin": "",
+                    "close": obs.close,
+                    "price_basis": obs.price_basis,
+                }
+                for obs in observations
+            ],
+        )
+        return self._db.ingest_dataframe(
+            SECURITY_PRICES.full_name, frame, on_conflict="ignore"
+        )
 
 
 def _clean(value: object) -> str | None:

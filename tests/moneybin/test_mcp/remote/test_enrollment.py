@@ -32,6 +32,74 @@ def bootstrap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ProfileBootstr
     )
 
 
+def test_pocket_setup_pins_once_and_resumes_either_spelling(
+    bootstrap: ProfileBootstrap,
+) -> None:
+    from moneybin.services.remote_access.enrollment import (
+        load_enrollment,
+        save_enrollment,
+    )
+    from moneybin.services.remote_access.identity_setup import resume_identity_setup
+
+    supplied = bootstrap.model_copy(
+        update={"identity_issuer": bootstrap.identity_issuer + "/"}
+    )
+    store = MemorySecrets()
+    with create_identity_setup(
+        bootstrap=supplied, owner_id=OWNER, client_id=CLIENT
+    ) as (owner, prepared):
+        assert prepared.journal.bootstrap == bootstrap
+        saved = save_enrollment(
+            store, owner, prepared, node_id="node-a", encryption_key=KEY
+        )
+    path = bootstrap.state_dir / "identity-data/setup-journal.json"
+    original = path.read_bytes()
+    for spelling in (bootstrap, supplied):
+        with resume_identity_setup(bootstrap=spelling) as (_, resumed):
+            assert resumed.journal.bootstrap == bootstrap
+            assert load_enrollment(store, resumed.journal) == saved
+        assert path.read_bytes() == original
+    assert store.events.count("write") == 1
+
+
+def test_incompatible_pocket_pin_is_not_rebound(bootstrap: ProfileBootstrap) -> None:
+    from moneybin.services.remote_access.enrollment import (
+        Enrollment,
+        EnrollmentError,
+        read_enrollment,
+    )
+    from moneybin.services.remote_access.identity_setup import resume_identity_setup
+    from moneybin.services.remote_access.setup_journal import (
+        SetupJournal,
+        SetupJournalError,
+    )
+    from moneybin.services.remote_access.supervisor import ProfileOwnership
+
+    old = bootstrap.model_copy(
+        update={"identity_issuer": bootstrap.identity_issuer + "/"}
+    )
+    with ProfileOwnership(old.state_dir) as owner:
+        SetupJournal.create(
+            bootstrap=old, ownership=owner, owner_id=OWNER, client_id=CLIENT
+        )
+    path = bootstrap.state_dir / "identity-data/setup-journal.json"
+    original = path.read_bytes()
+    store = MemorySecrets()
+    encoded = Enrollment(node_id="node-a", encryption_key=KEY).encode(
+        old.finalize(owner_subject=OWNER), CLIENT
+    )
+    store.values[NAME] = encoded
+    with pytest.raises(EnrollmentError):
+        read_enrollment(store, bootstrap.finalize(owner_subject=OWNER), CLIENT)
+    for spelling in (old, bootstrap):
+        with pytest.raises(SetupJournalError):
+            with resume_identity_setup(bootstrap=spelling):
+                pytest.fail("incompatible Pocket ID issuer resumed")
+        assert path.read_bytes() == original
+    assert store.values == {NAME: encoded}
+    assert "write" not in store.events
+
+
 def test_bound_round_trip(bootstrap: ProfileBootstrap) -> None:
     from moneybin.services.remote_access.enrollment import (
         load_enrollment,
@@ -295,7 +363,8 @@ def test_resume_cannot_replace_missing_enrollment(bootstrap: ProfileBootstrap) -
 
 
 @pytest.mark.parametrize(
-    "case", ["create", "resume", "missing", "bad-owner", "bad-timeout"]
+    "case",
+    ["create", "resume", "verify", "verify-new", "missing", "bad-owner", "bad-timeout"],
 )
 async def test_provision_uses_verified_enrollment(
     bootstrap: ProfileBootstrap, case: str
@@ -327,7 +396,7 @@ async def test_provision_uses_verified_enrollment(
             owner,
             _wire(_metadata(config=recipe.ingress.expected_private_bootstrap_config())),
         )
-        if case == "resume":
+        if case in {"resume", "verify"}:
             setup.prepare_enrolled_identity(
                 prepared, owner, recipe, store, new_node_id="node-a"
             )
@@ -340,7 +409,10 @@ async def test_provision_uses_verified_enrollment(
                 owner,
                 recipe,
                 store=store,
-                new_node_id=None if case in {"resume", "missing"} else "node-a",
+                new_node_id=None
+                if case in {"resume", "verify", "missing"}
+                else "node-a",
+                verify_receipt=receipt if case in {"verify", "verify-new"} else None,
                 owner_spec=PocketOwnerSpec(
                     owner_id=CLIENT if case == "bad-owner" else OWNER,
                     username="synthetic",
@@ -352,7 +424,7 @@ async def test_provision_uses_verified_enrollment(
                 ),
                 startup_timeout=0 if case == "bad-timeout" else 3,
             )
-            if case in {"bad-owner", "bad-timeout", "missing"}:
+            if case in {"bad-owner", "bad-timeout", "missing", "verify-new"}:
                 with pytest.raises((IdentitySetupError, EnrollmentError)):
                     await operation
                 run.assert_not_called()
@@ -360,6 +432,8 @@ async def test_provision_uses_verified_enrollment(
                 return
             assert await operation == receipt
             assert run.await_args is not None
+            if case == "verify":
+                assert run.await_args.kwargs["verify_receipt"] == receipt
             assert (
                 run.await_args.kwargs["encryption_key"]
                 == load_enrollment(store, prepared.journal).encryption_key

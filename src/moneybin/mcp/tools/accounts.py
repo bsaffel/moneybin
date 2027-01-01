@@ -13,14 +13,13 @@ through ``identity_links_decide``.
 from __future__ import annotations
 
 import asyncio
-import inspect
 from collections.abc import Callable
 from datetime import date as _date
 from decimal import Decimal
-from typing import Annotated, Any, Literal, cast, get_type_hints
+from typing import Annotated, Literal, cast
 
 from fastmcp import FastMCP
-from pydantic import Field, JsonValue, StrictBool
+from pydantic import Field, JsonValue
 
 from moneybin import error_codes
 from moneybin.config import get_settings
@@ -34,16 +33,18 @@ from moneybin.mcp.confirmation import (
 )
 from moneybin.mcp.decorator import mcp_tool
 from moneybin.mcp.direct_input import require_no_pending_input
+from moneybin.mcp.filters import (
+    AccountFilter,
+    EndFilter,
+    IncludeArchivedFilter,
+    LimitFilter,
+    StartFilter,
+)
 from moneybin.orchestration.account_mutations import update_account_settings
-from moneybin.privacy.classified_envelope import build_classified_envelope
 from moneybin.privacy.envelope_metadata import summary_disclosures
 from moneybin.privacy.introspection import PrivacyContractError
 from moneybin.privacy.metadata import (
     ClassifiedValue,
-    classified_value,
-    encoded_value,
-    formatted_text,
-    mapping_value,
     public_literal,
     sequence_value,
 )
@@ -63,21 +64,20 @@ from moneybin.privacy.payloads.accounts import (
     AccountsListView,
     AccountsResolveView,
     AccountsSummaryView,
-    AccountSummary,
     AccountSummaryStats,
     BalanceAssertionStatePayload,
 )
 from moneybin.privacy.payloads.balances import (
     BalanceAssertionListPayload,
     BalanceObservationListPayload,
+    BalanceObservationRow,
 )
 from moneybin.privacy.sensitivity import Sensitivity
-from moneybin.privacy.taxonomy import DataClass
 from moneybin.protocol.envelope import (
-    UNSET,
     ResponseEnvelope,
-    Unset,
     build_envelope,
+    render_period,
+    resolve_display_currency,
 )
 from moneybin.protocol.pagination import (
     InvalidKeysetCursorError,
@@ -85,9 +85,8 @@ from moneybin.protocol.pagination import (
     SortDirection,
     canonical_iso_date,
     canonicalize_keyset_element,
-    decode_keyset_cursor,
-    encode_keyset_cursor,
     paginate_keyset,
+    read_cursor,
     validate_keyset_position,
     validate_keyset_shape,
 )
@@ -100,6 +99,7 @@ from moneybin.services.balance_service import (
     BalanceAssertionSnapshot,
     BalanceService,
     balances_display_currency,
+    resolve_assertion_notes,
 )
 from moneybin.services.mutation_context import current_operation_id
 from moneybin.services.withheld_accounts import withheld_accounts_or_none
@@ -123,75 +123,6 @@ _BALANCE_KEY_DIRECTIONS: dict[
     "assertions": ("asc", "desc"),
     "reconcile": ("asc", "desc"),
 }
-
-# ─── Read tools (entity) ──────────────────────────────────────────────────
-
-
-def accounts(
-    include_archived: bool = False, type_filter: str | None = None
-) -> ResponseEnvelope[AccountListPayload]:
-    """List accounts in MoneyBin.
-
-    Args:
-        include_archived: Include archived accounts (default: hide them)
-        type_filter: Match account_type (canonical: depository, credit, loan, investment, other) or account_subtype (source detail: checking, savings, credit card, ...), case-insensitive
-
-    Returns the resolved view from core.dim_accounts including account_name,
-    institution_name, account_type, account_subtype, holder_category,
-    currency_code, archived, include_in_net_worth, last_four, and
-    credit_limit. CRITICAL-tier fields (last_four) are masked by the
-    middleware; the raw values never leave the service layer unredacted.
-    """
-    with get_database(read_only=True) as db:
-        result = AccountService(db).list_accounts(
-            include_archived=include_archived, type_filter=type_filter
-        )
-        held = withheld_accounts_or_none(db)
-    return build_envelope(
-        data=result,
-        actions=[
-            *held.agent_hints,
-            "Use accounts_balances for current balances",
-            "Use reports(report_id='core:spending_trend') to drill into spending",
-        ],
-    )
-
-
-def accounts_get(account_id: str) -> ResponseEnvelope[AccountDetail]:
-    """Single account record with full settings + dim record.
-
-    Returns full fields including CRITICAL-tier values (account_id, last_four,
-    routing_number). The tool's sensitivity is derived from AccountDetail's
-    classified fields (CRITICAL), and CRITICAL fields are masked by the
-    middleware.
-
-    Args:
-        account_id: The account ID to look up
-
-    Returns the account record if found, or raises not_found if not.
-    """
-    with get_database(read_only=True) as db:
-        record = AccountService(db).get_account(account_id)
-    if record is None:
-        raise UserError(
-            f"Account not found: {account_id}", code=error_codes.INFRA_NOT_FOUND
-        )
-    # credit_limit is money, so the envelope must not keep build_envelope's "USD"
-    # default for an account denominated in anything else — or in nothing yet.
-    return build_envelope(data=record, display_currency=record.currency_code)
-
-
-def accounts_summary() -> ResponseEnvelope[AccountSummaryStats]:
-    """Aggregate account snapshot: counts only, no per-account data, no PII.
-
-    Useful as context for AI conversations about finances. Returns total counts,
-    counts by type and subtype, count archived, count excluded from net worth,
-    and count with recent activity (last 30 days).
-    """
-    with get_database(read_only=True) as db:
-        stats = AccountService(db).summary()
-    return build_envelope(data=stats)
-
 
 # ─── Write tools (entity) ──────────────────────────────────────────────────
 
@@ -383,129 +314,10 @@ async def accounts_set(
 
     require_no_pending_input()
     settings, warnings, confirmation = await asyncio.to_thread(apply_settings)
-    d = settings.to_dict()
-    payload = AccountSettingsPayload(
-        account_id=str(d["account_id"]),
-        account_name=d.get("account_name"),  # type: ignore[arg-type]
-        official_name=d.get("official_name"),  # type: ignore[arg-type]
-        last_four=d.get("last_four"),  # type: ignore[arg-type]
-        account_subtype=d.get("account_subtype"),  # type: ignore[arg-type]
-        account_type=d.get("account_type"),  # type: ignore[arg-type]
-        holder_category=d.get("holder_category"),  # type: ignore[arg-type]
-        currency_code=d.get("currency_code"),  # type: ignore[arg-type]
-        credit_limit=d.get("credit_limit"),  # type: ignore[arg-type]
-        default_cost_basis_method=d.get("default_cost_basis_method"),  # type: ignore[arg-type]
-        investment_source_type=d.get("investment_source_type"),  # type: ignore[arg-type]
-        include_in_net_worth=bool(d["include_in_net_worth"]),
-        archived=bool(d["archived"]),
-        archived_at=d.get("archived_at"),  # type: ignore[arg-type]
-        handle=settings.handle,
-        warnings=[w.get("message", str(w)) for w in warnings] if warnings else [],
-    )
+    payload = AccountSettingsPayload.from_settings(settings, warnings)
     return build_envelope(
         data=payload, actions=[confirmation] if confirmation else None
     )
-
-
-# ─── Read tools (balance) ──────────────────────────────────────────────────
-
-
-def accounts_balances(
-    account_ids: list[str] | None = None, as_of_date: str | None = None
-) -> ResponseEnvelope[BalanceObservationListPayload]:
-    """Most recent balance per account; optionally as-of an ISO date.
-
-    Args:
-        account_ids: Filter to specific accounts
-        as_of_date: ISO date (YYYY-MM-DD) — shows balance on or before this date
-    """
-    parsed_date = _date.fromisoformat(as_of_date) if as_of_date else None
-    with get_database(read_only=True) as db:
-        result = BalanceService(db).current_balances(
-            account_ids=account_ids, as_of_date=parsed_date
-        )
-    return build_envelope(
-        data=result, display_currency=balances_display_currency(result)
-    )
-
-
-def accounts_balance_history(
-    account_id: str, from_date: str | None = None, to_date: str | None = None
-) -> ResponseEnvelope[BalanceObservationListPayload]:
-    """Per-account balance history (daily series with carry-forward + reconciliation deltas).
-
-    Args:
-        account_id: Required — the account to query
-        from_date: ISO date (YYYY-MM-DD); inclusive
-        to_date: ISO date (YYYY-MM-DD); inclusive
-    """
-    parsed_from = _date.fromisoformat(from_date) if from_date else None
-    parsed_to = _date.fromisoformat(to_date) if to_date else None
-    with get_database(read_only=True) as db:
-        result = BalanceService(db).history(
-            account_id, from_date=parsed_from, to_date=parsed_to
-        )
-    return build_envelope(
-        data=result, display_currency=balances_display_currency(result)
-    )
-
-
-def accounts_balance_reconcile(
-    account_ids: list[str] | None = None, threshold: float = 0.01
-) -> ResponseEnvelope[BalanceObservationListPayload]:
-    """Show balance days with non-zero reconciliation delta above threshold.
-
-    Args:
-        account_ids: Filter to specific accounts
-        threshold: Minimum absolute delta to include (default: 0.01 = 1 cent)
-    """
-    parsed_threshold = Decimal(str(threshold))
-    with get_database(read_only=True) as db:
-        result = BalanceService(db).reconcile(
-            account_ids=account_ids, threshold=parsed_threshold
-        )
-    return build_envelope(
-        data=result, display_currency=balances_display_currency(result)
-    )
-
-
-def accounts_balance_assertions(
-    account_id: str | None = None,
-) -> ResponseEnvelope[BalanceAssertionListPayload]:
-    """List user-entered balance assertions.
-
-    Args:
-        account_id: Optional filter to a single account
-    """
-    with get_database(read_only=True) as db:
-        result = BalanceService(db).list_assertions(account_id)
-    return build_envelope(data=result)
-
-
-# ─── Resolution (free-text → account_id) ───────────────────────────────────
-
-
-def _resolve_accounts(query: str) -> ResponseEnvelope[AccountResolvePayload]:
-    """Rank every account candidate for a free-text reference."""
-    with get_database(read_only=True) as db:
-        payload = AccountService(db).resolve(query=query, limit=None)
-    threshold = get_settings().providers.tabular.account_match_threshold
-    actions: list[str] = []
-    if not payload.matches:
-        actions.append(
-            "No accounts matched the query. Check the name or number, or call "
-            "accounts(view='list')."
-        )
-    elif payload.matches[0].matched_on == "last_four":
-        actions.append(
-            "Matched on the last four digits only, which several accounts can "
-            "share; confirm with the user."
-        )
-    elif payload.matches[0].confidence < threshold:
-        actions.append(
-            "Top match has low confidence; verify with the user before taking action."
-        )
-    return build_envelope(data=payload, actions=actions)
 
 
 # ─── Review tools (links) ──────────────────────────────────────────────────
@@ -579,47 +391,95 @@ def accounts_links_run(
     )
 
 
-# ─── Standard coarse reads ────────────────────────────────────────────────
+# ─── Reads ────────────────────────────────────────────────
 
 
-async def _run_account_read[T](
-    callback: Callable[..., T],
-    /,
-    *args: Any,
-    **kwargs: Any,
-) -> T:
-    """Delegate to an existing read body without a second privacy audit."""
-    body = cast(Callable[..., T], inspect.unwrap(callback))
-    return await asyncio.to_thread(body, *args, **kwargs)
+def _list_accounts(include_archived: bool) -> tuple[AccountListPayload, list[str]]:
+    """Read every account, with the hints that go with a list."""
+    with get_database(read_only=True) as db:
+        result = AccountService(db).list_accounts(
+            include_archived=include_archived, type_filter=None
+        )
+        held = withheld_accounts_or_none(db)
+    return result, [
+        *held.agent_hints,
+        "Use accounts_balances for current balances",
+        "Use reports(report_id='core:spending_trend') to drill into spending",
+    ]
 
 
-def _coarse_envelope[T](
-    data: T,
+def _account_detail(account: str) -> AccountDetail:
+    """Resolve one account reference and read its full record."""
+    with get_database(read_only=True) as db:
+        service = AccountService(db)
+        account_id = service.resolve_account(account)
+        record = service.get_account(account_id)
+    if record is None:
+        raise UserError(
+            f"Account not found: {account_id}", code=error_codes.INFRA_NOT_FOUND
+        )
+    return record
+
+
+def _account_summary() -> AccountSummaryStats:
+    """Read the counts-only portfolio snapshot."""
+    with get_database(read_only=True) as db:
+        return AccountService(db).summary()
+
+
+def _resolve_candidates(query: str) -> tuple[AccountResolvePayload, list[str]]:
+    """Rank every account candidate for a free-text reference."""
+    with get_database(read_only=True) as db:
+        payload = AccountService(db).resolve(query=query)
+    threshold = get_settings().providers.tabular.account_match_threshold
+    actions: list[str] = []
+    if not payload.matches:
+        actions.append(
+            "No accounts matched the query. Check the name or number, or call "
+            "accounts(view='list')."
+        )
+    elif payload.matches[0].matched_on == "last_four":
+        actions.append(
+            "Matched on the last four digits only, which several accounts can "
+            "share; confirm with the user."
+        )
+    elif payload.matches[0].confidence < threshold:
+        actions.append(
+            "Top match has low confidence; verify with the user before taking action."
+        )
+    return payload, actions
+
+
+def _load_balances(
+    view: Literal["latest", "history", "reconcile"],
     *,
-    contract_type: type[Any],
-    total_count: int,
-    returned_count: int,
-    next_cursor: str | None = None,
-    period: str | None = None,
-    display_currency: str | None | Unset = UNSET,
-    actions: list[str] | None = None,
-    has_more: bool | None = None,
-) -> ResponseEnvelope[T]:
-    """Build and redact a dynamically classified account-read envelope."""
-    return build_classified_envelope(
-        data,
-        contract_type=contract_type,
-        total_count=total_count,
-        returned_count=returned_count,
-        next_cursor=next_cursor,
-        period=period,
-        display_currency=display_currency,
-        actions=actions,
-        has_more=next_cursor is not None if has_more is None else has_more,
-    )
+    account_id: str | None,
+    start: _date | None,
+    end: _date | None,
+    as_of: _date | None,
+    threshold: Decimal | None,
+) -> BalanceObservationListPayload:
+    """Read the observations behind one balance view."""
+    account_ids = [account_id] if account_id is not None else None
+    with get_database(read_only=True) as db:
+        service = BalanceService(db)
+        if view == "latest":
+            return service.current_balances(account_ids=account_ids, as_of_date=as_of)
+        if view == "history":
+            return service.history(cast(str, account_id), from_date=start, to_date=end)
+        return service.reconcile(
+            account_ids=account_ids,
+            threshold=threshold if threshold is not None else Decimal("0.01"),
+        )
 
 
-def _coarse_position(
+def _load_assertions(account_id: str | None) -> BalanceAssertionListPayload:
+    """Read user-entered balance assertions, for one account or all."""
+    with get_database(read_only=True) as db:
+        return BalanceService(db).list_assertions(account_id)
+
+
+def _read_position(
     cursor: str | None,
     *,
     tool: Literal["accounts", "accounts_balances"],
@@ -629,32 +489,33 @@ def _coarse_position(
     date_index: int | None = None,
 ) -> KeysetPosition | None:
     """Decode one scope-bound cursor and validate its string key shape."""
-    if cursor is None:
-        return None
-    code = (
-        error_codes.ACCOUNT_CURSOR_INVALID
-        if tool == "accounts"
-        else error_codes.ACCOUNT_BALANCE_CURSOR_INVALID
-    )
-    try:
-        position = decode_keyset_cursor(
-            cursor,
-            namespace=tool,
-            scope={"filters": filters, "view": view},
-        )
+    key_types = (str,) * len(directions)
+
+    def check(position: KeysetPosition) -> KeysetPosition:
         # Shape before canonicalization: the temporal element is addressed by
         # index, so a short forged key must be rejected before it is indexed.
-        validate_keyset_shape(position, key_types=(str,) * len(directions))
+        validate_keyset_shape(position, key_types=key_types)
         if date_index is not None:
             position = canonicalize_keyset_element(
                 position, index=date_index, canonicalize=canonical_iso_date
             )
-        validate_keyset_position(
-            position, key_types=(str,) * len(directions), directions=directions
-        )
-    except ValueError as exc:
-        raise UserError("Invalid pagination cursor.", code=code) from exc
-    return position
+        validate_keyset_position(position, key_types=key_types, directions=directions)
+        return position
+
+    return read_cursor(
+        cursor,
+        namespace=tool,
+        scope={"filters": filters, "view": view},
+        invalid=UserError(
+            "Invalid pagination cursor.",
+            code=(
+                error_codes.ACCOUNT_CURSOR_INVALID
+                if tool == "accounts"
+                else error_codes.ACCOUNT_BALANCE_CURSOR_INVALID
+            ),
+        ),
+        check=check,
+    )
 
 
 def _keyset_page[T](
@@ -694,45 +555,10 @@ def _resolve_account_id(account: str) -> str:
         return AccountService(db).resolve_account(account)
 
 
-def _account_actions(
-    actions: list[str],
-    *,
-    limit: int,
-    next_cursor: str | None,
-    include_closed: bool = False,
-) -> list[str]:
-    """Add an account-list continuation to the read's own hints."""
-    selected = list(actions)
-    if next_cursor is not None:
-        selected.append(
-            f"Continue with accounts(view='list', "
-            f"include_closed={include_closed!r}, limit={limit}, "
-            f"cursor='{next_cursor}')"
-        )
-    return list(dict.fromkeys(selected))
-
-
-def _account_cursor_encoding(value: JsonValue) -> str:
-    source = cast(dict[str, Any], value)
-    return encode_keyset_cursor(
-        namespace="accounts",
-        scope=source["scope"],
-        snapshot=tuple(source["snapshot"]),
-        after=tuple(source["after"]),
-        total=source["total"],
-    )
-
-
-def _account_read_metadata[T](
-    envelope: ResponseEnvelope[T],
-    *,
-    rows: list[AccountSummary] | None = None,
-    page: list[AccountSummary] | None = None,
-    position: KeysetPosition | None = None,
-    include_closed: bool = False,
-    limit: int = 100,
-) -> ResponseEnvelope[T]:
-    """Prove only reviewed hints and cursors whose identifiers came from rows."""
+def _attach_account_metadata(
+    envelope: ResponseEnvelope[AccountsCoarsePayload],
+) -> None:
+    """Prove only reviewed hints."""
     try:
         facts = summary_disclosures(envelope.summary)
         hints = [
@@ -741,7 +567,12 @@ def _account_read_metadata[T](
                 "Use reports(report_id='core:spending_trend') to drill into spending"
             ),
             public_literal(
-                "No accounts matched the query. Try a broader query or call the `accounts` tool."
+                "No accounts matched the query. Check the name or number, or call "
+                "accounts(view='list')."
+            ),
+            public_literal(
+                "Matched on the last four digits only, which several accounts can "
+                "share; confirm with the user."
             ),
             public_literal(
                 "Top match has low confidence; verify with the user before taking action."
@@ -750,54 +581,6 @@ def _account_read_metadata[T](
                 "Refine the account query or increase limit to inspect more candidates."
             ),
         ]
-        if envelope.next_cursor is not None:
-            if not rows or not page:
-                raise PrivacyContractError("Account cursor has no source rows.")
-            snapshot = (
-                position.snapshot[0]
-                if position is not None
-                else min(row.account_id for row in rows)
-            )
-            if snapshot not in {row.account_id for row in rows}:
-                raise PrivacyContractError("Account cursor snapshot is not witnessed.")
-            identifier = get_type_hints(AccountSummary, include_extras=True)[
-                "account_id"
-            ]
-            included = classified_value(
-                include_closed, contract_type=Annotated[bool, DataClass.TXN_TYPE]
-            )
-            source = mapping_value({
-                "scope": mapping_value({
-                    "filters": mapping_value({"include_closed": included}),
-                    "view": classified_value(
-                        "list", contract_type=Annotated[str, DataClass.TXN_TYPE]
-                    ),
-                }),
-                "snapshot": sequence_value([
-                    classified_value(snapshot, contract_type=identifier)
-                ]),
-                "after": sequence_value([
-                    classified_value(page[-1].account_id, contract_type=identifier)
-                ]),
-                "total": classified_value(
-                    envelope.summary.total_count,
-                    contract_type=Annotated[int, DataClass.AGGREGATE],
-                ),
-            })
-            cursor = encoded_value(
-                envelope.next_cursor, source, _account_cursor_encoding
-            )
-            facts["next_cursor"] = cursor
-            hints.append(
-                formatted_text(
-                    "Continue with accounts(view='list', include_closed={included}, limit={limit}, cursor='{cursor}')",
-                    included=included,
-                    limit=classified_value(
-                        limit, contract_type=Annotated[int, DataClass.AGGREGATE]
-                    ),
-                    cursor=cursor,
-                )
-            )
         selected: list[ClassifiedValue] = []
         for action in envelope.actions:
             proof = next((item for item in hints if item.matches(action)), None)
@@ -809,16 +592,15 @@ def _account_read_metadata[T](
     except PrivacyContractError:
         # Local wire remains useful; remote egress refuses an unproven extra.
         envelope.metadata_disclosures = None
-    return envelope
 
 
 @mcp_tool(dynamic_classification=True, maximum_sensitivity=Sensitivity.CRITICAL)
-async def accounts_coarse(
+async def accounts(
     view: Literal["list", "detail", "summary", "resolve"] = "list",
-    account: str | None = None,
+    account: AccountFilter = None,
     query: str | None = None,
-    include_closed: StrictBool = False,
-    limit: Annotated[int, Field(strict=True, ge=1)] = 100,
+    include_archived: IncludeArchivedFilter = False,
+    limit: LimitFilter = 100,
     cursor: str | None = None,
 ) -> ResponseEnvelope[AccountsCoarsePayload]:
     """List, inspect, summarize, or resolve accounts through one read contract."""
@@ -861,10 +643,10 @@ async def accounts_coarse(
             "This account view does not accept a pagination cursor.",
             code=error_codes.ACCOUNT_CURSOR_NOT_ALLOWED,
         )
-    if view in ("summary", "resolve") and include_closed:
+    if view in ("summary", "resolve") and include_archived:
         raise UserError(
-            "include_closed is not valid for this account view.",
-            code=error_codes.ACCOUNT_INCLUDE_CLOSED_NOT_ALLOWED,
+            "include_archived is not valid for this account view.",
+            code=error_codes.ACCOUNT_INCLUDE_ARCHIVED_NOT_ALLOWED,
         )
     if view in ("detail", "summary") and limit != 100:
         raise UserError(
@@ -874,21 +656,17 @@ async def accounts_coarse(
 
     envelope: ResponseEnvelope[AccountsCoarsePayload]
     if view == "list":
-        filters: dict[str, object] = {"include_closed": bool(include_closed)}
-        position = _coarse_position(
+        filters: dict[str, object] = {"include_archived": bool(include_archived)}
+        position = _read_position(
             cursor,
             tool="accounts",
             view="list",
             filters=filters,
             directions=_ACCOUNT_LIST_KEY_DIRECTIONS,
         )
-        response = await _run_account_read(
-            accounts,
-            include_archived=bool(include_closed),
-            type_filter=None,
-        )
+        result, hints = await asyncio.to_thread(_list_accounts, bool(include_archived))
         page, next_cursor, total_count = _keyset_page(
-            response.data.rows,
+            result.rows,
             tool="accounts",
             view="list",
             limit=limit,
@@ -898,132 +676,86 @@ async def accounts_coarse(
             directions=_ACCOUNT_LIST_KEY_DIRECTIONS,
         )
         payload = AccountsListView(rows=page)
-        envelope = _coarse_envelope(
-            payload,
-            contract_type=AccountsListView,
+        envelope = build_envelope(
+            data=payload,
             total_count=total_count,
             returned_count=len(page),
             next_cursor=next_cursor,
-            display_currency=response.summary.display_currency,
-            actions=_account_actions(
-                response.actions,
-                limit=limit,
-                next_cursor=next_cursor,
-                include_closed=bool(include_closed),
+            has_more=next_cursor is not None,
+            # Over every account, so the answer doesn't change between pages.
+            display_currency=resolve_display_currency(
+                row.currency_code for row in result.rows
             ),
+            actions=hints,
         )
-        return _account_read_metadata(
-            envelope,
-            rows=response.data.rows,
-            page=page,
-            position=position,
-            include_closed=bool(include_closed),
-            limit=limit,
-        )
+        _attach_account_metadata(envelope)
+        return envelope
 
     if view == "detail":
-        account_id = await asyncio.to_thread(_resolve_account_id, cast(str, account))
-        response = await _run_account_read(accounts_get, account_id)
-        payload = AccountsDetailView(account=response.data)
-        envelope = _coarse_envelope(
-            payload,
-            contract_type=AccountsDetailView,
-            total_count=response.summary.total_count,
-            returned_count=response.summary.returned_count,
-            display_currency=response.summary.display_currency,
-            actions=response.actions,
+        record = await asyncio.to_thread(_account_detail, cast(str, account))
+        envelope = build_envelope(
+            data=AccountsDetailView(account=record),
+            display_currency=record.currency_code,
         )
-        return _account_read_metadata(envelope)
+        _attach_account_metadata(envelope)
+        return envelope
 
     if view == "summary":
-        response = await _run_account_read(accounts_summary)
-        payload = AccountsSummaryView(summary=response.data)
-        envelope = _coarse_envelope(
-            payload,
-            contract_type=AccountsSummaryView,
-            total_count=response.summary.total_count,
-            returned_count=response.summary.returned_count,
-            display_currency=response.summary.display_currency,
-            actions=response.actions,
-        )
-        return _account_read_metadata(envelope)
+        stats = await asyncio.to_thread(_account_summary)
+        envelope = build_envelope(data=AccountsSummaryView(summary=stats))
+        _attach_account_metadata(envelope)
+        return envelope
 
-    response = await _run_account_read(
-        _resolve_accounts,
-        query=cast(str, query),
-    )
-    total_count = len(response.data.matches)
-    page = response.data.matches[:limit]
-    has_more = total_count > len(page)
-    actions = list(response.actions)
-    if has_more:
+    candidates, actions = await asyncio.to_thread(_resolve_candidates, cast(str, query))
+    total_count = len(candidates.matches)
+    page = candidates.matches[:limit]
+    if total_count > len(page):
         actions.append(
             "Refine the account query or increase limit to inspect more candidates."
         )
-    payload = AccountsResolveView(matches=page)
-    envelope = _coarse_envelope(
-        payload,
-        contract_type=AccountsResolveView,
+    envelope = build_envelope(
+        data=AccountsResolveView(matches=page),
         total_count=total_count,
         returned_count=len(page),
-        has_more=has_more,
-        display_currency=response.summary.display_currency,
         actions=actions,
     )
-    return _account_read_metadata(envelope)
+    _attach_account_metadata(envelope)
+    return envelope
 
 
-def _history_period(start: _date | None, end: _date | None) -> str | None:
-    """Render the selected history window in envelope metadata."""
-    if start is not None and end is not None:
-        return f"{start.isoformat()} to {end.isoformat()}"
-    if start is not None:
-        return f"from {start.isoformat()}"
-    if end is not None:
-        return f"through {end.isoformat()}"
-    return None
-
-
-def _balance_actions(
-    actions: list[str],
-    *,
-    view: Literal["latest", "history", "assertions", "reconcile"],
-    limit: int,
-    next_cursor: str | None,
-    account: str | None,
-    start: _date | None,
-    end: _date | None,
-    as_of: _date | None,
-    threshold: Decimal | None,
-) -> list[str]:
-    """Preserve balance hints and add a public continuation hint."""
-    selected = list(actions)
-    if next_cursor is not None:
-        arguments = [f"view='{view}'"]
-        if account is not None:
-            arguments.append(f"account={account!r}")
-        if start is not None:
-            arguments.append(f"start={start.isoformat()!r}")
-        if end is not None:
-            arguments.append(f"end={end.isoformat()!r}")
-        if as_of is not None:
-            arguments.append(f"as_of={as_of.isoformat()!r}")
-        if threshold is not None:
-            arguments.append(f"threshold={threshold}")
-        arguments.extend((f"limit={limit}", f"cursor='{next_cursor}'"))
-        selected.append(f"Continue with accounts_balances({', '.join(arguments)})")
-    return list(dict.fromkeys(selected))
+# Each view's payload type, and the key that orders its rows.
+_OBSERVATION_VIEWS: dict[
+    Literal["latest", "history", "reconcile"],
+    tuple[
+        type[
+            AccountsBalancesLatestView
+            | AccountsBalancesHistoryView
+            | AccountsBalancesReconcileView
+        ],
+        Callable[[BalanceObservationRow], tuple[str, ...]],
+    ],
+] = {
+    "latest": (AccountsBalancesLatestView, lambda row: (row.account_id,)),
+    "history": (
+        AccountsBalancesHistoryView,
+        lambda row: (row.balance_date.isoformat(), row.account_id),
+    ),
+    "reconcile": (
+        AccountsBalancesReconcileView,
+        lambda row: (row.account_id, row.balance_date.isoformat()),
+    ),
+}
 
 
 @mcp_tool(dynamic_classification=True, maximum_sensitivity=Sensitivity.HIGH)
-async def accounts_balances_coarse(
+async def accounts_balances(
     view: Literal["latest", "history", "assertions", "reconcile"] = "latest",
-    account: str | None = None,
-    start: _date | None = None,
-    end: _date | None = None,
+    account: AccountFilter = None,
+    start: StartFilter = None,
+    end: EndFilter = None,
     as_of: _date | None = None,
     threshold: Annotated[FiniteDecimal, Field(ge=0)] | None = None,
-    limit: Annotated[int, Field(strict=True, ge=1)] = 100,
+    limit: LimitFilter = 100,
     cursor: str | None = None,
 ) -> ResponseEnvelope[AccountsBalancesCoarsePayload]:
     """Return balances, history, assertions, or reconciliation deltas."""
@@ -1061,7 +793,7 @@ async def accounts_balances_coarse(
         "threshold": str(threshold) if threshold is not None else None,
     }
     directions = _BALANCE_KEY_DIRECTIONS[view]
-    position = _coarse_position(
+    position = _read_position(
         cursor,
         tool="accounts_balances",
         view=view,
@@ -1075,52 +807,15 @@ async def accounts_balances_coarse(
         else None
     )
 
-    if view == "latest":
-        response = await _run_account_read(
-            accounts_balances,
-            account_ids=[account_id] if account_id is not None else None,
-            as_of_date=as_of.isoformat() if as_of is not None else None,
+    if view == "assertions":
+        assertions = await asyncio.to_thread(_load_assertions, account_id)
+        display_currency = resolve_display_currency(
+            row.currency_code for row in assertions.assertions
         )
         page, next_cursor, total_count = _keyset_page(
-            response.data.observations,
+            assertions.assertions,
             tool="accounts_balances",
-            view="latest",
-            limit=limit,
-            position=position,
-            filters=filters,
-            key=lambda row: (row.account_id,),
-            directions=directions,
-        )
-        payload = AccountsBalancesLatestView(observations=page)
-        contract_type = AccountsBalancesLatestView
-    elif view == "history":
-        response = await _run_account_read(
-            accounts_balance_history,
-            cast(str, account_id),
-            from_date=start.isoformat() if start is not None else None,
-            to_date=end.isoformat() if end is not None else None,
-        )
-        page, next_cursor, total_count = _keyset_page(
-            response.data.observations,
-            tool="accounts_balances",
-            view="history",
-            limit=limit,
-            position=position,
-            filters=filters,
-            key=lambda row: (row.balance_date.isoformat(), row.account_id),
-            directions=directions,
-        )
-        payload = AccountsBalancesHistoryView(observations=page)
-        contract_type = AccountsBalancesHistoryView
-    elif view == "assertions":
-        response = await _run_account_read(
-            accounts_balance_assertions,
-            account_id,
-        )
-        page, next_cursor, total_count = _keyset_page(
-            response.data.assertions,
-            tool="accounts_balances",
-            view="assertions",
+            view=view,
             limit=limit,
             position=position,
             filters=filters,
@@ -1128,69 +823,38 @@ async def accounts_balances_coarse(
             directions=directions,
         )
         payload = AccountsBalancesAssertionsView(assertions=page)
-        contract_type = AccountsBalancesAssertionsView
     else:
-        response = await _run_account_read(
-            accounts_balance_reconcile,
-            account_ids=[account_id] if account_id is not None else None,
-            threshold=threshold if threshold is not None else Decimal("0.01"),
-        )
-        page, next_cursor, total_count = _keyset_page(
-            response.data.observations,
-            tool="accounts_balances",
-            view="reconcile",
-            limit=limit,
-            position=position,
-            filters=filters,
-            key=lambda row: (row.account_id, row.balance_date.isoformat()),
-            directions=directions,
-        )
-        payload = AccountsBalancesReconcileView(observations=page)
-        contract_type = AccountsBalancesReconcileView
-
-    return _coarse_envelope(
-        payload,
-        contract_type=contract_type,
-        total_count=total_count,
-        returned_count=len(page),
-        next_cursor=next_cursor,
-        period=_history_period(start, end) if view == "history" else None,
-        display_currency=response.summary.display_currency,
-        actions=_balance_actions(
-            response.actions,
-            view=view,
-            limit=limit,
-            next_cursor=next_cursor,
-            account=account,
+        balances = await asyncio.to_thread(
+            _load_balances,
+            view,
+            account_id=account_id,
             start=start,
             end=end,
             as_of=as_of,
             threshold=threshold,
-        ),
-    )
+        )
+        display_currency = balances_display_currency(balances)
+        view_type, key = _OBSERVATION_VIEWS[view]
+        page, next_cursor, total_count = _keyset_page(
+            balances.observations,
+            tool="accounts_balances",
+            view=view,
+            limit=limit,
+            position=position,
+            filters=filters,
+            key=key,
+            directions=directions,
+        )
+        payload = view_type(observations=page)
 
-
-def register_accounts_coarse_reads(mcp: FastMCP) -> None:
-    """Register the standard account reads."""
-    register(
-        mcp,
-        accounts_coarse,
-        "accounts",
-        "List accounts, inspect one (name, handle or id), summarize the "
-        "portfolio, or resolve a name or account number. A number is matched "
-        "but never returned. Amounts are in "
-        "the currency named by summary.display_currency.",
-        privacy_actor="accounts",
-    )
-    register(
-        mcp,
-        accounts_balances_coarse,
-        "accounts_balances",
-        "Return balances by date, history, assertions, or reconciliation deltas. "
-        "account takes a name, handle or id; amounts are positions in "
-        "summary.display_currency. `balance` is null for an account that "
-        "holds value but has no recorded balance.",
-        privacy_actor="accounts_balances",
+    return build_envelope(
+        data=payload,
+        total_count=total_count,
+        returned_count=len(page),
+        next_cursor=next_cursor,
+        has_more=next_cursor is not None,
+        period=render_period(start, end) if view == "history" else None,
+        display_currency=display_currency,
     )
 
 
@@ -1254,12 +918,17 @@ def _assert_balance_present(
     account_id: str,
     as_of: _date,
     amount: Decimal,
+    notes: str | None,
 ) -> Literal["present", "absent"]:
-    """Upsert an assertion unless its amount already matches the target."""
+    """Upsert an assertion unless its amount and note already match the target."""
     with get_database(read_only=False) as db:
         service = BalanceService(db)
         prior = service.get_assertion(account_id, as_of)
-        if prior is not None and prior.balance == amount:
+        if (
+            prior is not None
+            and prior.balance == amount
+            and prior.notes == resolve_assertion_notes(notes, prior.notes)
+        ):
             raise UserError(
                 "The balance assertion already matches the requested state.",
                 code=error_codes.MUTATION_NOTHING_TO_DO,
@@ -1268,7 +937,7 @@ def _assert_balance_present(
             account_id=account_id,
             assertion_date=as_of,
             balance=amount,
-            notes=prior.notes if prior is not None else None,
+            notes=notes,
             actor="mcp",
         )
     return "present" if prior is not None else "absent"
@@ -1299,11 +968,12 @@ def _remove_balance_assertion(
 
 
 @mcp_tool(read_only=False, destructive=True, idempotent=True, timeout_seconds=180.0)
-async def accounts_balance_assert_coarse(
+async def accounts_balance_assert(
     account: str,
     as_of: _date,
     state: Literal["present", "absent"] = "present",
     amount: BalanceAmount | None = None,
+    notes: str | None = None,
     confirmation_token: str | None = None,
 ) -> ResponseEnvelope[BalanceAssertionStatePayload]:
     """Declare one resolved account's balance assertion present or absent."""
@@ -1315,6 +985,11 @@ async def accounts_balance_assert_coarse(
     if state == "absent" and amount is not None:
         raise UserError(
             "amount is only valid with state='present'.",
+            code=error_codes.MUTATION_INVALID_INPUT,
+        )
+    if state == "absent" and notes is not None:
+        raise UserError(
+            "notes is only valid with state='present'.",
             code=error_codes.MUTATION_INVALID_INPUT,
         )
     if state == "present" and confirmation_token is not None:
@@ -1330,6 +1005,7 @@ async def accounts_balance_assert_coarse(
             account_id,
             as_of,
             cast(Decimal, amount),
+            notes,
         )
     else:
         if confirmation_token is None:
@@ -1399,51 +1075,29 @@ async def accounts_balance_assert_coarse(
     )
 
 
-def register_accounts_coarse_writes(mcp: FastMCP) -> None:
-    """Register the standard declarative balance assertion write."""
-    register(
-        mcp,
-        accounts_balance_assert_coarse,
-        "accounts_balance_assert",
-        "Declare a manual balance assertion present or absent for one resolved "
-        "account and date. Present requires amount and upserts "
-        "app.balance_assertions; absent forbids amount, requires exact "
-        "payload-bound confirmation, and hard-deletes the assertion. Repeat an "
-        "unchanged target state returns mutation_nothing_to_do. Reverse a "
-        "mutation with system_audit_undo(operation_id=...). Amounts are positions "
-        "in the currency named by summary.display_currency.",
-        privacy_actor="accounts_balance_assert",
-        input_schema_extra={
-            "allOf": [
-                {
-                    "if": {
-                        "properties": {"state": {"const": "absent"}},
-                        "required": ["state"],
-                    },
-                    "then": {
-                        "not": {"anyOf": [{"required": ["amount"]}]},
-                    },
-                    "else": {
-                        "required": ["amount"],
-                        "properties": {
-                            "amount": {"not": {"type": "null"}},
-                        },
-                        "not": {
-                            "anyOf": [{"required": ["confirmation_token"]}],
-                        },
-                    },
-                }
-            ]
-        },
-    )
-
-
 # ─── Registration ──────────────────────────────────────────────────────────
 
 
 def register_accounts_tools(mcp: FastMCP) -> None:
     """Register the standard account read and write boundaries."""
-    register_accounts_coarse_reads(mcp)
+    register(
+        mcp,
+        accounts,
+        "accounts",
+        "List accounts, inspect one (name, handle or id), summarize the "
+        "portfolio, or resolve a name or account number. A number is matched "
+        "but never returned. Amounts are in "
+        "the currency named by summary.display_currency.",
+    )
+    register(
+        mcp,
+        accounts_balances,
+        "accounts_balances",
+        "Return balances by date, history, assertions, or reconciliation deltas. "
+        "account takes a name, handle or id; amounts are positions in "
+        "summary.display_currency. `balance` is null for an account that "
+        "holds value but has no recorded balance.",
+    )
     register(
         mcp,
         accounts_set,
@@ -1476,4 +1130,43 @@ def register_accounts_tools(mcp: FastMCP) -> None:
         "reviews(kind='account_links') and decide with identity_links_decide. "
         "Revert via app.audit_log; no undo tool yet.",
     )
-    register_accounts_coarse_writes(mcp)
+    register(
+        mcp,
+        accounts_balance_assert,
+        "accounts_balance_assert",
+        "Declare a manual balance assertion present or absent for one resolved "
+        "account and date. Present requires amount and upserts "
+        'app.balance_assertions; omitted notes keep the existing note and "" '
+        "clears it. Absent forbids amount and notes, requires exact "
+        "payload-bound confirmation, and hard-deletes the assertion. Repeat an "
+        "unchanged target state returns mutation_nothing_to_do. Reverse a "
+        "mutation with system_audit_undo(operation_id=...). Amounts are positions "
+        "in the currency named by summary.display_currency.",
+        input_schema_extra={
+            "allOf": [
+                {
+                    "if": {
+                        "properties": {"state": {"const": "absent"}},
+                        "required": ["state"],
+                    },
+                    "then": {
+                        "not": {
+                            "anyOf": [
+                                {"required": ["amount"]},
+                                {"required": ["notes"]},
+                            ]
+                        },
+                    },
+                    "else": {
+                        "required": ["amount"],
+                        "properties": {
+                            "amount": {"not": {"type": "null"}},
+                        },
+                        "not": {
+                            "anyOf": [{"required": ["confirmation_token"]}],
+                        },
+                    },
+                }
+            ]
+        },
+    )

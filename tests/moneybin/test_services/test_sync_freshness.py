@@ -60,7 +60,7 @@ def test_new_rates_wait_only_for_the_models_that_read_them(
     db.execute(
         """
         INSERT INTO raw.ofx_accounts
-            (account_id, account_type, source_file, extracted_at, loaded_at,
+            (source_account_key, account_type, source_file, extracted_at, loaded_at,
              source_type, source_origin)
         VALUES ('a', 'CHECKING', 'a.ofx', ?, ?, 'ofx', 'bank_a')
         """,

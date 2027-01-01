@@ -9,6 +9,16 @@ from typing import cast
 
 import typer
 
+from moneybin.cli.filters import (
+    accounts_option,
+    from_option,
+    limit_option,
+    max_amount_option,
+    min_amount_option,
+    parse_amount_range,
+    parse_date_range,
+    to_option,
+)
 from moneybin.cli.output import (
     OutputFormat,
     currency_label,
@@ -29,8 +39,6 @@ from moneybin.cli.render import (
 from moneybin.cli.utils import (
     generated_cli_command,
     get_terminal_policy,
-    parse_cli_date,
-    parse_cli_decimal,
 )
 
 logger = logging.getLogger(__name__)
@@ -58,8 +66,9 @@ def _continuation_command(invocation: dict[str, object], next_cursor: str) -> st
     for flag, value in (
         ("--from", invocation["date_from"]),
         ("--to", invocation["date_to"]),
-        ("--amount-min", invocation["amount_min"]),
-        ("--amount-max", invocation["amount_max"]),
+        ("--merchant", invocation["merchant"]),
+        ("--min-amount", invocation["min_amount"]),
+        ("--max-amount", invocation["max_amount"]),
         ("--description", invocation["description"]),
     ):
         if value is not None:
@@ -101,24 +110,17 @@ def _list_actions(next_cursor: str | None, invocation: dict[str, object]) -> lis
 
 
 def transactions_list(
-    accounts: list[str] = typer.Option(
-        [], "--account", help="Account name, handle or id (repeatable)."
-    ),
-    date_from: str | None = typer.Option(
-        None, "--from", help="Start date YYYY-MM-DD, inclusive."
-    ),
-    date_to: str | None = typer.Option(
-        None, "--to", help="End date YYYY-MM-DD, inclusive."
+    accounts: list[str] = accounts_option,
+    date_from: str | None = from_option,
+    date_to: str | None = to_option,
+    merchant: str | None = typer.Option(
+        None, "--merchant", help="Merchant name or id."
     ),
     categories: list[str] = typer.Option(
-        [], "--category", help="Category filter (repeatable)."
+        [], "--category", help="Exact top-level category name (repeatable)."
     ),
-    amount_min: str | None = typer.Option(
-        None, "--amount-min", help="Minimum amount as decimal string (e.g. '-50.00')."
-    ),
-    amount_max: str | None = typer.Option(
-        None, "--amount-max", help="Maximum amount as decimal string."
-    ),
+    min_amount: str | None = min_amount_option,
+    max_amount: str | None = max_amount_option,
     description: str | None = typer.Option(
         None, "--description", help="ILIKE pattern against description and memo."
     ),
@@ -130,7 +132,7 @@ def transactions_list(
             "`moneybin review` offers (transfers and archived accounts excluded)."
         ),
     ),
-    limit: int = typer.Option(50, "--limit", help="Maximum rows to return."),
+    limit: int = limit_option(50),
     cursor: str | None = typer.Option(
         None, "--cursor", help="Pagination token from previous call."
     ),
@@ -149,25 +151,14 @@ def transactions_list(
     with handle_cli_errors():
         # The service takes ISO strings and compares them inside DuckDB, so a
         # mistyped date has to be refused here.
-        if date_from is not None:
-            date_from = parse_cli_date(date_from, "--from").isoformat()
-        if date_to is not None:
-            date_to = parse_cli_date(date_to, "--to").isoformat()
-        parsed_min = (
-            parse_cli_decimal(amount_min, "--amount-min")
-            if amount_min is not None
-            else None
-        )
-        parsed_max = (
-            parse_cli_decimal(amount_max, "--amount-max")
-            if amount_max is not None
-            else None
-        )
+        start, end = parse_date_range(date_from, date_to)
+        parsed_min, parsed_max = parse_amount_range(min_amount, max_amount)
         with get_database(read_only=True) as db:
             result = TransactionService(db).get(
                 accounts=accounts or None,
-                date_from=date_from,
-                date_to=date_to,
+                date_from=start.isoformat() if start else None,
+                date_to=end.isoformat() if end else None,
+                merchant=merchant,
                 categories=categories or None,
                 amount_min=parsed_min,
                 amount_max=parsed_max,
@@ -182,29 +173,11 @@ def transactions_list(
 
     from moneybin.privacy.payloads.transactions import (
         TransactionGetPayload,
-        TransactionRow,
     )
     from moneybin.protocol.envelope import build_envelope
 
     payload = TransactionGetPayload(
-        transactions=[
-            TransactionRow(
-                transaction_id=t.transaction_id,
-                account_id=t.account_id,
-                transaction_date=t.transaction_date,
-                amount=t.amount,
-                currency_code=t.currency_code,
-                description=t.description,
-                memo=t.memo,
-                source_type=t.source_type,
-                category=t.category,
-                subcategory=t.subcategory,
-                notes=t.notes,
-                tags=t.tags,
-                splits=t.splits,
-            )
-            for t in result.transactions
-        ],
+        transactions=result.transactions,
         next_cursor=result.next_cursor,
     )
     envelope = build_envelope(
@@ -220,8 +193,9 @@ def transactions_list(
                 "categories": categories,
                 "date_from": date_from,
                 "date_to": date_to,
-                "amount_min": amount_min,
-                "amount_max": amount_max,
+                "merchant": merchant,
+                "min_amount": min_amount,
+                "max_amount": max_amount,
                 "description": description,
                 "uncategorized": uncategorized,
                 "limit": limit,

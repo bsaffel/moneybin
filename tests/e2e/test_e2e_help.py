@@ -45,7 +45,6 @@ _HELP_COMMANDS: list[list[str]] = [
     ["accounts", "balance"],
     ["transactions"],
     ["transactions", "matches"],
-    ["transactions", "review"],
     ["transactions", "create"],
     ["transactions", "audit"],
     ["transactions", "list"],
@@ -66,8 +65,6 @@ _HELP_COMMANDS: list[list[str]] = [
     ["transactions", "splits", "clear"],
     ["transactions", "categorize"],
     ["transactions", "categorize", "auto"],
-    ["transactions", "categorize", "auto", "review"],
-    ["transactions", "categorize", "auto", "accept"],
     ["transactions", "categorize", "auto", "stats"],
     ["transactions", "categorize", "auto", "rules"],
     ["transactions", "categorize", "rules"],
@@ -123,6 +120,7 @@ _HELP_COMMANDS: list[list[str]] = [
     ["system", "doctor"],
     ["mcp"],
     ["mcp", "config"],
+    ["mcp", "remote"],
     ["stats"],
     ["accounts", "list"],
     ["accounts", "get"],
@@ -143,17 +141,12 @@ _HELP_COMMANDS: list[list[str]] = [
     ["investments", "securities", "list"],
     ["investments", "securities", "add"],
     ["investments", "securities", "set"],
-    ["investments", "securities", "links"],
-    ["investments", "securities", "links", "pending"],
-    ["investments", "securities", "links", "set"],
-    ["investments", "securities", "links", "history"],
     ["reports", "list"],
     ["reports", "run"],
     ["reports", "explain"],
     ["reports", "create"],
     ["reports", "set"],
     ["reports", "delete"],
-    ["reports", "reclassify"],
     ["reports", "net-worth"],
     ["reports", "net-worth-currencies"],
     ["reports", "net-worth-accounts"],
@@ -167,25 +160,18 @@ _HELP_COMMANDS: list[list[str]] = [
     ["sql"],
     ["sql", "query"],
     ["export"],
-    # top-level review leaf
     ["review"],
-    # accounts links subgroup + leaves
+    ["review", "list"],
+    ["review", "decide"],
+    # accounts links
     ["accounts", "links"],
-    ["accounts", "links", "pending"],
-    ["accounts", "links", "set"],
-    ["accounts", "links", "history"],
     ["accounts", "links", "run"],
-    # merchants links subgroup + leaves
+    # merchants links
     ["merchants", "links"],
-    ["merchants", "links", "pending"],
-    ["merchants", "links", "set"],
-    ["merchants", "links", "history"],
     ["merchants", "links", "run"],
-    # categories mappings subgroup + leaves
+    # categories mappings
     ["categories", "mappings"],
-    ["categories", "mappings", "pending"],
     ["categories", "mappings", "remove"],
-    ["categories", "mappings", "set"],
 ]
 
 _runner = CliRunner()

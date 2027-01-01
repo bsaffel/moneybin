@@ -177,8 +177,8 @@ async def test_gzip_is_decoded_once() -> None:
     [
         (b"private invalid json", "identity"),
         (b"private invalid gzip", "gzip"),
-        (gzip.compress(b"{}")[:-4], "gzip"),
-        (gzip.compress(b"{}") + gzip.compress(b"{}"), "gzip"),
+        (gzip.compress(b"{}", mtime=0)[:-4], "gzip"),
+        (gzip.compress(b"{}", mtime=0) + gzip.compress(b"{}", mtime=0), "gzip"),
         (b"private", "br"),
     ],
 )

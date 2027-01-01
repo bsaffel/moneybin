@@ -152,13 +152,13 @@ def insert_event(
     db.execute(
         """
         INSERT INTO raw.plaid_accounts
-            (account_id, account_type, name, source_file, source_type,
+            (source_account_key, account_type, name, source_file, source_type,
              source_origin, extracted_at)
         SELECT ?, 'investment', 'Synthetic Investment Account',
                'scenario_accounts', 'plaid', 'scenario_metadata', ?::TIMESTAMP
         WHERE NOT EXISTS (
             SELECT 1 FROM raw.plaid_accounts
-            WHERE account_id = ? AND source_origin = 'scenario_metadata'
+            WHERE source_account_key = ? AND source_origin = 'scenario_metadata'
         )
         """,
         [account_id, created_at, account_id],

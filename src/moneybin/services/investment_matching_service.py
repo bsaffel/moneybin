@@ -4,7 +4,6 @@ import logging
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from time import perf_counter
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
@@ -13,11 +12,6 @@ from moneybin.database import Database
 from moneybin.errors import UserError
 from moneybin.investments.event_choices import validate_selection
 from moneybin.investments.event_planning import PlanningResult, Proposal, evaluate_plan
-from moneybin.metrics.registry import (
-    INVESTMENT_MATCH_DECISIONS_TOTAL,
-    INVESTMENT_MATCH_DURATION_SECONDS,
-    INVESTMENT_MATCH_PROPOSALS_TOTAL,
-)
 from moneybin.repositories.investment_match_decisions_repo import (
     InvestmentMatchDecisionsRepo,
 )
@@ -56,26 +50,6 @@ def supports_investment_operation_undo(actions: Iterable[str]) -> bool:
         "investment_match.supersede",
         "investment_match.stale",
     }
-
-
-def record_committed_investment_decisions(
-    decisions: Sequence[tuple[Literal["accepted", "rejected", "reversed"], bool]],
-    *,
-    duration_seconds: float,
-) -> None:
-    """Publish bounded first-decision telemetry only after its transaction commits."""
-    if not decisions:
-        return
-    try:
-        for status, eligible in decisions:
-            INVESTMENT_MATCH_DECISIONS_TOTAL.labels(
-                decision=status, auto_eligible=str(eligible).lower()
-            ).inc()
-        INVESTMENT_MATCH_DURATION_SECONDS.labels(operation="decision").observe(
-            duration_seconds
-        )
-    except Exception:
-        logger.warning("Investment decision telemetry could not be recorded")
 
 
 @dataclass(frozen=True)
@@ -174,10 +148,7 @@ class InvestmentMatchingService:
         locked_components: Sequence[Mapping[str, Any]] | None = None,
     ) -> InvestmentPlanResult:
         """Plan against one transaction snapshot and commit only pending/stale rows."""
-        started = perf_counter()
-        dispositions: list[tuple[str, str]] = []
-        self._db.begin()
-        try:
+        with self._db.transaction():
             from moneybin.services.investment_membership_service import (
                 InvestmentMembershipService,
             )
@@ -213,7 +184,6 @@ class InvestmentMatchingService:
                         code=error_codes.MUTATION_INVALID_INPUT,
                     )
             plan = self._plan(existing, authoritative_components)
-            dispositions.extend((band, "suppressed") for band in plan.suppressed_bands)
             proposals = plan.proposals
             desired = {
                 (p.relationship_fingerprint, p.candidate_graph_fingerprint)
@@ -229,7 +199,6 @@ class InvestmentMatchingService:
                     stale += self._repo.mark_stale(
                         row["proposal_id"], actor=actor, in_outer_txn=True
                     )
-                    dispositions.append((row["confidence_band"], "stale"))
             pending = {
                 (row["relationship_fingerprint"], row["candidate_graph_fingerprint"])
                 for row in existing
@@ -251,11 +220,7 @@ class InvestmentMatchingService:
                     continue
                 self._repo.insert_pending(proposal, actor=actor, in_outer_txn=True)
                 proposed += 1
-                dispositions.append((
-                    proposal.confidence_band,
-                    "pending_competing" if proposal.is_competing else "pending_unique",
-                ))
-            result = InvestmentPlanResult(
+            return InvestmentPlanResult(
                 proposed,
                 stale,
                 len(plan.suppressed_relationships),
@@ -263,21 +228,6 @@ class InvestmentMatchingService:
                 sum(p.is_competing for p in proposals),
                 unchanged,
             )
-            self._db.commit()
-        except BaseException:
-            self._db.rollback()
-            raise
-        try:
-            for band, outcome in dispositions:
-                INVESTMENT_MATCH_PROPOSALS_TOTAL.labels(
-                    band=band, outcome=outcome
-                ).inc()
-            INVESTMENT_MATCH_DURATION_SECONDS.labels(operation="plan").observe(
-                perf_counter() - started
-            )
-        except Exception:
-            logger.warning("Investment planning telemetry could not be recorded")
-        return result
 
     def pending(self) -> list[dict[str, Any]]:
         """Read persisted pending evidence without rerunning assignment."""
@@ -606,20 +556,10 @@ class InvestmentMatchingService:
         field_choices: Sequence[Mapping[str, str]] = (),
     ) -> None:
         """Commit a whole-Proposal rejection and affected stale rows atomically."""
-        started = perf_counter()
-        self._db.begin()
-        try:
+        with self._db.transaction():
             proposal = self.prepare_decision(
                 decision_id, decision=decision, field_choices=field_choices
             )
-            reversed_outcomes: list[
-                tuple[Literal["accepted", "rejected", "reversed"], bool]
-            ] = [
-                ("reversed", bool(row["auto_eligible"]))
-                for row in self._repo.all_rows()
-                if decision == "accept"
-                and row["proposal_id"] in proposal.supersedes_decision_ids
-            ]
             event = self.apply_in_active_txn(
                 decision_id,
                 decision=decision,
@@ -628,21 +568,6 @@ class InvestmentMatchingService:
                 prepared=proposal,
             )
             self.invalidate_pending(actor=actor, parent_audit_id=event.audit_id)
-            self._db.commit()
-        except BaseException:
-            self._db.rollback()
-            raise
-        outcomes: list[tuple[Literal["accepted", "rejected", "reversed"], bool]] = [
-            (
-                "accepted" if decision == "accept" else "rejected",
-                proposal.auto_eligible,
-            )
-        ]
-        record_committed_investment_decisions(
-            outcomes + reversed_outcomes,
-            duration_seconds=perf_counter() - started,
-        )
-
         if decision == "accept":
             from moneybin.services.restate import restate_after_write
             from moneybin.tables import (

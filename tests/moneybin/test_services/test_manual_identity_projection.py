@@ -11,6 +11,7 @@ from moneybin.repositories.account_link_decisions_repo import AccountLinkDecisio
 from moneybin.repositories.account_links_repo import AccountLinksRepo
 from moneybin.repositories.securities_repo import SecuritiesRepo
 from moneybin.repositories.security_links_repo import SecurityLinksRepo
+from moneybin.services.audit_service import AuditService
 from moneybin.services.mutation_context import operation
 from moneybin.services.undo_service import UndoService
 
@@ -136,6 +137,34 @@ def test_inactive_account_decisions_leave_frozen_fallback(
     add_account_edge(db, "a", "b", status=status)
     create_identity_views(db)
     assert _accounts(db) == [("m", "a")]
+
+
+def test_a_repaired_profiles_link_moves_the_row_without_a_new_generation(
+    db: Database,
+) -> None:
+    """What the removed `db reissue-account-ids` left still names the account."""
+    add_manual_observation(db)
+    db.execute(
+        """
+        INSERT INTO app.account_links (
+            link_id, account_id, ref_kind, ref_value, source_type, source_origin,
+            status, decided_by, decided_at
+        ) VALUES ('alias1', 'b', 'source_native', 'a', 'manual', 'user',
+                  'accepted', 'system', NOW())
+        """
+    )
+    AuditService(db).record_audit_event(
+        action="account_link.alias",
+        target=("app", "account_links", "alias1"),
+        before=None,
+        after={"account_id": "b", "status": "accepted"},
+        actor="cli",
+    )
+    create_identity_views(db)
+    assert db.execute(
+        "SELECT account_id, account_identity_generation = SHA256('') "
+        "FROM prep.int_manual__investment_identity"
+    ).fetchall() == [("b", True)]
 
 
 def test_duplicate_equivalent_account_edges_do_not_multiply_rows(db: Database) -> None:

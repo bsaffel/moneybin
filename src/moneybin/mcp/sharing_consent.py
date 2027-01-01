@@ -12,7 +12,7 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal, TypedDict
 
 from fastmcp.server.dependencies import get_context
 
@@ -20,9 +20,9 @@ from moneybin import error_codes
 from moneybin.database import Database, get_database
 from moneybin.errors import RecoveryAction, UserError
 from moneybin.mcp.remote.context import current_remote_context
-from moneybin.metrics.registry import MCP_SHARING_CONSENT_TOTAL
 from moneybin.privacy.authorization import DisclosureDeniedError
 from moneybin.privacy.disclosure import AIHost, remote_host_for_recipient_name
+from moneybin.privacy.metadata import classified_value, public_literal, sequence_value
 from moneybin.privacy.sensitivity import Sensitivity, sensitivity_to_tier
 from moneybin.privacy.sql_query import query_read_classes, query_read_tier
 from moneybin.privacy.taxonomy import DataClass, Tier
@@ -46,6 +46,25 @@ _CONTENT_FREE_CODES = frozenset({
     error_codes.PRIVACY_SHARING_CONSENT_REQUIRED,
     error_codes.PRIVACY_CONSENT_GRANT_NOT_ALLOWED,
 })
+
+
+class _SharingRefusal(TypedDict):
+    code: Literal["privacy_sharing_consent_required"]
+    message: str
+    hint: str
+
+
+class _ConsentRecovery(TypedDict):
+    tool: Literal["privacy"]
+    arguments: dict[str, Literal["status"]]
+    rationale: str
+    confidence: Literal["suggested"]
+    idempotent: Literal[True]
+
+
+class _WithheldReceipt(TypedDict):
+    operation_id: str
+    result_withheld: Literal[True]
 
 
 @dataclass(frozen=True)
@@ -114,7 +133,34 @@ class SharingGate:
 
     def refusal(self) -> ResponseEnvelope[Any]:
         """The refusal envelope: no data, and nothing about what was withheld."""
-        return build_error_envelope(error=self.refusal_error(), sensitivity="low")
+        envelope = build_error_envelope(error=self.refusal_error(), sensitivity="low")
+        context = current_remote_context()
+        if context is None:
+            return envelope
+        canonical = (
+            remote_host_for_recipient_name(context.verified_host)
+            if context.verified_host
+            else None
+        )
+        if self.host != canonical:
+            return envelope
+        # Only this gate's own release-authored strings and recipient table
+        # are eligible. Never classify a tool's error by its code.
+        document = envelope.to_dict()
+        facts = {
+            "error": classified_value(
+                document["error"],
+                contract_type=Annotated[_SharingRefusal, DataClass.AGGREGATE],
+            ),
+            "data": sequence_value([]),
+        }
+        if "recovery_actions" in document:
+            facts["recovery_actions"] = classified_value(
+                document["recovery_actions"],
+                contract_type=Annotated[list[_ConsentRecovery], DataClass.AGGREGATE],
+            )
+        envelope.metadata_disclosures = facts
+        return envelope
 
     def refusal_error(self) -> UserError:
         """Why the call was refused and what the person can do."""
@@ -170,21 +216,41 @@ class SharingGate:
 
     def _withheld_write(self) -> ResponseEnvelope[Any]:
         """A committed write whose consent ended mid-call: say so, so nobody retries."""
-        return build_envelope(
+        action = (
+            "The operation finished; do not repeat it. Its result was withheld "
+            "because consent to share financial data ended during the call."
+        )
+        envelope = build_envelope(
             data={"operation_id": self.operation_id, "result_withheld": True},
             sensitivity="low",
             classes_returned=["record_id"],
-            actions=[
-                "The operation finished; do not repeat it. Its result was withheld "
-                "because consent to share financial data ended during the call."
-            ],
+            actions=[action],
         )
+        if self.operation_id is not None:
+            envelope.metadata_disclosures = {
+                "data": classified_value(
+                    envelope.data,
+                    contract_type=Annotated[_WithheldReceipt, DataClass.RECORD_ID],
+                ),
+                "actions": sequence_value([public_literal(action)]),
+            }
+        return envelope
 
     def release(self, envelope: ResponseEnvelope[Any]) -> ResponseEnvelope[Any]:
         """Decide one finished response; call immediately before it leaves."""
         error = envelope.error
         if error is not None and error.code in _CONTENT_FREE_CODES:
             self.decision = "refused"
+            # Query guards raise a UserError, so the decorator rebuilds the
+            # envelope without its evidence. Restore only the exact refusal.
+            if (
+                current_remote_context() is not None
+                and error.code == error_codes.PRIVACY_SHARING_CONSENT_REQUIRED
+                and envelope.metadata_disclosures is None
+            ):
+                refusal = self.refusal()
+                if envelope.to_json() == refusal.to_json():
+                    return refusal
             return envelope
         tier = max(
             sensitivity_to_tier(Sensitivity(envelope.summary.sensitivity)),
@@ -208,10 +274,6 @@ class SharingGate:
             "sharing_grant_id": self.grant_id if self.decision == "allowed" else None,
             "recipient_key": self.recipient_key,
         }
-
-    def count(self) -> None:
-        """Count the decision once per finished call."""
-        MCP_SHARING_CONSENT_TOTAL.labels(decision=self.decision or "refused").inc()
 
 
 _active_gate: ContextVar[SharingGate | None] = ContextVar(

@@ -47,12 +47,14 @@ def system_status(
     from moneybin.adapters import system_status_adapters as status_adapters
     from moneybin.config import get_settings
     from moneybin.exports.service import ExportService
-    from moneybin.privacy.classified_envelope import build_classified_envelope
+    from moneybin.privacy.classification import classify
     from moneybin.privacy.payloads.system import (
         OverviewStatus,
         SystemStatusCoarsePayload,
         SystemStatusSection,
     )
+    from moneybin.privacy.redaction import redact_typed
+    from moneybin.protocol.envelope import build_envelope
     from moneybin.services.system_service import SystemService, database_connections
 
     # Text prints neither connections nor sheets, so it skips both lookups.
@@ -83,9 +85,11 @@ def system_status(
     ]
     if as_json:
         warn_withheld_accounts(s.withheld)
-    envelope = build_classified_envelope(
-        SystemStatusCoarsePayload(sections=sections),
-        contract_type=[type(section) for section in sections],
+    classification = classify(*(type(section) for section in sections))
+    envelope = build_envelope(
+        data=redact_typed(SystemStatusCoarsePayload(sections=sections), None),
+        sensitivity=classification.sensitivity,
+        classes_returned=classification.classes_returned,
         total_count=len(sections),
         returned_count=len(sections),
     )
@@ -102,7 +106,9 @@ def system_status(
     transaction_range = (
         f"{s.transactions_count:,} ({min_d} – {max_d})" if s.transactions_count else "0"
     )
+    kind = "sample and personal" if s.profile_kind == "mixed" else s.profile_kind
     pairs = [
+        ("Profile", f"{get_settings().profile} ({kind} data)"),
         ("Accounts", s.accounts_count),
         ("Transactions", transaction_range),
         ("Last import", str(s.last_import_at or "never")),

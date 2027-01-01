@@ -11,12 +11,9 @@ closes this by revalidating each affected table's declared
 write path calls, refusing with ``error_codes.UNDO_VALUE_INADMISSIBLE``
 instead of writing the row back.
 
-Coverage is every ``BaseRepo`` table with a category/subcategory-shaped text
-column, found by sweeping the schema rather than trusting a fixed list: the
-six the issue named (``user_categories``, ``user_merchants``,
-``transaction_splits``, ``budgets``, ``categorization_rules``,
-``proposed_rules``) plus three the sweep also found
-(``transaction_categories``, ``rule_conflicts``, ``categorization_decisions``).
+A table that names its category by id instead refuses to restore a row whose
+category has since been deleted, and a category that is in use cannot be undone
+away.
 
 Repos, not services, are exercised directly: ``BaseRepo.insert``/``delete``
 carry no validation of their own (validation is a service-layer concern), so
@@ -26,6 +23,7 @@ would have — no service-layer bypass or synthetic ``AuditEvent`` needed.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from decimal import Decimal
 
 import pytest
@@ -33,6 +31,7 @@ import pytest
 from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import UserError
+from moneybin.repositories.base import BaseRepo
 from moneybin.repositories.budgets_repo import BudgetsRepo
 from moneybin.repositories.categorization_decisions_repo import (
     CategorizationDecisionsRepo,
@@ -44,6 +43,8 @@ from moneybin.repositories.transaction_categories_repo import TransactionCategor
 from moneybin.repositories.transaction_splits_repo import TransactionSplitsRepo
 from moneybin.repositories.user_categories_repo import UserCategoriesRepo
 from moneybin.repositories.user_merchants_repo import UserMerchantsRepo
+from moneybin.services.audit_service import AuditEvent
+from tests.moneybin.db_helpers import ensure_category
 
 
 class TestUserCategoriesRefusesInadmissibleRestore:
@@ -99,164 +100,151 @@ class TestUserCategoriesRefusesInadmissibleRestore:
         assert exc_info.value.code == error_codes.UNDO_VALUE_INADMISSIBLE
 
 
-class TestUserMerchantsRefusesInadmissibleRestore:
-    """app.user_merchants: undo refuses a blank category/subcategory."""
-
-    def test_delete_undo_refuses_blank_category(self, db: Database) -> None:
-        repo = UserMerchantsRepo(db)
-        merchant_id = repo.insert(
-            raw_pattern="AMZN",
-            match_type="contains",
-            canonical_name="Amazon",
-            category="   ",
-            subcategory=None,
-            category_id=None,
-            created_by="user",
-            exemplars=None,
-            actor="user",
-        ).target_id
-        assert merchant_id is not None
-        delete_event = repo.delete(merchant_id, actor="user")
-
-        with pytest.raises(UserError) as exc_info:
-            repo.undo_event(delete_event, actor="user")
-
-        assert exc_info.value.code == error_codes.UNDO_VALUE_INADMISSIBLE
-        assert "category" in str(exc_info.value)
+def _delete_merchant(db: Database, category_id: str) -> tuple[BaseRepo, AuditEvent]:
+    repo = UserMerchantsRepo(db)
+    merchant_id = repo.insert(
+        raw_pattern="AMZN",
+        match_type="contains",
+        canonical_name="Amazon",
+        category_id=category_id,
+        created_by="user",
+        exemplars=None,
+        actor="user",
+    ).target_id
+    assert merchant_id is not None
+    return repo, repo.delete(merchant_id, actor="user")
 
 
-class TestTransactionSplitsRefusesInadmissibleRestore:
-    """app.transaction_splits: undo refuses a blank category/subcategory."""
-
-    def test_delete_undo_refuses_blank_subcategory(self, db: Database) -> None:
-        repo = TransactionSplitsRepo(db)
-        add = repo.insert(
-            split_id="split1",
-            transaction_id="txn_1",
-            amount=Decimal("10.00"),
-            category="Dining",
-            subcategory="   ",
-            category_id=None,
-            note=None,
-            ord=0,
-            actor="cli",
-        )
-        assert add.target_id == "split1"
-        delete_event = repo.delete(split_id="split1", actor="cli")
-
-        with pytest.raises(UserError) as exc_info:
-            repo.undo_event(delete_event, actor="cli")
-
-        assert exc_info.value.code == error_codes.UNDO_VALUE_INADMISSIBLE
-        assert "subcategory" in str(exc_info.value)
+def _delete_split(db: Database, category_id: str) -> tuple[BaseRepo, AuditEvent]:
+    repo = TransactionSplitsRepo(db)
+    repo.insert(
+        split_id="split1",
+        transaction_id="txn_1",
+        amount=Decimal("10.00"),
+        category_id=category_id,
+        note=None,
+        ord=0,
+        actor="cli",
+    )
+    return repo, repo.delete(split_id="split1", actor="cli")
 
 
-class TestBudgetsRefusesInadmissibleRestore:
-    """app.budgets: undo refuses a blank category."""
-
-    def test_delete_undo_refuses_blank_category(self, db: Database) -> None:
-        repo = BudgetsRepo(db)
-        event = repo.insert(
-            category="   ",
-            category_id=None,
-            monthly_amount=Decimal("500.00"),
-            start_month="2026-01",
-            actor="cli",
-        )
-        budget_id = event.target_id
-        assert budget_id is not None
-        delete_event = repo.delete(budget_id, actor="cli")
-
-        with pytest.raises(UserError) as exc_info:
-            repo.undo_event(delete_event, actor="cli")
-
-        assert exc_info.value.code == error_codes.UNDO_VALUE_INADMISSIBLE
-        assert "category" in str(exc_info.value)
+def _delete_budget(db: Database, category_id: str) -> tuple[BaseRepo, AuditEvent]:
+    repo = BudgetsRepo(db)
+    budget_id = repo.insert(
+        category_id=category_id,
+        monthly_amount=Decimal("500.00"),
+        start_month="2026-01",
+        actor="cli",
+    ).target_id
+    assert budget_id is not None
+    return repo, repo.delete(budget_id, actor="cli")
 
 
-class TestCategorizationRulesRefusesInadmissibleRestore:
-    """app.categorization_rules: undo refuses a blank category/subcategory."""
-
-    def test_delete_undo_refuses_blank_category(self, db: Database) -> None:
-        repo = CategorizationRulesRepo(db)
-        event = repo.insert(
-            name="Coffee rule",
-            merchant_pattern="STARBUCKS",
-            match_type="contains",
-            min_amount=None,
-            max_amount=None,
-            account_id=None,
-            category="   ",
-            subcategory=None,
-            category_id=None,
-            priority=100,
-            created_by="user",
-            actor="cli",
-        )
-        rule_id = event.target_id
-        assert rule_id is not None
-        delete_event = repo.delete(rule_id, actor="cli")
-        assert delete_event is not None
-
-        with pytest.raises(UserError) as exc_info:
-            repo.undo_event(delete_event, actor="cli")
-
-        assert exc_info.value.code == error_codes.UNDO_VALUE_INADMISSIBLE
-        assert "category" in str(exc_info.value)
+def _delete_rule(db: Database, category_id: str) -> tuple[BaseRepo, AuditEvent]:
+    repo = CategorizationRulesRepo(db)
+    rule_id = repo.insert(
+        name="Coffee rule",
+        merchant_pattern="STARBUCKS",
+        match_type="contains",
+        min_amount=None,
+        max_amount=None,
+        account_id=None,
+        category_id=category_id,
+        priority=100,
+        created_by="user",
+        actor="cli",
+    ).target_id
+    assert rule_id is not None
+    event = repo.delete(rule_id, actor="cli")
+    assert event is not None
+    return repo, event
 
 
-class TestProposedRulesRefusesInadmissibleRestore:
-    """app.proposed_rules: undo refuses a blank category/subcategory."""
+def _delete_proposal(db: Database, category_id: str) -> tuple[BaseRepo, AuditEvent]:
+    repo = ProposedRulesRepo(db)
+    proposed_rule_id = repo.insert(
+        merchant_pattern="STARBUCKS",
+        match_type="contains",
+        category_id=category_id,
+        status="pending",
+        sample_txn_ids=["txn_1"],
+        actor="cli",
+    ).target_id
+    assert proposed_rule_id is not None
+    return repo, repo.delete(proposed_rule_id, actor="cli")
 
-    def test_delete_undo_refuses_blank_category(self, db: Database) -> None:
-        repo = ProposedRulesRepo(db)
-        event = repo.insert(
-            merchant_pattern="STARBUCKS",
-            match_type="contains",
-            category="   ",
-            subcategory=None,
-            category_id=None,
-            status="pending",
-            sample_txn_ids=["txn_1"],
-            actor="cli",
-        )
-        proposed_rule_id = event.target_id
-        assert proposed_rule_id is not None
-        delete_event = repo.delete(proposed_rule_id, actor="cli")
 
-        with pytest.raises(UserError) as exc_info:
-            repo.undo_event(delete_event, actor="cli")
+def _clear_transaction(db: Database, category_id: str) -> tuple[BaseRepo, AuditEvent]:
+    repo = TransactionCategoriesRepo(db)
+    repo.set("txn_1", category_id=category_id, actor="cli")
+    event = repo.clear("txn_1", actor="cli")
+    assert event is not None
+    return repo, event
+
+
+_REFERENCING_ROWS = [
+    _delete_merchant,
+    _delete_split,
+    _delete_budget,
+    _delete_rule,
+    _delete_proposal,
+    _clear_transaction,
+]
+
+
+@pytest.mark.parametrize("delete_row", _REFERENCING_ROWS)
+class TestRowsThatNameACategoryById:
+    """Undo brings back a row only while its category still exists."""
+
+    def test_refuses_when_the_category_is_gone(
+        self,
+        db: Database,
+        delete_row: Callable[[Database, str], tuple[BaseRepo, AuditEvent]],
+    ) -> None:
+        category_id = ensure_category(db, "Dining")
+        repo, event = delete_row(db, category_id)
+        UserCategoriesRepo(db).delete(category_id, actor="cli")
+
+        with pytest.raises(UserError, match="no longer exists") as exc_info:
+            repo.undo_event(event, actor="cli")
 
         assert exc_info.value.code == error_codes.UNDO_VALUE_INADMISSIBLE
-        assert "category" in str(exc_info.value)
+        assert exc_info.value.recovery_actions
+        assert db.execute(
+            f"SELECT COUNT(*) FROM {repo.table_ref.full_name}"  # noqa: S608  # TableRef constant
+        ).fetchone() == (0,)
+
+    def test_restores_the_row_while_the_category_exists(
+        self,
+        db: Database,
+        delete_row: Callable[[Database, str], tuple[BaseRepo, AuditEvent]],
+    ) -> None:
+        category_id = ensure_category(db, "Dining")
+        repo, event = delete_row(db, category_id)
+
+        repo.undo_event(event, actor="cli")
+
+        assert db.execute(
+            f"SELECT category_id FROM {repo.table_ref.full_name}"  # noqa: S608  # TableRef constant
+        ).fetchall() == [(category_id,)]
 
 
-class TestTransactionCategoriesRefusesInadmissibleRestore:
-    """app.transaction_categories: undo refuses a blank category/subcategory.
+def test_undo_refuses_to_remove_a_category_in_use(db: Database) -> None:
+    repo = UserCategoriesRepo(db)
+    created = repo.insert(category="Dining", actor="cli")
+    assert created.target_id is not None
+    BudgetsRepo(db).insert(
+        category_id=created.target_id,
+        monthly_amount=Decimal("500.00"),
+        start_month="2026-01",
+        actor="cli",
+    )
 
-    Found by re-sweeping every ``BaseRepo`` table's schema for a
-    category/subcategory text column rather than trusting the issue's
-    six-table list — the per-transaction categorization table has the
-    identical shape and was missing from the first pass.
-    """
+    with pytest.raises(UserError, match="used by budgets") as exc_info:
+        repo.undo_event(created, actor="cli")
 
-    def test_delete_undo_refuses_blank_category(self, db: Database) -> None:
-        repo = TransactionCategoriesRepo(db)
-        repo.set(
-            "txn_1",
-            category="   ",
-            subcategory=None,
-            category_id=None,
-            actor="cli",
-        )
-        delete_event = repo.clear("txn_1", actor="cli")
-        assert delete_event is not None
-
-        with pytest.raises(UserError) as exc_info:
-            repo.undo_event(delete_event, actor="cli")
-
-        assert exc_info.value.code == error_codes.UNDO_VALUE_INADMISSIBLE
-        assert "category" in str(exc_info.value)
+    assert exc_info.value.code == error_codes.TAXONOMY_CATEGORY_HAS_REFERENCES
 
 
 class TestRuleConflictsRefusesInadmissibleRestore:
@@ -325,19 +313,21 @@ class TestCategorizationDecisionsRefusesInadmissibleRestore:
         repo = CategorizationDecisionsRepo(db)
         pending = repo.ensure_pending("txn_1", actor="cli")
         decision_id = str(pending["decision_id"])
-        # Materialize a blank-category transaction_categories row directly
-        # (as if written before #517's write-path guard existed) for
-        # update_status's accepted branch to snapshot.
+        # A blank category name (as if written before #517's write-path guard
+        # existed) for update_status's accepted branch to snapshot.
+        category_id = ensure_category(db, "   ")
         db.conn.execute(
-            "INSERT INTO app.transaction_categories "
-            "(transaction_id, category, subcategory, category_id) "
-            "VALUES ('txn_1', '   ', NULL, 'cat_1')"
+            """
+            INSERT INTO app.transaction_categories (transaction_id, category_id)
+            VALUES ('txn_1', ?)
+            """,
+            [category_id],
         )
         with operation() as accept_op:
             repo.update_status(
                 decision_id,
                 status="accepted",
-                category_id="cat_1",
+                category_id=category_id,
                 merchant_id=None,
                 decided_by="user",
                 actor="cli",
@@ -360,35 +350,6 @@ class TestCategorizationDecisionsRefusesInadmissibleRestore:
 
         assert exc_info.value.code == error_codes.UNDO_VALUE_INADMISSIBLE
         assert "category" in str(exc_info.value)
-
-
-class TestAdmissibleRestoreStillSucceeds:
-    """Restraint test: an admissible before-image restores exactly as before.
-
-    The guard must be a no-op on every value ``validate_category_text``
-    already accepts — this is the regression check that #547's fix doesn't
-    also block ordinary, valid undos.
-    """
-
-    def test_delete_undo_restores_valid_category(self, db: Database) -> None:
-        repo = BudgetsRepo(db)
-        event = repo.insert(
-            category="Groceries",
-            category_id=None,
-            monthly_amount=Decimal("250.00"),
-            start_month="2026-01",
-            actor="cli",
-        )
-        budget_id = event.target_id
-        assert budget_id is not None
-        delete_event = repo.delete(budget_id, actor="cli")
-
-        repo.undo_event(delete_event, actor="cli")
-
-        row = db.execute(
-            "SELECT category FROM app.budgets WHERE budget_id = ?", [budget_id]
-        ).fetchone()
-        assert row == ("Groceries",)
 
 
 if __name__ == "__main__":

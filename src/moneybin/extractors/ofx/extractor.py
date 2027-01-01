@@ -25,7 +25,6 @@ import polars as pl
 from pydantic import BaseModel, Field, field_validator
 
 from moneybin.database import Database
-from moneybin.extractors._types import ExtractionResult, FilePath, ProviderSource
 from moneybin.extractors.account_identity import (
     AccountNameFacts,
     IncomingTransaction,
@@ -37,7 +36,7 @@ from moneybin.extractors.institution_resolution import (
     display_name_for_fid,
     slug_for_fid,
 )
-from moneybin.extractors.ofx.config import OFXProviderConfig
+from moneybin.extractors.raw_money import RAW_MONEY
 from moneybin.tables import (
     OFX_ACCOUNTS,
     OFX_BALANCES,
@@ -158,8 +157,8 @@ def _disambiguate_colliding_fitids(transactions: list[dict[str, Any]]) -> int:
     """Repair non-unique OFX FITIDs within a file so distinct rows aren't lost.
 
     The OFX spec promises FITID is unique per account. MoneyBin's raw primary key
-    is ``(source_transaction_id, account_id, source_file)`` and the staging dedup
-    window keys on ``(source_transaction_id, account_id)``; two colliding rows
+    is ``(source_transaction_id, source_account_key, source_file)`` and the staging dedup
+    window keys on ``(source_transaction_id, source_account_key)``; two colliding rows
     always share ``source_file`` within one import, so both layers collapse them.
     Some institutions violate this — Chase stamps a foreign purchase and its
     foreign-transaction fee (two distinct transactions posted the same day) with
@@ -167,7 +166,7 @@ def _disambiguate_colliding_fitids(transactions: list[dict[str, Any]]) -> int:
     → ``INSERT OR REPLACE``, keyed on that primary key) and the
     ``stg_ofx__transactions`` dedup window each keep only one of the two.
 
-    For each ``(account_id, source_transaction_id)`` group whose members differ
+    For each ``(source_account_key, source_transaction_id)`` group whose members differ
     in content, append a deterministic content-hash suffix to *every* member's
     ``source_transaction_id``. Members with identical content hash to the same
     suffix (so genuine in-file duplicates still collapse); members with differing
@@ -196,7 +195,7 @@ def _disambiguate_colliding_fitids(transactions: list[dict[str, Any]]) -> int:
     """
     by_key: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for row in transactions:
-        by_key[(row["account_id"], row["source_transaction_id"])].append(row)
+        by_key[(row["source_account_key"], row["source_transaction_id"])].append(row)
 
     rewritten = 0
     for rows in by_key.values():
@@ -225,12 +224,11 @@ def _disambiguate_colliding_fitids(transactions: list[dict[str, Any]]) -> int:
     return rewritten
 
 
-_DECIMAL_AMOUNT = pl.Decimal(precision=18, scale=2)
-_BALANCE_AMOUNT_OVERRIDES = {
-    "ledger_balance": _DECIMAL_AMOUNT,
-    "available_balance": _DECIMAL_AMOUNT,
-}
-_TRANSACTIONS_AMOUNT_OVERRIDES = {"amount": _DECIMAL_AMOUNT}
+_MONEY_COLUMNS = (
+    ("transactions", "amount"),
+    ("balances", "ledger_balance"),
+    ("balances", "available_balance"),
+)
 
 
 # Pydantic schemas for OFX data validation
@@ -517,70 +515,9 @@ class OFXLoadError(RuntimeError):
 class OFXExtractor:
     """Extract financial data from OFX/QFX files into raw table structures."""
 
-    name = "ofx"
-    """Provider name; matches raw.ofx_* table prefix."""
-
-    source_type = "ofx"
-    """Written into source_type column on every row produced by this provider."""
-
-    def __init__(
-        self,
-        config: OFXProviderConfig | None = None,
-        *,
-        db: Database | None = None,
-    ):
-        """Initialize the OFX extractor.
-
-        Args:
-            config: Extraction configuration settings.
-            db: An active Database connection (caller-managed per ADR-010),
-                matching ``PlaidExtractor``'s shape. Required only for
-                ``load()``; ``extract_from_file()`` alone needs no database,
-                so existing callers that construct with just a config keep
-                working. Keyword-only, and placed after ``config`` rather
-                than first like ``PlaidExtractor`` (which always requires
-                it): OFX has long had ``config`` as its sole positional
-                argument across many call sites, and the ``*`` makes a
-                positional ``db`` a type error instead of a silent
-                mis-binding.
-        """
-        from moneybin.config import get_raw_data_path
-
+    def __init__(self, db: Database | None = None) -> None:
+        """Bind the caller's database; only ``load()`` needs one."""
         self.db = db
-        self.config = config or OFXProviderConfig()
-
-        # Resolve raw_data_path locally so the (frozen) config stays
-        # immutable. When None, fall back to the profile-aware default.
-        self.raw_data_path: Path = (
-            self.config.raw_data_path or get_raw_data_path() / "ofx"
-        )
-        self.raw_data_path.mkdir(parents=True, exist_ok=True)
-
-        logger.info(f"Initialized OFX extractor with output: {self.raw_data_path}")
-
-    def extract(self, source: ProviderSource) -> ExtractionResult:
-        """Provider Protocol entry point.
-
-        OFX accepts ``FilePath`` only. ``import_id`` and ``source_origin``
-        are framework-supplied — currently still threaded through callers
-        via ``extract_from_file()`` directly until Task 5 (the framework
-        wiring) lands. This stub satisfies the Protocol's structural shape
-        but is not yet a live call path.
-        """
-        if not isinstance(source, FilePath):
-            raise TypeError(
-                f"OFXExtractor expects FilePath; got {type(source).__name__}"
-            )
-        raise NotImplementedError(
-            "OFXExtractor.extract() requires framework-supplied import_id and "
-            "source_origin; wiring lands in Task 5 of the provider-framework "
-            "refactor. Call extract_from_file() directly for now."
-        )
-
-    def schema_files(self) -> list[Path]:
-        """Return paths to raw.ofx_* DDL files bundled with this package."""
-        schema_dir = Path(__file__).parent / "schema"
-        return sorted(schema_dir.glob("raw_ofx_*.sql"))
 
     def extract_from_file(
         self,
@@ -589,13 +526,13 @@ class OFXExtractor:
         import_id: str,
         source_origin: str,
         source_bytes: bytes | None = None,
-    ) -> dict[str, pl.DataFrame]:
+    ) -> dict[str, list[dict[str, Any]]]:
         """Extract all data from an OFX/QFX/QBO file.
 
         Args:
             file_path: Path to the file.
             import_id: UUID of the import batch this extraction belongs to.
-                Stamped on every row in every returned DataFrame.
+                Stamped on every returned row.
             source_origin: Institution slug resolved by the caller (service layer).
                 Stamped on transactions.
             source_bytes: Contents the caller already read from ``file_path``.
@@ -605,7 +542,7 @@ class OFXExtractor:
                 leaving a window a synced folder can rewrite.
 
         Returns:
-            dict with DataFrames for accounts, transactions, balances.
+            Raw rows for accounts, transactions, balances; ``load()`` types them.
 
         Raises:
             FileNotFoundError: If the file doesn't exist.
@@ -636,6 +573,11 @@ class OFXExtractor:
                     ofx, source_file, extraction_timestamp, import_id, source_origin
                 ),
             }
+
+            # Raises on an amount the raw tables cannot hold, so a check
+            # without a database refuses the file just as the import would.
+            for table, column in _MONEY_COLUMNS:
+                pl.Series([row[column] for row in results[table]], dtype=RAW_MONEY)
 
             logger.info(
                 f"Extracted {len(results['accounts'])} account(s), "
@@ -679,7 +621,7 @@ class OFXExtractor:
         if self.db is None:
             raise RuntimeError(
                 "OFXExtractor.load() requires a Database; construct with "
-                "OFXExtractor(config, db=...)."
+                "OFXExtractor(db)."
             )
         data = self.extract_from_file(
             file_path,
@@ -697,11 +639,15 @@ class OFXExtractor:
             ("transactions", OFX_TRANSACTIONS.full_name),
             ("balances", OFX_BALANCES.full_name),
         ):
-            df = data[table_key]
+            rows = data[table_key]
             try:
-                if len(df) > 0:
-                    self.db.ingest_dataframe(qualified, df, on_conflict="upsert")
-                rows_loaded[table_key] = len(df)
+                if rows:
+                    self.db.ingest_dataframe(
+                        qualified,
+                        self.db.table_frame(qualified, rows),
+                        on_conflict="upsert",
+                    )
+                rows_loaded[table_key] = len(rows)
             except Exception as e:
                 raise OFXLoadError(
                     f"OFX raw-table write failed on {table_key}: {type(e).__name__}",
@@ -724,14 +670,14 @@ class OFXExtractor:
         extraction_timestamp: datetime,
         import_id: str,
         source_origin: str,
-    ) -> pl.DataFrame:
+    ) -> list[dict[str, Any]]:
         """Extract account information from OFX data."""
         accounts_data: list[dict[str, Any]] = []
 
         for account in ofx.accounts:
             inst_org = account.institution.organization if account.institution else None
             account_info = {
-                "account_id": account.account_id,
+                "source_account_key": account.account_id,
                 "routing_number": none_if_blank(account.routing_number),
                 "account_type": ofx_account_type(account),
                 "institution_org": inst_org or source_origin,
@@ -749,22 +695,7 @@ class OFXExtractor:
             }
             accounts_data.append(account_info)
 
-        if accounts_data:
-            return pl.DataFrame(accounts_data)
-        return pl.DataFrame(
-            schema={
-                "account_id": pl.String,
-                "routing_number": pl.String,
-                "account_type": pl.String,
-                "institution_org": pl.String,
-                "institution_fid": pl.String,
-                "source_file": pl.String,
-                "extracted_at": pl.Datetime("us", time_zone="UTC"),
-                "import_id": pl.String,
-                "source_type": pl.String,
-                "source_origin": pl.String,
-            }
-        )
+        return accounts_data
 
     def _extract_transactions(
         self,
@@ -773,7 +704,7 @@ class OFXExtractor:
         extraction_timestamp: datetime,
         import_id: str,
         source_origin: str,
-    ) -> pl.DataFrame:
+    ) -> list[dict[str, Any]]:
         """Extract transaction data from OFX file."""
         transactions_data: list[dict[str, Any]] = []
 
@@ -793,7 +724,7 @@ class OFXExtractor:
 
                 tx_data = {
                     "source_transaction_id": tx_schema.id,
-                    "account_id": account.account_id,
+                    "source_account_key": account.account_id,
                     "transaction_type": tx_schema.type,
                     "currency_code": account.curdef
                     if hasattr(account, "curdef")
@@ -810,8 +741,7 @@ class OFXExtractor:
                     "source_type": "ofx",
                     "source_origin": source_origin,
                     # Overwritten by _disambiguate_colliding_fitids on the rows it
-                    # rewrites. Every row carries the key so the frame keeps a
-                    # BOOLEAN column even when no collision occurred.
+                    # rewrites; every other row states that it was not repaired.
                     "fitid_repaired": False,
                 }
                 transactions_data.append(tx_data)
@@ -819,11 +749,6 @@ class OFXExtractor:
         if transactions_data:
             repaired = _disambiguate_colliding_fitids(transactions_data)
             if repaired:
-                from moneybin.metrics.registry import (
-                    OFX_FITID_COLLISION_REPAIRED_TOTAL,
-                )
-
-                OFX_FITID_COLLISION_REPAIRED_TOTAL.inc(repaired)
                 logger.warning(
                     f"Repaired {repaired} OFX transaction(s) sharing a non-unique "
                     f"FITID within one file (institution reused a FITID for distinct "
@@ -834,34 +759,7 @@ class OFXExtractor:
                 row["date_posted"] = datetime.fromisoformat(row["date_posted"]).replace(
                     tzinfo=UTC
                 )
-            return pl.DataFrame(
-                transactions_data,
-                schema_overrides=_TRANSACTIONS_AMOUNT_OVERRIDES,
-            )
-        return self._build_empty_transactions_df()
-
-    def _build_empty_transactions_df(self) -> pl.DataFrame:
-        """Build an empty transactions DataFrame with the correct schema."""
-        return pl.DataFrame(
-            schema={
-                "source_transaction_id": pl.String,
-                "account_id": pl.String,
-                "transaction_type": pl.String,
-                "currency_code": pl.String,
-                "date_posted": pl.Datetime("us", time_zone="UTC"),
-                "date_posted_source_date": pl.Date,
-                "amount": _DECIMAL_AMOUNT,
-                "payee": pl.String,
-                "memo": pl.String,
-                "check_number": pl.String,
-                "source_file": pl.String,
-                "extracted_at": pl.Datetime("us", time_zone="UTC"),
-                "import_id": pl.String,
-                "source_type": pl.String,
-                "source_origin": pl.String,
-                "fitid_repaired": pl.Boolean,
-            }
-        )
+        return transactions_data
 
     def _extract_balances(
         self,
@@ -870,7 +768,7 @@ class OFXExtractor:
         extraction_timestamp: datetime,
         import_id: str,
         source_origin: str,
-    ) -> pl.DataFrame:
+    ) -> list[dict[str, Any]]:
         """Extract balance information from OFX file."""
         balances_data: list[dict[str, Any]] = []
 
@@ -878,7 +776,7 @@ class OFXExtractor:
             statement = account.statement
             if statement:
                 balance_info = {
-                    "account_id": account.account_id,
+                    "source_account_key": account.account_id,
                     "statement_start_date": statement.start_date
                     if statement.start_date
                     else None,
@@ -912,26 +810,4 @@ class OFXExtractor:
                 }
                 balances_data.append(balance_info)
 
-        if balances_data:
-            return pl.DataFrame(
-                balances_data, schema_overrides=_BALANCE_AMOUNT_OVERRIDES
-            )
-        return pl.DataFrame(
-            schema={
-                "account_id": pl.String,
-                "statement_start_date": pl.Datetime("us", time_zone="UTC"),
-                "statement_end_date": pl.Datetime("us", time_zone="UTC"),
-                "statement_start_source_date": pl.Date,
-                "statement_end_source_date": pl.Date,
-                "ledger_balance": _DECIMAL_AMOUNT,
-                "ledger_balance_date": pl.Datetime("us", time_zone="UTC"),
-                "ledger_balance_source_date": pl.Date,
-                "available_balance": _DECIMAL_AMOUNT,
-                "currency_code": pl.String,
-                "source_file": pl.String,
-                "extracted_at": pl.Datetime("us", time_zone="UTC"),
-                "import_id": pl.String,
-                "source_type": pl.String,
-                "source_origin": pl.String,
-            }
-        )
+        return balances_data

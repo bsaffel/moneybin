@@ -192,10 +192,10 @@ that the escape hatch needs widening.
 it — it is not replaced by a different hand-authored declaration mechanism.
 The `RuntimeError` duplicate-guard in `reports_class_map()` goes with it.
 
-Runner-backed reports keep their `classes=` map as the runtime authority, now
-CI-verified against derivation. Views without a runner (`net_worth` today) get
-their classes from a **generated, checked-in** artifact that CI verifies is
-current — mechanically produced, so it cannot drift the way the bridge could.
+Runner-backed reports keep their declared classes as the runtime authority, now
+CI-verified against derivation. Views without a runner got their classes from a
+**generated, checked-in** artifact until every view had a runner; the artifact
+was then deleted (MB-391), and CI fails on a view no runner declares.
 
 ### R5 — `reports.*` contains only user-facing reports
 
@@ -288,12 +288,10 @@ in M2P.3.
 
 ## Open questions (resolved)
 
-- **Where does the generated artifact for runner-less views live?** Shipped as
-  `src/moneybin/reports/definitions/_derived_classes.py`, mirroring the bridge
-  it replaces, regenerated via `make generate-report-classes`. If M2P.3
-  resolves `net_worth` toward a runner, the file empties out and should be
-  deleted rather than kept as a permanent seam.
+- **Where does the generated artifact for runner-less views live?** Nowhere
+  any more. It shipped as a checked-in module beside the runners, emptied out
+  when `net_worth` gained a runner, and was deleted (MB-391).
 - **Does the derived floor belong in the runner or beside it?** Shipped
   inline: `class_downgrades={...}` is a keyword on the same `@report`
-  decorator as `classes={...}` (`reports/_framework/contract.py`) — one place
+  decorator as the columns it qualifies (`reports/_framework/contract.py`) — one place
   to look, per the original lean.

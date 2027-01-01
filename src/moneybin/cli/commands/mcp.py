@@ -131,9 +131,8 @@ app.add_typer(config_app, name="config")
 def mcp_config_show(ctx: typer.Context) -> None:
     """Display current MCP server configuration.
 
-    Shows the active profile, database path, active row limit, and deprecated
-    compatibility settings. Runs automatically when `mcp config` is invoked
-    without a subcommand.
+    Shows the active profile, database path, and active row limit. Runs
+    automatically when `mcp config` is invoked without a subcommand.
     """
     if ctx.invoked_subcommand is not None:
         return
@@ -147,7 +146,6 @@ def mcp_config_show(ctx: typer.Context) -> None:
     typer.echo(f"Profile:    {profile}")
     typer.echo(f"Database:   {db_path}")
     typer.echo(f"max_rows:   {settings.mcp.max_rows}")
-    typer.echo("Deprecated compatibility settings: max_chars, allowed_tables (inert).")
 
 
 @config_app.command("path")
@@ -1082,7 +1080,14 @@ def serve(
         )
         try:
             init_db()
-            mcp.add_middleware(FirstRunSetupMiddleware(verbose=verbose))
+            mcp.add_middleware(
+                FirstRunSetupMiddleware(
+                    verbose=verbose,
+                    # Unlike MONEYBIN_PROFILE, names a profile to create, and
+                    # only when none is configured.
+                    profile_name=os.environ.get("MONEYBIN_FIRST_PROFILE"),
+                )
+            )
             mcp.run(transport=validated_transport)
         except KeyboardInterrupt:
             logger.info("MCP server stopped by user")

@@ -1,7 +1,8 @@
 """``ImportLogRepo`` — batch-lifecycle bookkeeping over ``app.import_log``.
 
 Both tabular and OFX import paths call these methods to create batches
-(``begin_import``), finalize them with row counts (``finalize_import``),
+(``begin_import``), finalize them with row counts (``finalize_import``, or
+``mark_failed`` while another error is being raised),
 query history (``get_import_history``), and check for prior imports of a
 source file (``find_existing_import``). ``open_import``/``close_import``/
 ``mark_reverted`` cover the callers that don't fit that shape (see their
@@ -40,6 +41,7 @@ from dataclasses import dataclass
 from typing import Literal, get_args
 
 from moneybin.database import Database
+from moneybin.errors import exception_origin
 from moneybin.tables import (
     IMPORT_LOG,
     MANUAL_INVESTMENT_TRANSACTIONS,
@@ -47,6 +49,7 @@ from moneybin.tables import (
     OFX_ACCOUNTS,
     OFX_BALANCES,
     OFX_TRANSACTIONS,
+    PDF_BALANCES,
     PDF_SEEDS,
     TABULAR_ACCOUNTS,
     TABULAR_TRANSACTIONS,
@@ -95,12 +98,11 @@ REVERT_TABLES: dict[str, list[TableRef]] = {
     # and each batch's rows live in exactly one table, so listing both is safe
     # (a cash-only batch deletes 0 investment rows and vice versa).
     "manual": [MANUAL_TRANSACTIONS, MANUAL_INVESTMENT_TRANSACTIONS],
-    # Phase 2a: PDF imports can land in either pdf_seeds (Phase 1 fallback) or
-    # tabular_transactions + tabular_accounts (deterministic path). All three
-    # are listed so revert clears whichever tables the import wrote to. The
-    # revert logic filters by import_id, so non-PDF rows in the tabular tables
-    # are never touched.
-    "pdf": [PDF_SEEDS, TABULAR_TRANSACTIONS, TABULAR_ACCOUNTS],
+    # A PDF import writes pdf_seeds (not a statement) or the transaction,
+    # account and balance tables. All are listed so revert clears whichever the
+    # import wrote to. The delete filters by import_id, so non-PDF rows in the
+    # tabular tables are never touched.
+    "pdf": [PDF_SEEDS, TABULAR_TRANSACTIONS, TABULAR_ACCOUNTS, PDF_BALANCES],
 }
 
 
@@ -383,37 +385,45 @@ class ImportLogRepo:
             f"({rows_imported} imported, {rows_rejected} rejected)"
         )
 
-    def get_import_history(
+    def mark_failed(
         self,
+        import_id: str,
         *,
-        limit: int = 20,
-        import_id: str | None = None,
-    ) -> list[dict[str, str | int | None]]:
-        """Query the import_log. If import_id is given, returns at most one row."""
-        if import_id:
-            rows = self._db.execute(
-                f"""
-                SELECT import_id, source_file, source_type, source_origin,
-                       format_name, status, rows_imported, rows_rejected,
-                       detection_confidence, started_at, completed_at
-                FROM {IMPORT_LOG.full_name}
-                WHERE import_id = ?
-                """,
-                [import_id],
-            ).fetchall()
-        else:
-            rows = self._db.execute(
-                f"""
-                SELECT import_id, source_file, source_type, source_origin,
-                       format_name, status, rows_imported, rows_rejected,
-                       detection_confidence, started_at, completed_at
-                FROM {IMPORT_LOG.full_name}
-                ORDER BY started_at DESC
-                LIMIT ?
-                """,
-                [limit],
-            ).fetchall()
+        rows_total: int = 0,
+        rows_imported: int = 0,
+        rows_rejected: int = 0,
+        outcome: ImportOutcome = "needs_help",
+    ) -> None:
+        """Mark a started import ``failed``; the caller re-raises its own error."""
+        try:
+            self.finalize_import(
+                import_id,
+                status="failed",
+                rows_total=rows_total,
+                rows_imported=rows_imported,
+                outcome=outcome,
+                rows_rejected=rows_rejected,
+            )
+        except Exception as e:  # must not replace the error being raised
+            logger.warning(
+                f"finalize_import(failed) raised for import_id={import_id[:8]}...: "
+                f"{type(e).__name__} at {exception_origin(e.__cause__ or e)}"
+            )
 
+    def get_import_history(
+        self, *, import_id: str
+    ) -> list[dict[str, str | int | None]]:
+        """Return the import_log row for ``import_id``, or an empty list."""
+        rows = self._db.execute(
+            f"""
+            SELECT import_id, source_file, source_type, source_origin,
+                   format_name, status, rows_imported, rows_rejected,
+                   detection_confidence, started_at, completed_at
+            FROM {IMPORT_LOG.full_name}
+            WHERE import_id = ?
+            """,
+            [import_id],
+        ).fetchall()
         return [dict(zip(_IMPORT_HISTORY_COLUMNS, row, strict=True)) for row in rows]
 
     def get_import_history_page(

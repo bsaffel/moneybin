@@ -73,7 +73,7 @@ class RemoteAuthority:
         self._heartbeat: float | None = None
         self._last_clock: tuple[datetime, float] | None = None
         self._lease_id: str | None = None
-        self._lease_end = 0.0
+        self._lease_end: float | None = None
         self._lease_wall_end: datetime | None = None
         self._requests: set[RemoteRequest] = set()
         self._grants: dict[str, RemoteGrant] = {}
@@ -92,6 +92,7 @@ class RemoteAuthority:
     def _invalidate(self) -> None:
         self._unlock_revision += 1
         self._lease_id = None
+        self._lease_end = None
         self._lease_wall_end = None
         for request in self._requests:
             request.lifetime.cancel()
@@ -132,7 +133,7 @@ class RemoteAuthority:
             self._invalidate()
         if self._lease_id is not None and (
             self._heartbeat is None
-            or ticks >= self._lease_end
+            or (self._lease_end is not None and ticks >= self._lease_end)
             or (self._lease_wall_end is not None and wall >= self._lease_wall_end)
         ):
             self._invalidate()
@@ -194,6 +195,15 @@ class RemoteAuthority:
         seconds = duration.total_seconds()
         if not 0 < seconds <= MAX_REMOTE_UNLOCK_LEASE_SECONDS:
             raise ValueError("Remote unlock duration exceeds the allowed bound.")
+        return self._activate(duration, intent)
+
+    def resume(self, *, intent: UnlockIntent) -> str:
+        """Resume only for the current continuously monitored Mac session."""
+        return self._activate(None, intent)
+
+    def _activate(self, duration: timedelta | None, intent: UnlockIntent | None) -> str:
+        if duration is None and intent is None:
+            raise RemoteAccessDeniedError("Local verification is unavailable.")
         with self._mutex:
             wall, ticks = self._clock()
             if not self._unlock_available(ticks) or (
@@ -207,8 +217,10 @@ class RemoteAuthority:
                 )
             self._invalidate()
             self._lease_id = secrets.token_urlsafe(24)
-            self._lease_end = ticks + seconds
-            self._lease_wall_end = wall + duration
+            self._lease_end = (
+                None if duration is None else ticks + duration.total_seconds()
+            )
+            self._lease_wall_end = None if duration is None else wall + duration
             lease_id = self._lease_id
         record_owner_decision("remote.unlocked")
         return lease_id
@@ -237,7 +249,7 @@ class RemoteAuthority:
                     or connection in self._denied_connections
                     or grant.approval.connection != connection
                     or operation not in grant.approval.operations
-                    or wall >= grant.approval.expires_at
+                    or grant.approval.is_expired_at(wall)
                 ):
                     raise RemoteAccessDeniedError("Remote operation is not authorized.")
                 previous = self._grants.get(grant.id)
@@ -263,7 +275,7 @@ class RemoteAuthority:
             or request.grant.id in self._revoked
             or request.grant.approval.connection in self._denied_connections
             or self._grants.get(request.grant.id) != request.grant
-            or wall >= request.grant.approval.expires_at
+            or request.grant.approval.is_expired_at(wall)
         ):
             request.lifetime.cancel()
             raise RemoteAccessDeniedError("Remote operation is no longer authorized.")
@@ -310,6 +322,8 @@ class RemoteAuthority:
         self, approval: GrantApproval, *, require_unapproved: bool = False
     ) -> RemoteGrant:
         """Replace delegation only through a new explicit local approval."""
+        if approval.remembered and not require_unapproved:
+            raise RemoteAccessDeniedError("A fresh connection review is required.")
         async with self._administration:
             if require_unapproved:
                 try:

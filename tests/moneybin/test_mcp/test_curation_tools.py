@@ -17,13 +17,10 @@ import pytest
 from fastmcp import FastMCP
 
 from moneybin.database import get_database
-from moneybin.mcp.tools.curation import (
-    import_labels_set,
-    register_curation_tools,
-    transactions_create,
-)
-from moneybin.mcp.tools.system import system_audit_coarse
-from moneybin.mcp.tools.transactions import transactions_annotate_coarse
+from moneybin.mcp.tools.curation import register_curation_tools, transactions_create
+from moneybin.mcp.tools.import_tools import import_labels_set
+from moneybin.mcp.tools.system import system_audit
+from moneybin.mcp.tools.transactions import transactions_annotate
 from moneybin.protocol.write_contracts import TagsSet
 
 pytestmark = pytest.mark.usefixtures("mcp_db")
@@ -163,13 +160,13 @@ class TestImportLabelsSet:
         import_id = _seed_import()
 
         first = (
-            import_labels_set(import_id=import_id, labels=["q1", "needs-review"])
+            await import_labels_set(import_id=import_id, labels=["q1", "needs-review"])
         ).to_dict()
         assert sorted(first["data"]["labels"]) == ["needs-review", "q1"]
 
         # Declarative replace.
         second = (
-            import_labels_set(import_id=import_id, labels=["needs-review"])
+            await import_labels_set(import_id=import_id, labels=["needs-review"])
         ).to_dict()
         assert second["data"]["labels"] == ["needs-review"]
 
@@ -185,7 +182,7 @@ class TestSystemAudit:
         # MCP surface must carry operation_id like the CLI to_dict path — one
         # MCP call's writes share one op_<uuid4_hex> (REC-PR1 parity).
         _seed_transaction("TXN_AUDIT_OP")
-        applied = await transactions_annotate_coarse(
+        applied = await transactions_annotate(
             requests=[
                 TagsSet(kind="tags_set", transaction_id="TXN_AUDIT_OP", tags=["beta"])
             ]
@@ -193,7 +190,7 @@ class TestSystemAudit:
         operation_id = applied.data.operation_id
         assert re.fullmatch(r"op_[0-9a-f]{32}", str(operation_id))
 
-        listed = await system_audit_coarse(view="events")
+        listed = await system_audit(view="events")
 
         assert {
             event["action"]: event["operation_id"]

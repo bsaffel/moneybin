@@ -109,6 +109,64 @@ async def test_worker_waits_for_owner_before_opening_authority(tmp_path: Path) -
         assert not (spec.deployment.state_dir / "mcp.sock").exists()
 
 
+async def test_control_server_closes_when_socket_registration_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock, Mock
+
+    from moneybin.mcp.remote import worker
+
+    spec = make_spec(tmp_path)
+    assert isinstance(spec, worker.WorkerSpec)
+    settings = MoneyBinSettings.model_construct(
+        profile=spec.deployment.profile_id,
+        database=DatabaseConfig(path=spec.database_path),
+        mcp=MCPConfig(remote=spec.config),
+    )
+    spec.deployment.state_dir.mkdir(mode=0o700)
+    monkeypatch.chdir(spec.deployment.state_dir)
+    ownership = Mock(state_dir=spec.deployment.state_dir)
+    ownership.record_socket.side_effect = OSError("synthetic registration failure")
+    monkeypatch.setattr(ProfileOwnership, "borrow", Mock(return_value=ownership))
+    monkeypatch.setattr(
+        worker, "OwnerLiveness", Mock(return_value=Mock(spec=worker.OwnerLiveness))
+    )
+    monkeypatch.setattr(worker.RemoteStateStore, "open", AsyncMock())
+    monkeypatch.setattr(
+        worker,
+        "LifecycleMonitor",
+        Mock(return_value=Mock(spec=worker.LifecycleMonitor, healthy=True)),
+    )
+    monkeypatch.setattr(worker, "PrivateIdentityTransport", Mock())
+    monkeypatch.setattr(worker, "BoundedMetadataClient", Mock(return_value=AsyncMock()))
+    create_auth = AsyncMock()
+    monkeypatch.setattr(worker, "create_remote_auth", create_auth)
+    monkeypatch.setattr(worker, "LocalOperator", Mock())
+    monkeypatch.setattr(worker, "create_remote_app", Mock())
+    http = Mock()
+    monkeypatch.setattr(worker, "create_http_server", Mock(return_value=http))
+    control = Mock(spec=worker.LocalControlServer)
+    monkeypatch.setattr(worker, "LocalControlServer", Mock(return_value=control))
+
+    with pytest.raises(worker.WorkerUnavailableError):
+        await worker.run_worker(
+            spec,
+            generation="synthetic",
+            lock_fd=-1,
+            owner_fd=-1,
+            settings=settings,
+            secret_store=MemorySecrets(spec.deployment.profile_id),
+        )
+    control.start.assert_awaited_once()
+    assert create_auth.await_args is not None
+    assert create_auth.await_args.kwargs["signed_chatgpt"] is True
+    ownership.record_socket.assert_called_once_with(
+        spec.deployment.state_dir / "control.sock"
+    )
+    control.close.assert_awaited_once()
+    http.serve.assert_not_called()
+
+
 _SYNTHETIC_WORKER = r'''
 import asyncio
 import json
@@ -122,6 +180,7 @@ import time
 from pathlib import Path
 
 import httpx2
+from fastmcp import FastMCP
 from joserfc.jwk import RSAKey
 from moneybin.config import DatabaseConfig, MCPConfig, MoneyBinSettings, RemoteMCPConfig
 from moneybin.services.remote_access.control import StatusRequest, StopRequest, UnlockRequest, request_control
@@ -133,9 +192,13 @@ from moneybin.services.remote_access.state import RemoteStateStore
 from moneybin.services.remote_access.supervisor import ProfileOwnership
 from moneybin.mcp.remote.worker import WorkerSpec, run_worker
 from moneybin.mcp.remote import worker as worker_module
+from moneybin.mcp.server import register_core_tools
 from moneybin.secrets import SecretStore, SecretNotFoundError, REMOTE_MCP_OIDC_CLIENT_SECRET
 
 logging.disable(logging.CRITICAL)
+# First registration imports every tool on the worker's event loop. On a busy
+# machine that outlasts the owner limit, so load them before any heartbeat.
+register_core_tools(FastMCP("preload"))
 SERVERS = []
 original_http_factory = worker_module.create_http_server
 def capture_http_server(*args, **kwargs):
@@ -182,7 +245,7 @@ async def main():
     resource = f"https://mcp-{profile}.example.test"
     deployment = ProfileDeployment(
         profile_id=profile, resource_url=resource+"/mcp",
-        identity_issuer=f"https://id-{profile}.example.test", owner_subject="synthetic-owner",
+        identity_issuer=f"https://id-{profile}.example.test" + ("/" if profile == "slash-issuer" else ""), owner_subject="synthetic-owner",
         state_dir=Path.cwd(),
     )
     config = RemoteMCPConfig(
@@ -211,9 +274,9 @@ async def main():
         verify_calls.append(True)
     key = RSAKey.generate_key(2048, parameters={"kid":"synthetic-key"})
     metadata_calls = []
-    issuer = deployment.identity_issuer
+    issuer = deployment.identity_issuer.rstrip("/")
     document = {
-        "issuer":issuer,"authorization_endpoint":issuer+"/authorize",
+        "issuer":deployment.identity_issuer,"authorization_endpoint":issuer+"/authorize",
         "token_endpoint":issuer+"/api/oidc/token",
         "jwks_uri":issuer+"/.well-known/jwks.json",
         "response_types_supported":["code"],"subject_types_supported":["public"],
@@ -339,7 +402,9 @@ asyncio.run(main())
 '''
 
 
-@pytest.mark.parametrize("stop_mode", ["control", "signal", "interrupt", "observer"])
+@pytest.mark.parametrize(
+    "stop_mode", ["control", "signal", "interrupt", "observer", "slash-issuer"]
+)
 def test_real_worker_private_identity_http_owner_loss_restart_and_stop(
     tmp_path: Path, stop_mode: str
 ) -> None:
@@ -351,7 +416,17 @@ def test_real_worker_private_identity_http_owner_loss_restart_and_stop(
 
     with tempfile.TemporaryDirectory(prefix="mb-worker-", dir="/tmp") as directory:
         result = subprocess.run(  # noqa: S603  # fixed synthetic isolated script
-            [sys.executable, "-I", "-c", _SYNTHETIC_WORKER, stop_mode],
+            [
+                sys.executable,
+                "-I",
+                "-c",
+                _SYNTHETIC_WORKER,
+                *(
+                    ["control", "slash-issuer"]
+                    if stop_mode == "slash-issuer"
+                    else [stop_mode]
+                ),
+            ],
             cwd=directory,
             capture_output=True,
             text=True,
@@ -376,9 +451,7 @@ def test_private_spec_descriptor_rejects_duplicate_json_and_oversize(
     assert isinstance(spec, WorkerSpec)
     from moneybin.mcp.remote.worker import _WorkerLaunch  # pyright: ignore[reportPrivateUsage]  # private descriptor schema test
 
-    launch = _WorkerLaunch(
-        spec=spec, moneybin_home=tmp_path, enabled_from_process_env=False
-    )
+    launch = _WorkerLaunch(spec=spec, moneybin_home=tmp_path)
     payload = launch.model_dump_json().encode()
     path = tmp_path / "private-spec.json"
     for document in (
@@ -511,19 +584,25 @@ def test_isolated_module_entry_rejects_serialized_hooks_without_output(
     import subprocess  # noqa: S404  # fixed private module rejection fixture
     import sys
 
-    from moneybin.mcp.remote.worker import WorkerSpec, _WorkerLaunch  # pyright: ignore[reportPrivateUsage]  # private launch descriptor rejection
+    from moneybin.mcp.remote.worker import (
+        WorkerSpec,
+        WorkerUnavailableError,
+        _read_launch,  # pyright: ignore[reportPrivateUsage]  # verify rejection before worker setup
+        _WorkerLaunch,  # pyright: ignore[reportPrivateUsage]  # private launch descriptor
+    )
 
     spec = make_spec(tmp_path)
     assert isinstance(spec, WorkerSpec)
-    payload = (
-        _WorkerLaunch(
-            spec=spec, moneybin_home=tmp_path, enabled_from_process_env=False
-        ).model_dump_json()[:-1]
-        + ',"observer_factory":"seeded-private-value"}'
-    )
+    launch = _WorkerLaunch(spec=spec, moneybin_home=tmp_path)
+    payload = launch.model_dump_json()
     path = tmp_path / "spec.json"
     path.write_text(payload)
     path.chmod(0o600)
+    with path.open("rb") as baseline:
+        assert _read_launch(baseline.fileno()) == launch
+    path.write_text(payload[:-1] + ',"observer_factory":"seeded-private-value"}')
+    with path.open("rb") as altered, pytest.raises(WorkerUnavailableError):
+        _read_launch(altered.fileno())
     descriptor = os.open(path, os.O_RDONLY)
     reader, writer = os.pipe()
     lock_fd = os.open(path, os.O_RDONLY)
@@ -586,6 +665,7 @@ def test_worker_selects_fresh_pinned_home_and_refuses_saved_false_over_env(
     monkeypatch.setenv("MONEYBIN_HOME", str(wrong))
     monkeypatch.setenv("MONEYBIN_MCP__REMOTE__ENABLED", "false")
     spec = WorkerSpec(
+        launch_fields=("enabled",) if source in {"env", "saved-false"} else (),
         deployment=deployment,
         config=config,
         database_path=database,
@@ -602,7 +682,6 @@ def test_worker_selects_fresh_pinned_home_and_refuses_saved_false_over_env(
     launch = _WorkerLaunch(
         spec=spec,
         moneybin_home=home,
-        enabled_from_process_env=source in {"env", "saved-false"},
     )
     if source == "saved-false":
         with pytest.raises(WorkerUnavailableError):
@@ -679,7 +758,6 @@ async def test_failed_borrow_does_not_reclose_reused_state_and_lifetime_descript
         launch = _WorkerLaunch(
             spec=spec,
             moneybin_home=permit.moneybin_home,
-            enabled_from_process_env=permit.enabled_from_process_env,
         )
         reader, writer = os.pipe()
         lock_fd = owner.duplicate_lock_fd()
@@ -740,7 +818,6 @@ def test_gated_worker_load_accepts_safe_owned_profiles_parent_alias(
         launch = _WorkerLaunch(
             spec=spec,
             moneybin_home=permit.moneybin_home,
-            enabled_from_process_env=permit.enabled_from_process_env,
         )
         selected = _settings_for_launch(launch)
         assert canonical_profile_directory(selected.profile_dir) == profiles / profile

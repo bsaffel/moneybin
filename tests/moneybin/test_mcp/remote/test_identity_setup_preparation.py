@@ -332,7 +332,9 @@ def test_create_rejects_readback_ids_differing_from_created_intentions(
         *,
         bootstrap: ProfileBootstrap,
         ownership: ProfileOwnership,
+        existing_authority: bool = False,
     ) -> SetupJournal:
+        assert not existing_authority
         original = real_open(bootstrap=bootstrap, ownership=ownership)
         return cls(
             original.bootstrap, owner_id=readback_owner, client_id=readback_client

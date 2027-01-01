@@ -91,7 +91,7 @@ WITH guard_reasons AS (
         1
       FROM raw.plaid_investment_holdings AS h
       WHERE
-        h.account_id = t.source_account_key
+        h.source_account_key = t.source_account_key
         AND h.source_origin = t.source_origin
         AND h.security_id = t.source_security_key
     )
@@ -115,11 +115,7 @@ SELECT
   f.reason
 FROM flagged AS f
 JOIN app.account_links AS al
-  ON al.status = 'accepted'
-  AND al.ref_kind = 'source_native'
-  AND al.source_type = 'plaid'
-  AND al.source_origin = f.source_origin
-  AND al.ref_value = f.source_account_key
+  ON @accepted_account_link(al, 'plaid', f.source_origin, f.source_account_key)
 LEFT JOIN app.security_links AS sl
   ON sl.status = 'accepted'
   AND sl.ref_kind = 'plaid_security_id'

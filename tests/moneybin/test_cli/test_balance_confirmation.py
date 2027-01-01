@@ -1,5 +1,6 @@
 """Selective confirmation protects existing assertions without gating new data."""
 
+import json
 from collections.abc import Generator, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
@@ -10,6 +11,7 @@ from unittest.mock import patch
 import pytest
 from typer.testing import CliRunner, Result
 
+from moneybin import error_codes
 from moneybin.cli.main import app
 from moneybin.cli.utils import get_terminal_policy
 from moneybin.database import Database
@@ -253,6 +255,56 @@ def test_notes_only_change_requires_confirmation(
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("yes", [True, False])
+@pytest.mark.parametrize("args,stored", [([], "keep"), (["--notes", ""], None)])
+def test_corrected_amount_keeps_or_clears_the_note(
+    runner: CliRunner,
+    balance_cli: BalanceCLI,
+    args: list[str],
+    stored: str | None,
+    yes: bool,
+) -> None:
+    service, _ = balance_cli
+    day = date(2026, 1, 31)
+    service.assert_balance("acct_a", day, Decimal("100"), notes="keep", actor="cli")
+    with (
+        patch(
+            "moneybin.cli.commands.accounts.balance.get_terminal_policy",
+            return_value=replace(get_terminal_policy(), interactive=True),
+        ),
+        patch("typer.confirm", return_value=True),
+    ):
+        result = invoke(
+            runner,
+            *["assert", "acct_a", "2026-01-31", "200", *args],
+            *(["--yes"] if yes else []),
+        )
+    assert result.exit_code == 0, result.output
+    if not yes:
+        after = next(
+            line for line in result.output.splitlines() if "After notes" in line
+        )
+        assert repr(stored) in after
+    row = service.get_assertion("acct_a", day)
+    assert row is not None and row.balance == Decimal("200")
+    assert row.notes == stored
+
+
+@pytest.mark.unit
+def test_repeating_an_amount_without_its_note_does_not_prompt(
+    runner: CliRunner, balance_cli: BalanceCLI
+) -> None:
+    service, _ = balance_cli
+    day = date(2026, 1, 31)
+    service.assert_balance("acct_a", day, Decimal("100"), notes="keep", actor="cli")
+    with patch("typer.confirm", side_effect=AssertionError("unexpected prompt")):
+        result = invoke(runner, "assert", "acct_a", "2026-01-31", "100")
+    assert result.exit_code == 0, result.output
+    row = service.get_assertion("acct_a", day)
+    assert row is not None and row.notes == "keep"
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize("operation", ["assert", "assertion-delete"])
 def test_yes_skips_prompt_and_preserves_validation(
     runner: CliRunner, balance_cli: BalanceCLI, operation: str
@@ -305,3 +357,49 @@ def test_delete_names_the_merged_balances_it_takes_too(
     assert result.exit_code == 0, result.output
     assert "1 for this date from merged accounts" in result.output
     assert db.execute("SELECT COUNT(*) FROM app.balance_assertions").fetchone() == (0,)
+
+
+@pytest.mark.unit
+def test_json_reports_each_assertion_change(
+    runner: CliRunner, balance_cli: BalanceCLI
+) -> None:
+    """The same fields as `accounts_balance_assert`, with an id that undoes it."""
+
+    def change(*args: str) -> tuple[dict[str, str], list[str]]:
+        result = invoke(runner, *args, "--output", "json")
+        assert result.exit_code == 0, result.output
+        document = json.loads(result.stdout)
+        assert document["data"].pop("account_id") == "acct_a"
+        assert document["data"].pop("as_of") == "2026-01-31"
+        return document["data"], document["actions"]
+
+    on = ("acct_a", "2026-01-31")
+    data, actions = change("assert", *on, "10.00")
+    assert (data["prior_state"], data["state"]) == ("absent", "present")
+    assert actions == [f"Undo with: moneybin system audit undo {data['operation_id']}"]
+    data, _ = change("assert", *on, "20.00", "--yes")
+    assert (data["prior_state"], data["state"]) == ("present", "present")
+    data, _ = change("assertion-delete", *on, "--yes")
+    assert (data["prior_state"], data["state"]) == ("present", "absent")
+    data, actions = change("assertion-delete", *on, "--yes")
+    assert (data["prior_state"], data["state"]) == ("absent", "absent")
+    assert (data["operation_id"], actions) == (None, [])
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("args", [("assert", "20.00"), ("assertion-delete",)])
+def test_json_refuses_an_unconfirmed_change(
+    runner: CliRunner, balance_cli: BalanceCLI, args: tuple[str, ...]
+) -> None:
+    service, _ = balance_cli
+    day = date(2026, 1, 31)
+    service.assert_balance("acct_a", day, Decimal("10.00"), actor="cli")
+
+    command, *amount = args
+    result = invoke(runner, command, "acct_a", "2026-01-31", *amount, "-o", "json")
+
+    assert result.exit_code == 1, result.output
+    error = json.loads(result.stdout)["error"]
+    assert error["code"] == error_codes.MUTATION_CONFIRMATION_REQUIRED
+    kept = service.get_assertion("acct_a", day)
+    assert kept is not None and kept.balance == Decimal("10.00")

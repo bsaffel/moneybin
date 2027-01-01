@@ -30,12 +30,11 @@ from moneybin.temporal import format_utc
 from moneybin.utils.parsing import signal_from_match_signals
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
-
     from moneybin.services.account_resolution_types import (
         PendingLinkCandidate,
         PendingLinkGroup,
     )
+    from moneybin.services.account_service import AccountSettings
 
 
 @dataclass(frozen=True, slots=True)
@@ -239,7 +238,8 @@ class BalanceAssertionStatePayload:
     as_of: Annotated[date, DataClass.TXN_DATE]
     prior_state: Annotated[Literal["present", "absent"], DataClass.TXN_TYPE]
     state: Annotated[Literal["present", "absent"], DataClass.TXN_TYPE]
-    operation_id: Annotated[str, DataClass.RECORD_ID]
+    operation_id: Annotated[str | None, DataClass.RECORD_ID]
+    """The change to undo; null when there was nothing to delete."""
 
 
 @row_set(NO_ROW_SET)
@@ -276,15 +276,39 @@ class AccountSettingsPayload:
     """The name as typed on a command line, such as ``joint-checking``."""
     warnings: Annotated[list[str], DataClass.DESCRIPTION] = field(default_factory=list)
 
+    @classmethod
+    def from_settings(
+        cls, settings: AccountSettings, warnings: list[dict[str, str]]
+    ) -> AccountSettingsPayload:
+        """Present saved settings, the same for every surface."""
+        return cls(
+            account_id=settings.account_id,
+            account_name=settings.account_name,
+            official_name=settings.official_name,
+            last_four=settings.last_four,
+            account_subtype=settings.account_subtype,
+            account_type=settings.account_type,
+            holder_category=settings.holder_category,
+            currency_code=settings.currency_code,
+            credit_limit=settings.credit_limit,
+            default_cost_basis_method=settings.default_cost_basis_method,
+            investment_source_type=settings.investment_source_type,
+            include_in_net_worth=settings.include_in_net_worth,
+            archived=settings.archived,
+            archived_at=settings.archived_at,
+            handle=settings.handle,
+            warnings=[w.get("message", str(w)) for w in warnings],
+        )
+
 
 # ---------------------------------------------------------------------------
-# accounts_links_pending / accounts_links_set / accounts_links_history
+# Account links
 # ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True, slots=True)
 class LinkCandidateRow:
-    """One candidate merge proposal in an account-links pending review group.
+    """One candidate merge proposal in a pending account-links review group.
 
     Carries only opaque ids + account labels + the match signal and the measured
     ledger overlap. ref_value (which can be a full account number) is never
@@ -354,29 +378,6 @@ class LinkPendingGroup:
         )
 
 
-@row_set("groups")
-@dataclass(frozen=True, slots=True)
-class AccountLinksPendingPayload:
-    """Payload for accounts_links_pending — pending review queue grouped by provisional account."""
-
-    groups: list[LinkPendingGroup]
-    n_pending: Annotated[int, DataClass.AGGREGATE]
-
-    @classmethod
-    def from_service(
-        cls, groups: Iterable[PendingLinkGroup], n_pending: int
-    ) -> AccountLinksPendingPayload:
-        """Build the pending payload from ``AccountLinksService.pending()`` output.
-
-        Single mapper shared by the MCP tool and CLI command so the two surfaces
-        cannot drift in shape.
-        """
-        return cls(
-            groups=[LinkPendingGroup.from_domain(g) for g in groups],
-            n_pending=n_pending,
-        )
-
-
 @dataclass(frozen=True, slots=True)
 class LinkHistoryRow:
     """One past account-link decision (accounts_links_history result).
@@ -418,19 +419,6 @@ class LinkHistoryRow:
             ),
             signal=signal_from_match_signals(r.get("match_signals")),
         )
-
-
-@row_set("decisions")
-@dataclass(frozen=True, slots=True)
-class AccountLinksHistoryPayload:
-    """Payload for accounts_links_history — decision log, newest first."""
-
-    decisions: list[LinkHistoryRow]
-
-    @classmethod
-    def from_rows(cls, rows: Iterable[dict[str, Any]]) -> AccountLinksHistoryPayload:
-        """Build the history payload from ``AccountLinksService.history()`` rows."""
-        return cls(decisions=[LinkHistoryRow.from_decision_row(r) for r in rows])
 
 
 @dataclass(frozen=True, slots=True)

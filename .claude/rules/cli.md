@@ -80,7 +80,7 @@ still surfaces as a failure. `typer.Exit` passes through untouched.
   or `parse_cli_decimal`**, before opening the database. Each names the argument,
   exits 2 and honors `--output json`.
   `test_date_and_amount_arguments.py` lists every such argument.
-- Exit codes: 0 = success, 1 = general error, 2+ = command-specific.
+- Exit codes: 0 = success, 1 = runtime error, 2 = usage error. See "Exit Codes & stderr" below.
 
 ## Secrets in Error Output
 
@@ -181,12 +181,17 @@ or DEBUG. Locked by `tests/moneybin/test_logging_config.py::TestConsoleNoiseFilt
 
 Every command that **reads but does not mutate** state MUST accept:
 
-- `-o, --output {text,json}` — output format. `text` is human-readable, `json` is machine-readable. The `json` branch must serialize the same **records and values** the text branch displays: the same rows, the same amounts. It may carry more *fields* — where a text table renders a declared subset of its columns, JSON still carries every one (see `--wide` below). Narrowing is a reading aid for a terminal, never a difference in what the two branches know.
+- `-o, --output {text,json}` — output format, on every everyday command (`test_json_option_coverage.py` fails without it). `text` is human-readable, `json` is machine-readable. The `json` branch must serialize the same **records and values** the text branch displays: the same rows, the same amounts. It may carry more *fields* — where a text table renders a declared subset of its columns, JSON still carries every one (see `--wide` below). Narrowing is a reading aid for a terminal, never a difference in what the two branches know.
 - `-q, --quiet` — suppress informational output (status lines, progress, optional next-step hints). Preserve result rows and required recovery actions.
 - `--wide` — on a command whose text table renders a declared subset of its columns, restore the full projection. Text-only: `--output json` always carries every column. A command that renders everything by default does not need it.
 - `--json-fields` — comma-separated field projection for `--output json` (e.g. `--json-fields id,date,amount`). Only applies when `--output json` is active; silently ignored otherwise. Added progressively as each read-only command is extended — declare as `json_fields: str | None = json_fields_option` and pass to `render_or_json(json_fields=json_fields)`. Commands that implement it MUST enumerate available field names in their `--help` text (e.g. `"Available fields: id, date, amount, description, category, account_id"`).
 
 `db query` extends `--output` to `text|json|csv|markdown|box` since DuckDB's CLI supports all five natively.
+
+Declare `--account`, `--security`, `--from`/`--to`, `--min-amount`/`--max-amount`,
+`--limit` and `--include-archived` with the options in `cli/filters.py`; names and
+meanings live in `protocol/filters.py`, which `mcp/filters.py` shares.
+`tests/moneybin/test_mcp/test_shared_filters.py` fails on a list with its own version.
 
 A read-only command that pages MUST expose `--cursor` carrying the shared keyset
 envelope from `moneybin.protocol.pagination` — never an offset. Offset paging

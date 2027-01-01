@@ -28,14 +28,15 @@ def pending(db: Database) -> CategorizationService:
     [
         ({}, ["T3", "T2", "T1"]),
         ({"sort": "impact"}, ["T2", "T1", "T3"]),
-        ({"min_amount": Decimal("20.00")}, ["T2", "T1"]),
+        ({"min_amount": Decimal("-25.00")}, ["T3", "T1"]),
+        ({"max_amount": Decimal("-25.00")}, ["T2", "T1"]),
         ({"account_id": "ACC002"}, ["T3"]),
     ],
 )
 def test_the_list_orders_and_filters(
     pending: CategorizationService, arguments: dict[str, Any], expected: list[str]
 ) -> None:
-    rows = pending.list_uncategorized_transactions(limit=50, **arguments)
+    rows = pending.queries.list_uncategorized_transactions(limit=50, **arguments)
 
     assert rows is not None
     assert [row["transaction_id"] for row in rows] == expected
@@ -45,4 +46,7 @@ def test_a_profile_without_transactions_is_not_an_empty_queue(db: Database) -> N
     """``None`` tells the caller to import first; ``[]`` would claim all is done."""
     db.execute("DROP TABLE IF EXISTS core.fct_transactions")
 
-    assert CategorizationService(db).list_uncategorized_transactions(limit=50) is None
+    assert (
+        CategorizationService(db).queries.list_uncategorized_transactions(limit=50)
+        is None
+    )

@@ -21,6 +21,7 @@ from moneybin.services.remote_access.control import (
 )
 from moneybin.services.remote_access.models import ProfileDeployment
 from moneybin.services.remote_access.supervisor import ProfileOwnership
+from tests.moneybin.test_mcp.remote import SOCKET_ROOT
 from tests.moneybin.test_mcp.remote.test_state import make_deployment
 
 pytestmark = pytest.mark.unit
@@ -33,7 +34,7 @@ def client(deployment: ProfileDeployment):
 
 @pytest.fixture
 def deployment() -> Iterator[ProfileDeployment]:
-    with tempfile.TemporaryDirectory(prefix="mb32-client-", dir="/private/tmp") as root:
+    with tempfile.TemporaryDirectory(prefix="mb32-client-", dir=SOCKET_ROOT) as root:
         yield make_deployment(Path(root))
 
 
@@ -300,6 +301,32 @@ async def test_review_approval_serializes_both_guards_for_the_deployment(
     )
 
 
+@pytest.mark.parametrize(
+    "field", ["session_bound", "locked", "available", "expires_at", "generation"]
+)
+async def test_resume_rejects_partial_acknowledgement(
+    deployment: ProfileDeployment, field: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owner = client(deployment)
+
+    async def partial(request: ControlRequest) -> dict[str, JsonValue]:
+        assert request.command == "resume"
+        assert request.expected_generation == "a" * 32
+        reply: dict[str, JsonValue] = {
+            "session_bound": True,
+            "locked": False,
+            "available": True,
+            "expires_at": None,
+            "generation": "a" * 32,
+        }
+        del reply[field]
+        return reply
+
+    monkeypatch.setattr(owner, "request", partial)
+    with pytest.raises(LocalControlError):
+        await owner.resume(expected_generation="a" * 32)
+
+
 async def test_every_typed_method_uses_the_same_bound_channel(
     deployment: ProfileDeployment,
 ) -> None:
@@ -310,6 +337,14 @@ async def test_every_typed_method_uses_the_same_bound_channel(
     async def handler(request: ControlRequest) -> dict[str, JsonValue]:
         assert request.deployment_digest == deployment.identity_digest
         seen.append(request.command)
+        if request.command == "resume":
+            return {
+                "deployment_digest": deployment.identity_digest,
+                "session_bound": True,
+                "locked": False,
+                "available": True,
+                "expires_at": None,
+            }
         return {"deployment_digest": deployment.identity_digest}
 
     with ProfileOwnership(deployment.state_dir) as ownership:
@@ -317,10 +352,11 @@ async def test_every_typed_method_uses_the_same_bound_channel(
             owner = client(deployment)
             await owner.lock()
             await owner.unlock(60)
+            await owner.resume()
             await owner.revoke("synthetic-grant")
             await owner.approve(make_approval(deployment))
             await owner.stop()
-    assert seen == ["lock", "unlock", "revoke", "approve", "stop"]
+    assert seen == ["lock", "unlock", "resume", "revoke", "approve", "stop"]
 
 
 async def test_connections_client_validates_bound_page_without_financial_database(
@@ -361,18 +397,22 @@ async def test_large_helper_output_cannot_block_reap_or_repeated_cancellation(
     reap = module._reap  # pyright: ignore[reportPrivateUsage]  # exercise cleanup cancellation
     children: list[asyncio.subprocess.Process] = []
     reaping, release = asyncio.Event(), asyncio.Event()
-    descendant_pid = deployment.state_dir / "synthetic-descendant.pid"
+    gate: int | None = None
 
     async def malicious(*args: str, **kwargs: Any) -> asyncio.subprocess.Process:
+        nonlocal gate
         script = "import os,sys,time\n"
+        reader = None
         if descendant:
-            script += (
-                "pid=os.fork()\n"
-                "if pid==0:\n time.sleep(30);os._exit(0)\n"
-                "open('synthetic-descendant.pid','w').write(str(pid))\n"
-            )
+            reader, gate = os.pipe()
+            kwargs["pass_fds"] = (reader,)
+            script += f"pid=os.fork()\nif pid==0:\n os.read({reader},1);os._exit(0)\n"
         script += "sys.stdout.buffer.write(b'x'*(1024*1024));sys.stdout.buffer.flush();time.sleep(30)"
-        process = await create(sys.executable, "-I", "-c", script, **kwargs)
+        try:
+            process = await create(sys.executable, "-I", "-c", script, **kwargs)
+        finally:
+            if reader is not None:
+                os.close(reader)
         children.append(process)
         return process
 
@@ -420,11 +460,8 @@ async def test_large_helper_output_cannot_block_reap_or_repeated_cancellation(
             finally:
                 # Keep RED bounded even if a killed helper's paused stdout blocks wait().
                 release.set()
-                if descendant_pid.exists():
-                    try:
-                        os.kill(int(descendant_pid.read_text()), signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
+                if gate is not None:
+                    os.close(gate)
                 for process in children:
                     if process.returncode is None:
                         process.kill()

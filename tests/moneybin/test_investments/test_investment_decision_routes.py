@@ -13,7 +13,7 @@ from typer.testing import CliRunner
 
 from moneybin.cli.main import app
 from moneybin.database import Database
-from moneybin.mcp.tools.reviews import reviews_decide_coarse
+from moneybin.mcp.tools.reviews import reviews_decide
 from moneybin.tables import AUDIT_LOG
 from tests.moneybin.test_investments.comparison_helpers import seed_plaid_event
 from tests.moneybin.test_investments.test_investment_decision_contract import (
@@ -30,9 +30,8 @@ def use_decision_database(monkeypatch: pytest.MonkeyPatch, db: Database) -> None
         yield db
 
     monkeypatch.setattr("moneybin.mcp.tools.reviews.get_database", connection)
-    monkeypatch.setattr(
-        "moneybin.cli.commands.transactions.review.get_database", connection
-    )
+    for module in ("review", "interactive_review"):
+        monkeypatch.setattr(f"moneybin.cli.commands.{module}.get_database", connection)
 
 
 @pytest.mark.parametrize("output", ["text", "json"])
@@ -45,10 +44,11 @@ def test_cli_rejects_whole_investment_proposal(
         app,
         [
             "review",
+            "decide",
+            decision_id,
+            "reject",
             "--type",
             "investment-matches",
-            "--reject",
-            decision_id,
             "--output",
             output,
         ],
@@ -60,39 +60,6 @@ def test_cli_rejects_whole_investment_proposal(
         assert data["applied_count"] == 1
         assert data["results"][0]["decision_id"] == decision_id
         assert data["operation_id"]
-
-
-@pytest.mark.parametrize(
-    "args",
-    [
-        ["--field-choice", "a=b"],
-        ["--type", "matches", "--confirm", "one", "--field-choice", "a=b"],
-        ["--type", "investment-matches", "--reject", "one", "--field-choice", "a=b"],
-        [
-            "--type",
-            "investment-matches",
-            "--confirm",
-            "one",
-            "--confirm",
-            "two",
-            "--field-choice",
-            "a=b",
-        ],
-        ["--type", "investment-matches", "--confirm-all"],
-        ["--type", "all", "--confirm-all"],
-    ],
-)
-def test_cli_invalid_combinations_cannot_open_database(
-    monkeypatch: pytest.MonkeyPatch, args: list[str]
-) -> None:
-    def forbidden(*args: Any, **kwargs: Any) -> None:
-        pytest.fail("invalid CLI request reached database")
-
-    monkeypatch.setattr(
-        "moneybin.cli.commands.transactions.review.get_database", forbidden
-    )
-    result = CliRunner().invoke(app, ["review", *args])
-    assert result.exit_code == 2, result.output
 
 
 @pytest.mark.parametrize(
@@ -132,7 +99,7 @@ async def test_mcp_rejection_requires_exact_human_prompt(
     monkeypatch.setattr(
         "moneybin.mcp.elicitation.elicitation_wait_seconds", lambda: 0.01
     )
-    result = await reviews_decide_coarse([investment_request(decision_id)])
+    result = await reviews_decide([investment_request(decision_id)])
     if response == "accept":
         assert result.data is not None
         assert result.data.applied_count == 1
@@ -169,11 +136,10 @@ def test_cli_acceptance_reports_accepted_golden_membership(
     matching, proposal, _ = registered_proposal(comparison_db)
     use_decision_database(monkeypatch, comparison_db)
     result = CliRunner().invoke(
-        app, ["review", "--type", "investment-matches", "--confirm", proposal]
+        app, ["review", "decide", proposal, "accept", "--type", "investment-matches"]
     )
     assert result.exit_code == 0, result.output
-    assert "Accepted" in result.output
-    assert "Rejected" not in result.output
+    assert "Answer: accept" in result.output
     assert matching.history()[0]["status"] == "accepted"
 
 

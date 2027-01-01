@@ -8,7 +8,6 @@ from unittest.mock import MagicMock
 import pytest
 
 from moneybin.database import Database
-from moneybin.errors import UserError
 from moneybin.mcp.tools.import_tools import import_files
 from tests.integration.conftest import make_secret_store as _make_secret_store
 
@@ -52,7 +51,7 @@ async def test_import_files_accepts_list(
         _copy_fixture(FIXTURES_DIR / "qbo_bank_sample.qbo", tmp_path),
     ]
     paths = [str(p) for p in fixtures]
-    env = import_files(paths=paths, refresh=True)
+    env = await import_files(paths=paths, refresh=True)
     assert env.data.total_count == 3
     assert env.data.imported_count == 3
     assert env.data.transforms_applied is True
@@ -70,7 +69,7 @@ async def test_import_files_continues_past_failure(
     bogus = tmp_path / "bogus.ofx"
     bogus.write_text("not actually OFX content\n")
 
-    env = import_files(
+    env = await import_files(
         paths=[str(good_a), str(bogus), str(good_b)],
         refresh=True,
     )
@@ -85,7 +84,7 @@ async def test_import_files_refresh_false_skips(
     """refresh=False suppresses transforms; action hints refresh_run."""
     _setup_db(tmp_path, monkeypatch)
     fixture = _copy_fixture(FIXTURES_DIR / "sample_minimal.ofx", tmp_path)
-    env = import_files(paths=[str(fixture)], refresh=False)
+    env = await import_files(paths=[str(fixture)], refresh=False)
     assert env.data.transforms_applied is False
     assert any("refresh_run" in a for a in env.actions)
 
@@ -99,29 +98,9 @@ async def test_import_files_validates_path_under_home(
     envelope with the validator's ``invalid_file_path`` code.
     """
     _setup_db(tmp_path, monkeypatch)
-    with pytest.raises(UserError) as exc_info:
-        import_files(paths=["/etc/passwd"])
-    assert exc_info.value.code == "import_invalid_file_path"
-
-
-async def test_failed_file_raises_the_envelope_sensitivity(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A failed row's `error`/`hint` are DESCRIPTION-tier, so the batch is medium.
-
-    `summary.sensitivity` is what an agent reads to drive its consent prompt.
-    Deriving it from `confirmation_required` rows alone under-declared every
-    batch that merely failed — the CLI had the identical gap.
-    """
-    _setup_db(tmp_path, monkeypatch)
-    bogus = tmp_path / "bogus.ofx"
-    bogus.write_text("not actually OFX content\n")
-
-    env = import_files(paths=[str(bogus)], refresh=False)
-
-    assert env.data.failed_count == 1
-    assert any(r.error for r in env.data.files)
-    assert env.summary.sensitivity == "medium"
+    env = await import_files(paths=["/etc/passwd"])
+    assert env.error is not None
+    assert env.error.code == "import_invalid_file_path"
 
 
 async def test_permission_failure_row_carries_structured_details(
@@ -145,7 +124,7 @@ async def test_permission_failure_row_carries_structured_details(
         MagicMock(side_effect=PermissionError(13, "Permission denied", str(blocked))),
     )
 
-    env = import_files(paths=[str(blocked)], refresh=False)
+    env = await import_files(paths=[str(blocked)], refresh=False)
 
     assert env.data.failed_count == 1
     row = env.data.files[0]
@@ -176,7 +155,7 @@ async def test_hard_refresh_failure_is_not_reported_as_a_parse_error(
         MagicMock(side_effect=RuntimeError("sqlmesh exploded")),
     )
 
-    env = import_files(paths=[str(fixture)], refresh=True)
+    env = await import_files(paths=[str(fixture)], refresh=True)
 
     assert env.data.failed_count == 1
     row = env.data.files[0]
@@ -184,16 +163,3 @@ async def test_hard_refresh_failure_is_not_reported_as_a_parse_error(
     assert row.import_id is not None
     assert env.error is not None
     assert env.error.code == "refresh_model_failed"
-
-
-async def test_clean_batch_stays_low_sensitivity(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The bump is conditional — an all-imported batch carries no prose."""
-    _setup_db(tmp_path, monkeypatch)
-    fixture = _copy_fixture(FIXTURES_DIR / "sample_minimal.ofx", tmp_path)
-
-    env = import_files(paths=[str(fixture)], refresh=False)
-
-    assert env.data.failed_count == 0
-    assert env.summary.sensitivity == "low"

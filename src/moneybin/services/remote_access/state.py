@@ -6,18 +6,16 @@ import asyncio
 import os
 import secrets as random_secrets
 import stat
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import uuid4
 
 from cryptography.fernet import Fernet
 from key_value.aio._utils.managed_entry import ManagedEntry
-from key_value.aio.errors import CorruptedDataError
 from key_value.aio.protocols.key_value import AsyncKeyValue
 from key_value.aio.stores.base import BaseStore
-from key_value.aio.stores.disk import DiskStore
-from key_value.aio.wrappers.encryption.fernet import FernetEncryptionWrapper
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from moneybin.config import MAX_REMOTE_GRANT_SECONDS
@@ -36,7 +34,7 @@ from moneybin.services.remote_access.supervisor import (
     open_state_directory,
 )
 
-_AUTHORITY_KEY = "authority"
+_FILE = "authority.fernet"
 _ERROR = "Remote authority is unavailable; explicit local recovery is required."
 
 
@@ -90,24 +88,23 @@ class _AuthorityDocument(BaseModel):
     oauth_records: tuple[_OAuthRecord, ...] = ()
 
 
-class _StrictFernetWrapper(FernetEncryptionWrapper):
-    """Reject the upstream 0.4.6 plaintext-compatibility path."""
-
-    def _decrypt_value(self, value: dict[str, Any] | None) -> dict[str, Any] | None:
-        if value is not None and set(value) != {
-            "__encrypted_data__",
-            "__encryption_version__",
-        }:
-            raise CorruptedDataError("Encrypted authority envelope required")
-        return super()._decrypt_value(value)
+def _validate_file(info: os.stat_result, limit: int) -> None:
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or info.st_uid != os.geteuid()
+        or stat.S_IMODE(info.st_mode) != 0o600
+        or info.st_nlink != 1
+        or not 0 < info.st_size <= limit
+    ):
+        raise RemoteStateError(_ERROR)
 
 
 class RemoteStateStore:
     """One profile's authority document with a secure-store rollback anchor.
 
     The owner serializes writes here; its supervisor must exclude other processes.
-    ``max_size_bytes`` bounds document admission and configures backend eviction;
-    it is not a guaranteed cap on SQLite overhead or transient filesystem usage.
+    The size limit applies to the encrypted file. An atomic update temporarily
+    requires space for both the previous and the new document.
     Unlock leases are never persisted. Provider refresh lifecycle is owned by OAuth.
     """
 
@@ -117,14 +114,12 @@ class RemoteStateStore:
         secrets: SecretStore,
         *,
         max_size_bytes: int,
-        disk: DiskStore,
-        encryption: _StrictFernetWrapper,
+        encryption: Fernet,
     ) -> None:
         """Bind owned disk resources to one explicit deployment."""
         self.deployment = deployment
         self._secrets = secrets
         self._max_size_bytes = max_size_bytes
-        self._disk = disk
         self._encryption = encryption
         self._lock = asyncio.Lock()
         self._failed = False
@@ -162,9 +157,10 @@ class RemoteStateStore:
                 if ownership.state_dir != deployment.state_dir:
                     raise RemoteStateError(_ERROR)
                 ownership.assert_authority_bootstrap()
-            cls._check_authority_directory(
+            with cls._directory(
                 deployment, initialize=True, owned=ownership is not None
-            )
+            ):
+                pass
             key = Fernet.generate_key().decode("ascii")
             secrets.set_key(REMOTE_MCP_STORAGE_KEY, key)
             secrets.set_key(REMOTE_MCP_SIGNING_KEY, random_secrets.token_urlsafe(32))
@@ -173,7 +169,8 @@ class RemoteStateStore:
                 await store._commit(
                     _AuthorityDocument(
                         deployment=deployment, epoch=uuid4().hex, revision=0
-                    )
+                    ),
+                    initialize=True,
                 )
             except Exception:
                 await store.close()
@@ -195,7 +192,6 @@ class RemoteStateStore:
             key = deployment.get_secret(secrets, REMOTE_MCP_STORAGE_KEY)
             deployment.get_secret(secrets, REMOTE_MCP_SIGNING_KEY)
             deployment.get_secret(secrets, REMOTE_MCP_AUTHORITY_ANCHOR_KEY)
-            cls._check_authority_directory(deployment, initialize=False)
             store = cls._build(deployment, secrets, max_size_bytes, key)
             try:
                 await store._load()
@@ -207,9 +203,10 @@ class RemoteStateStore:
             raise RemoteStateError(_ERROR) from None
 
     @staticmethod
-    def _check_authority_directory(
+    @contextmanager
+    def _directory(
         deployment: ProfileDeployment, *, initialize: bool, owned: bool = False
-    ) -> None:
+    ) -> Generator[int]:
         root = open_state_directory(deployment.state_dir, create=initialize)
         try:
             if initialize and not owned and set(os.listdir(root)) - {"authority"}:
@@ -217,6 +214,7 @@ class RemoteStateStore:
             if initialize:
                 try:
                     os.mkdir("authority", mode=0o700, dir_fd=root)
+                    os.fsync(root)
                 except FileExistsError:
                     pass
             descriptor = os.open(
@@ -231,20 +229,11 @@ class RemoteStateStore:
                     info.st_uid != os.geteuid()
                     or stat.S_IMODE(info.st_mode) != 0o700
                     or (info.st_dev, info.st_ino) != (named.st_dev, named.st_ino)
-                    or (initialize and os.listdir(descriptor))
+                    or os.listdir(descriptor) != ([] if initialize else [_FILE])
                 ):
+                    # Never open, migrate or remove a legacy cache or an unknown file.
                     raise RemoteStateError(_ERROR)
-                if not initialize:
-                    # DiskStore otherwise creates cache.db even with auto_create=False.
-                    cache = os.stat(
-                        "cache.db", dir_fd=descriptor, follow_symlinks=False
-                    )
-                    if (
-                        not stat.S_ISREG(cache.st_mode)
-                        or cache.st_uid != os.geteuid()
-                        or cache.st_nlink != 1
-                    ):
-                        raise RemoteStateError(_ERROR)
+                yield descriptor
             finally:
                 os.close(descriptor)
         finally:
@@ -258,21 +247,62 @@ class RemoteStateStore:
         limit: int,
         key: str,
     ) -> RemoteStateStore:
-        if isinstance(limit, bool) or limit <= 0:
+        # Preserve the prior refusal of unusably small authority budgets.
+        if isinstance(limit, bool) or limit <= 16384:
             raise RemoteStateError(_ERROR)
-        fernet = Fernet(key.encode("ascii"))
-        disk = DiskStore(
-            directory=deployment.authority_dir, max_size=limit, auto_create=False
-        )
         return cls(
             deployment,
             secrets,
             max_size_bytes=limit,
-            disk=disk,
-            encryption=_StrictFernetWrapper(
-                disk, fernet=fernet, raise_on_decryption_error=True
-            ),
+            encryption=Fernet(key.encode("ascii")),
         )
+
+    def _read(self) -> bytes:
+        with self._directory(self.deployment, initialize=False) as directory:
+            named = os.stat(_FILE, dir_fd=directory, follow_symlinks=False)
+            _validate_file(named, self._max_size_bytes)
+            fd = os.open(
+                _FILE,
+                os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                dir_fd=directory,
+            )
+            with os.fdopen(fd, "rb") as stream:
+                opened = os.fstat(fd)
+                _validate_file(opened, self._max_size_bytes)
+                if not os.path.samestat(opened, named):
+                    raise RemoteStateError(_ERROR)
+                data = stream.read(opened.st_size + 1)
+                if len(data) != opened.st_size:
+                    raise RemoteStateError(_ERROR)
+        return self._encryption.decrypt(data)
+
+    def _replace(self, ciphertext: bytes, *, initialize: bool) -> None:
+        with self._directory(
+            self.deployment, initialize=initialize, owned=True
+        ) as directory:
+            if not initialize:
+                _validate_file(
+                    os.stat(_FILE, dir_fd=directory, follow_symlinks=False),
+                    self._max_size_bytes,
+                )
+            temporary = ".authority-" + random_secrets.token_hex(16)
+            fd = os.open(
+                temporary,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                0o600,
+                dir_fd=directory,
+            )
+            try:
+                with os.fdopen(fd, "wb") as stream:
+                    os.fchmod(stream.fileno(), 0o600)
+                    stream.write(ciphertext)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.replace(temporary, _FILE, src_dir_fd=directory, dst_dir_fd=directory)
+                os.fsync(directory)
+            finally:
+                with suppress(FileNotFoundError):
+                    os.unlink(temporary, dir_fd=directory)
 
     def _anchor(self) -> _Anchor:
         return _Anchor.model_validate_json(
@@ -288,11 +318,8 @@ class RemoteStateStore:
                 raise RemoteStateError(_ERROR)
             key = self.deployment.get_secret(self._secrets, REMOTE_MCP_STORAGE_KEY)
             self.deployment.get_secret(self._secrets, REMOTE_MCP_SIGNING_KEY)
-            self._encryption = _StrictFernetWrapper(
-                self._disk, fernet=Fernet(key.encode("ascii"))
-            )
-            payload = await self._encryption.get(_AUTHORITY_KEY)
-            document = _AuthorityDocument.model_validate(payload)
+            self._encryption = Fernet(key.encode("ascii"))
+            document = _AuthorityDocument.model_validate_json(self._read())
             if (
                 document.deployment != self.deployment
                 or document.epoch != anchor.epoch
@@ -318,7 +345,9 @@ class RemoteStateStore:
             and connection.resource == self.deployment.resource_url
         )
 
-    async def _commit(self, document: _AuthorityDocument) -> None:
+    async def _commit(
+        self, document: _AuthorityDocument, *, initialize: bool = False
+    ) -> None:
         try:
             if self._closed:
                 raise RemoteStateError(_ERROR)
@@ -331,8 +360,11 @@ class RemoteStateStore:
                     )
                 }
             )
-            payload = document.model_dump(mode="json")
-            if len(document.model_dump_json().encode("utf-8")) > self._max_size_bytes:
+            payload = document.model_dump_json().encode("utf-8")
+            if len(payload) > self._max_size_bytes:
+                raise RemoteStateError(_ERROR)
+            ciphertext = self._encryption.encrypt(payload)
+            if len(ciphertext) > self._max_size_bytes:
                 raise RemoteStateError(_ERROR)
             pending = _Anchor(
                 epoch=document.epoch, revision=document.revision, status="pending"
@@ -343,8 +375,8 @@ class RemoteStateStore:
             )
             if self._anchor() != pending:
                 raise RemoteStateError(_ERROR)
-            await self._encryption.put(_AUTHORITY_KEY, payload)
-            if await self._encryption.get(_AUTHORITY_KEY) != payload:
+            self._replace(ciphertext, initialize=initialize)
+            if self._read() != payload or self._anchor() != pending:
                 raise RemoteStateError(_ERROR)
             ready = pending.model_copy(update={"status": "ready"})
             self._secrets.set_key(
@@ -366,7 +398,7 @@ class RemoteStateStore:
                     for grant in reversed(document.grants)
                     if grant.approval.connection == connection
                     and not grant.revoked
-                    and grant.approval.expires_at > datetime.now(UTC)
+                    and not grant.approval.is_expired_at(datetime.now(UTC))
                 ),
                 None,
             )
@@ -415,12 +447,18 @@ class RemoteStateStore:
         """Persist one current approval only after durable encrypted readback."""
         async with self._lock:
             document = await self._load()
-            remaining = (approval.expires_at - datetime.now(UTC)).total_seconds()
-            if (
-                not self._matches_deployment(approval.connection)
-                or not 0 < remaining <= MAX_REMOTE_GRANT_SECONDS
-            ):
+            if not self._matches_deployment(approval.connection):
                 raise RemoteStateError(_ERROR)
+            if approval.expires_at is None:
+                if approval.remembered is not True or any(
+                    old.approval.connection == approval.connection
+                    for old in document.grants
+                ):
+                    raise RemoteStateError(_ERROR)
+            else:
+                remaining = (approval.expires_at - datetime.now(UTC)).total_seconds()
+                if not 0 < remaining <= MAX_REMOTE_GRANT_SECONDS:
+                    raise RemoteStateError(_ERROR)
             revision = document.revision + 1
             grant = RemoteGrant(
                 id=uuid4().hex,
@@ -565,9 +603,7 @@ class RemoteStateStore:
                 self._secrets.set_key(
                     REMOTE_MCP_SIGNING_KEY, random_secrets.token_urlsafe(32)
                 )
-                self._encryption = _StrictFernetWrapper(
-                    self._disk, fernet=Fernet(key.encode("ascii"))
-                )
+                self._encryption = Fernet(key.encode("ascii"))
                 await self._commit(
                     _AuthorityDocument(
                         deployment=self.deployment, epoch=uuid4().hex, revision=0
@@ -582,7 +618,6 @@ class RemoteStateStore:
         """Close owned disk resources without preserving process authority."""
         async with self._lock:
             self._closed = True
-            await self._disk.close()
 
 
 class _OAuthStorage(BaseStore):

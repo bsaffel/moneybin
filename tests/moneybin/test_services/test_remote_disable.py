@@ -290,8 +290,9 @@ async def test_concurrent_disable_calls_let_stop_progress_on_the_same_loop(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("slash", [False, True])
 async def test_stop_is_pinned_and_ownership_spans_persistence_and_verification(
-    profile: Path, monkeypatch: pytest.MonkeyPatch
+    profile: Path, monkeypatch: pytest.MonkeyPatch, slash: bool
 ) -> None:
     import json
 
@@ -309,6 +310,13 @@ async def test_stop_is_pinned_and_ownership_spans_persistence_and_verification(
         owner_subject="synthetic-owner",
         state_dir=profile / "remote",
     )
+    saved = profile / "config.yaml"
+    if slash:
+        saved.write_text(
+            saved.read_text().replace(
+                deployment.identity_issuer, deployment.identity_issuer + "/"
+            )
+        )
     owner = ProfileOwnership(profile / "remote")
     original_replace = ProfileConfigTransaction.replace
     original_read = ProfileConfigTransaction.read
@@ -351,6 +359,9 @@ async def test_stop_is_pinned_and_ownership_spans_persistence_and_verification(
     assert receipt.stopped_verified
     assert receipt.persisted_disabled_verified
     assert receipt.effective_disabled_verified
+    assert yaml.safe_load(saved.read_text())["mcp"]["remote"]["identity_issuer"] == (
+        deployment.identity_issuer + ("/" if slash else "")
+    )
 
 
 @pytest.mark.asyncio
@@ -533,6 +544,7 @@ async def test_old_profile_owner_blocks_disable_after_binding_changes(
         before = (profile / "config.yaml").read_bytes()
         with pytest.raises(RemoteDisableError) as failure:
             await disable_remote_access("alpha")
-        assert failure.value.stage == "shutdown"
+        # The raise is `from None`, so name the hidden cause for a CI-only failure.
+        assert failure.value.stage == "shutdown", repr(failure.value.__context__)
         assert not failure.value.receipt.stopped_verified
         assert (profile / "config.yaml").read_bytes() == before

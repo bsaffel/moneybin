@@ -8,11 +8,9 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
-from pathlib import Path
 from typing import Any, Self, cast
 from uuid import UUID
 
-import polars as pl
 from pydantic import BaseModel, ConfigDict, model_validator
 
 from moneybin.connectors.sync_models import (
@@ -161,34 +159,30 @@ class SimpleFINExtractor:
         """Use the caller-owned warehouse connection."""
         self.db = db
 
-    def schema_files(self) -> list[Path]:
-        """Return the bundled raw.simplefin_* DDL files."""
-        return sorted((Path(__file__).parent / "schema").glob("raw_simplefin_*.sql"))
-
     def source_accounts(self, source: SimpleFINSource) -> list[SourceAccount]:
         """Build resolver inputs from retained scopes touched by this delivery."""
         if not source.batches:
             return []
         rows = self.db.execute(
-            f"""SELECT a.source_origin, a.account_id, a.name, a.native_scope,
-                       r.original_payload, a.source_file
+            f"""SELECT a.source_origin, a.source_account_key, a.name, a.native_scope,
+                       r.original_payload
                 FROM {SIMPLEFIN_ACCOUNTS.full_name} AS a
                 JOIN {SIMPLEFIN_RESPONSES.full_name} AS r USING (batch_id)
-                WHERE (a.source_origin, a.account_id) IN (
-                    SELECT source_origin, account_id
+                WHERE (a.source_origin, a.source_account_key) IN (
+                    SELECT source_origin, source_account_key
                     FROM {SIMPLEFIN_ACCOUNTS.full_name}
                     WHERE batch_id IN (SELECT UNNEST(?::UUID[]))
                 )
                 QUALIFY ROW_NUMBER() OVER (
-                    PARTITION BY a.source_origin, a.account_id
+                    PARTITION BY a.source_origin, a.source_account_key
                     ORDER BY a.fetched_at DESC, a.batch_id DESC,
                              a.observation_version DESC
                 ) = 1
-                ORDER BY a.source_origin, a.account_id""",  # noqa: S608  # trusted TableRef constants, bound batch IDs
+                ORDER BY a.source_origin, a.source_account_key""",  # noqa: S608  # trusted TableRef constants, bound batch IDs
             [[str(batch.batch_id) for batch in source.batches]],
         ).fetchall()
         accounts: list[SourceAccount] = []
-        for origin, native_id, name, native_json, payload_json, source_file in rows:
+        for origin, native_id, name, native_json, payload_json in rows:
             native = json.loads(native_json)
             institution = _institution_label(native, json.loads(payload_json))
             accounts.append(
@@ -198,7 +192,6 @@ class SimpleFINExtractor:
                     source_account_key=native_id,
                     source_label=name,
                     institution=institution,
-                    source_file=source_file,
                     name_facts=AccountNameFacts(institution_name=institution),
                 )
             )
@@ -207,14 +200,9 @@ class SimpleFINExtractor:
     def _write(self, table: TableRef, rows: list[dict[str, Any]]) -> int:
         if not rows:
             return 0
-        overrides = {
-            name: pl.Decimal(18, 2)
-            for name in ("amount", "balance", "available_balance")
-            if name in rows[0]
-        }
         return self.db.ingest_dataframe(
             table.full_name,
-            pl.from_dicts(rows, schema_overrides=overrides, infer_schema_length=None),
+            self.db.table_frame(table.full_name, rows),
             on_conflict="ignore",
         )
 
@@ -311,7 +299,7 @@ class SimpleFINExtractor:
                 common = {
                     "batch_id": str(batch.batch_id),
                     "source_origin": origin,
-                    "account_id": account_id,
+                    "source_account_key": account_id,
                     "native_scope": _json(native_scope),
                     "identity_strength": scope_identity_strength(
                         source.protocol_version, native_scope

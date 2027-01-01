@@ -36,7 +36,8 @@ MCP Tools / CLI  →  Privacy Middleware  →  Service Layer  →  DuckDB
    confirmation elicitation — declares it with `discloses=Tier.X`, which is
    folded in as a floor (it raises the derived tier, never lowers it). Without
    it, a prompt rendering transaction dates through a tool whose response holds
-   only record ids audits as `low`. Critical-field masking is wired. Consent is
+   only record ids audits as `low`. `mcp_tool` masks critical fields in every
+   typed payload; a tool body never does. Consent is
    enforced for AI apps connected over a network (spec `remote-consent-gate.md`)
    and for PDF content released to an AI host (spec
    `pdf-disclosure-consent.md`). `mcp_tool` applies the first to every tool; a
@@ -126,8 +127,8 @@ Every public tool MUST return canonical JSON text and equivalent
 `structuredContent`. Do not advertise `outputSchema` by default. A schema is an
 opt-in public contract and requires a named consuming client, evidence that
 structured content alone is insufficient, exact byte/context cost,
-representative client tests, and persisted benefit evidence. If admitted, it
-MUST match runtime `structuredContent` exactly.
+and representative client tests. If admitted, it MUST match runtime
+`structuredContent` exactly.
 
 ### Pagination
 
@@ -143,6 +144,12 @@ cursor carries the exact initial eligible-row total so continuations keep one
 coherent `summary.total_count`. Tests must cover a removal and a row that
 prepends ahead of the first-page boundary, malformed typed keys, and
 cross-view/filter reuse.
+
+A tool returns `next_cursor` and stops there. `mcp_tool` adds the one
+continuation sentence (`NEXT_PAGE_ACTION`), and remote egress approves the
+cursor itself, so a paged tool writes neither continuation text nor a privacy
+proof for its paging. Order by keys the returned rows carry unmasked, or remote
+access refuses the page.
 
 This is a stateless, weakly consistent contract: removals and prepends do not
 skip or duplicate the continuation, but an arbitrary concurrent insert whose
@@ -260,14 +267,14 @@ must name its removal release. A report registers behind the single read-only
 **Current registry.** The 50-tool standard registry is operating. Generic
 clients receive every tool; capable hosts may optionally defer schemas from
 that same registry without reconnect, packs, or profiles. Reports never
-consume tool slots. The deterministic comparison passed, but promotion remains
-unready until context-budget and host-native-deferral evidence is observed.
+consume tool slots. Promotion remains unready until context-budget and
+host-native-deferral evidence is observed.
 See `surface-design.md` for the admission rule before naming future MCP
 capabilities.
 
 **Admission sequence.** Before proposing a tool, try an existing projection,
 method, batch, declarative state, report entry, or workflow umbrella. The PR
-must answer the **seven-question admission record**:
+must answer every question of the **admission record**:
 
 1. Which capability ID and user intent does it serve?
 2. What is the closest existing tool?
@@ -276,21 +283,18 @@ must answer the **seven-question admission record**:
 4. Which safety, authorization, sensitivity, confirmation, output, audit, or
    recovery difference requires another identity?
 5. What serialized count and byte delta does it add?
-6. Which evaluation tasks prove the new surface is better?
-7. Does the resulting standard registry remain within budget and workflow
+6. Does the resulting standard registry remain within budget and workflow
    closure?
 
-A consolidation is accepted only when metadata bytes decrease and evaluation
-results are no worse. Count reduction alone is insufficient.
+A consolidation is accepted only when metadata bytes decrease. Count reduction
+alone is insufficient.
 
-All seven answers are required for a future tool; reports enter the catalog
-instead of consuming a tool slot.
+Reports enter the catalog instead of consuming a tool slot.
 
 **Output-schema admission.** The current standard registry advertises zero
 output schemas. A PR adding one must include the consuming client/integration,
 the concrete hydration or validation failure without it, exact per-tool and
-registry-wide byte deltas, representative compatibility tests, and a persisted
-evaluation showing material benefit. Do not add schema resources, profiles, or
+registry-wide byte deltas, and representative compatibility tests. Do not add schema resources, profiles, or
 configuration switches speculatively.
 
 Any PR that adds, renames, or removes a tool (MCP) or command (CLI) MUST update **two** specs in the same change:
@@ -306,6 +310,9 @@ Reviewers verify both updates AND that the capability's user-language descriptio
 - Exempting a surface (e.g., CLI-only by secret-material policy) requires naming the category from the capabilities map's Exemptions table — `secret-material`, `operator-territory`, `granular-operator-debug`, `protocol-only`, or `admission-pending` — and the name cited must be the one that row carries.
 
 ## Description requirements
+
+Declare `account`, `security`, `start`/`end`, `min_amount`/`max_amount`, `limit`
+and `include_archived` on a read with the types in `mcp/filters.py`.
 
 The MCP description string passed to `register(mcp, fn, name, description)` is the only schema-attached prose the agent sees at tool-selection time. Tool descriptions MUST state, when applicable:
 

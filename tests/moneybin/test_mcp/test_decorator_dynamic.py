@@ -1,14 +1,15 @@
 """Tests for @mcp_tool(dynamic_classification=True) mode.
 
-Verifies that the decorator preserves per-call sensitivity and classes_returned
-from the envelope, does not re-redact, and logs the per-call values.
+Verifies that the decorator masks and classifies a payload by its runtime type,
+keeps classes a tool names itself, and logs the per-call values.
 """
 
 from __future__ import annotations
 
 import asyncio
 import inspect
-from typing import Any
+from dataclasses import dataclass, replace
+from typing import Annotated, Any
 from unittest.mock import patch
 
 import pytest
@@ -20,7 +21,9 @@ from moneybin.privacy.payloads.reports import (
     ReportSemanticsPayload,
 )
 from moneybin.privacy.sensitivity import Sensitivity
-from moneybin.protocol.envelope import ResponseEnvelope, build_envelope
+from moneybin.privacy.taxonomy import DataClass
+from moneybin.protocol.envelope import ErrorDetail, ResponseEnvelope, build_envelope
+from moneybin.protocol.row_set import row_set
 
 
 @mcp_tool(dynamic_classification=True, maximum_sensitivity=Sensitivity.HIGH)
@@ -53,10 +56,101 @@ def test_dynamic_tool_preserves_per_call_sensitivity() -> None:
 
 
 @pytest.mark.unit
-def test_dynamic_tool_does_not_re_redact() -> None:
-    """Decorator must NOT re-apply redact_typed — value already masked by the tool."""
+def test_untyped_rows_pass_as_the_tool_returned_them() -> None:
+    """SQL rows have no declared type, so their masking happens before this."""
     env = asyncio.run(_dyn_tool())  # type: ignore[arg-type]
     assert env.data == [{"account_id": "****1234", "amount": -5}]
+
+
+@dataclass(frozen=True)
+class _Row:
+    number: Annotated[str, DataClass.ACCOUNT_IDENTIFIER]
+    routing: Annotated[str | None, DataClass.ROUTING_NUMBER] = None
+
+
+@row_set("rows")
+@dataclass(frozen=True)
+class _CriticalView:
+    rows: list[_Row]
+
+
+@dataclass(frozen=True)
+class _LowView:
+    total: Annotated[int, DataClass.AGGREGATE]
+
+
+async def _call_forgetful(
+    envelope: ResponseEnvelope[Any],
+) -> tuple[ResponseEnvelope[Any], list[Any]]:
+    """Return ``envelope`` from a dynamic tool that does no privacy work."""
+    events: list[Any] = []
+
+    @mcp_tool(dynamic_classification=True, maximum_sensitivity=Sensitivity.CRITICAL)
+    def _forgetful() -> ResponseEnvelope[Any]:
+        return envelope
+
+    with patch("moneybin.mcp.decorator.write_privacy_event", events.append):
+        result = await _forgetful()  # type: ignore[arg-type]
+    return result, events
+
+
+@pytest.mark.unit
+async def test_a_tool_that_forgets_to_mask_cannot_return_a_number() -> None:
+    view = _CriticalView(rows=[_Row(number="123456789012", routing="987654321")])
+
+    result, events = await _call_forgetful(build_envelope(data=view))
+
+    assert result.error is None
+    assert result.data.rows == [_Row(number="****9012", routing="*****")]
+    assert result.summary.sensitivity == "critical"
+    assert [event["classes_returned"] for event in events] == [
+        ["account_identifier", "routing_number"]
+    ]
+    assert events[0]["sensitivity"] == "critical"
+
+
+@pytest.mark.unit
+async def test_naming_classes_does_not_skip_masking() -> None:
+    view = _CriticalView(rows=[_Row(number="123456789012")])
+
+    result, _ = await _call_forgetful(
+        build_envelope(data=view, classes_returned=["aggregate"])
+    )
+
+    assert result.data.rows[0].number == "****9012"
+
+
+@pytest.mark.unit
+async def test_a_payload_attached_to_an_error_is_masked() -> None:
+    view = _CriticalView(rows=[_Row(number="123456789012")])
+    failed = replace(
+        build_envelope(data=view),
+        error=ErrorDetail(message="Nothing imported", code="synthetic"),
+    )
+
+    result, _ = await _call_forgetful(failed)
+
+    assert result.data.rows[0].number == "****9012"
+    assert result.summary.sensitivity == "critical"
+
+
+@pytest.mark.unit
+async def test_the_returned_view_sets_the_tier_not_the_ceiling() -> None:
+    result, _ = await _call_forgetful(build_envelope(data=_LowView(total=3)))
+
+    assert result.summary.sensitivity == "low"
+
+
+@pytest.mark.unit
+async def test_a_payload_declaring_no_classes_is_refused() -> None:
+    """Nothing could mask it, so it must not go out claiming ``low``."""
+    result, events = await _call_forgetful(
+        build_envelope(data={"number": "123456789012"})
+    )
+
+    assert result.error is not None
+    assert "123456789012" not in result.to_json()
+    assert len(events) == 1
 
 
 @pytest.mark.unit

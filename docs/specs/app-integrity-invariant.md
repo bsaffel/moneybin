@@ -4,21 +4,15 @@
 
 implemented
 
-> **Final enforcement reconciliation (2026-08-30).** The static Invariant 10
-> gate now lives in `tests/integration/test_app_integrity_invariant_lint.py`.
-> It derives protected `app.*` tables from the independent `TableRef` registry,
-> resolves inline and function-local `TableRef.full_name` SQL and ingestion
-> targets, checks `execute`, `executemany`, `sql`, `query`, `from_query`,
-> `append`, relation `insert_into`, and `ingest_dataframe` entry points,
-> including either branch of a conditional ingestion target, ignores
-> mutation-shaped text
-> inside SQL literals and comments, recognizes `MERGE INTO`, `COPY ... FROM`,
-> `TRUNCATE`, `CREATE OR REPLACE TABLE`, `DROP TABLE`, and `ALTER TABLE`
-> alongside the original mutation verbs, scans runtime Python under both
-> `src/moneybin/` and `scripts/`, checks statically
-> resolvable loop, comprehension-scope, conditional-expression, and other
-> control-flow bindings conservatively, and preserves the caller and table
-> exemptions in Requirements 7–8.
+> **Enforcement (2026-12-29).** The Invariant 10 check lives in
+> `tests/moneybin/test_architecture/test_sql_table_rules.py`. It reads every
+> string in `src/moneybin/` and `scripts/` that could be SQL, plus the table
+> argument of `ingest_dataframe`, `insert_into` and a connection's `append`, and
+> fails on a write to a protected `app.*` table outside the files exempted in
+> Requirements 7–8. It does not follow data flow. A write whose table it cannot
+> read fails until someone reviews it and adds it to `REVIEWED_WRITES`. It does
+> not see SQL whose verb is itself assembled at run time, a table name filled in
+> with `%` or `.format()`, or a table method called through another name.
 
 > **MB-86 sync recovery bookkeeping.** `app.sync_job_state` follows the
 > operational `app.import_log` boundary: `SyncJobStateRepo` owns every runtime
@@ -146,7 +140,9 @@ Source: 2026-05-16 CTO architecture review §2.2 + §3 leverage point #3, re-ver
        def delete(self, key: ..., *, actor: str, parent_audit_id: str | None = None) -> AuditEvent: ...
    ```
 
-   `actor` is required; `parent_audit_id` is optional and threaded by callers that originate cascades. Repository methods own their own `db.begin() / commit() / rollback()` only when called outside an existing transaction; when called within a service-managed transaction, they participate in the caller's transaction. The returned `AuditEvent` lets callers thread its `audit_id` as `parent_audit_id` on subsequent mutations in the same user action.
+   `actor` is required; `parent_audit_id` is optional and threaded by callers that originate cascades. Repository methods open their own transaction only when called outside an existing transaction; when called within a service-managed transaction, they participate in the caller's transaction. The returned `AuditEvent` lets callers thread its `audit_id` as `parent_audit_id` on subsequent mutations in the same user action.
+
+   A method that changes one row writes through `BaseRepo._audited_write` or `BaseRepo._audited_delete`, which run the statement and record the full row before and after. The method still opens the transaction and checks the prior row itself. Methods that change several rows in one statement, and most `undo_event` overrides, call `_emit_audit` by hand.
 
 4. **Reversibility contract.** Every repository mutation MUST capture the complete pre-mutation row in `before_value` (full row state, not a diff or changed-columns subset). For INSERT, `before_value=None`; for UPDATE, the full prior row read in the same transaction immediately before the write; for DELETE, the full prior row read in the same transaction immediately before the write. `after_value` is the resulting row state for INSERT/UPDATE and `None` for DELETE. This is non-negotiable and not subject to "optimize to diffs" feedback in review — it is the data foundation for Phase 2 undo.
 
@@ -178,8 +174,6 @@ Source: 2026-05-16 CTO architecture review §2.2 + §3 leverage point #3, re-ver
    - **Tables:** `app.audit_log`, `app.metrics`, `app.seed_source_priority`, `app.schema_migrations`, `app.versions`. Named in Invariant 10 and allowlisted in the lint rule.
    - **Callers:** files under `src/moneybin/sql/migrations/V*.py`. Migration scripts are historical, immutable (their content hashes are recorded and re-runs would break if the SQL changed), and several existing migrations write to protected tables — e.g., `V006:34` (`app.user_merchants`), `V007:107` (`app.transaction_notes`), `V012:55` (`app.transaction_categories`). Forcing migrations through repositories would break migration discipline; the boundary the spec actually cares about is "runtime writer modules," and migrations sit on the other side of it. This exemption is parallel in spirit to the migration-tables exemption above — both treat migration-system state and code as system-managed rather than runtime user state.
 
-   - **One repair writes without row images.** `AccountIdReissueRepo` replaces account ids that are account numbers ([`account-identity-resolution.md`](account-identity-resolution.md#replacing-ids-moneybin-did-not-issue)). A before-image per row would store the number again, so it writes one summary row with counts, and rewrites the ids inside existing audit rows. It cannot be undone; the command makes a backup first.
-
 8. **Lint rule.** A static check rejects `execute(...)`, `executemany(...)`, and `sql(...)` calls whose effective `query` argument, positional or keyword, resolves to protected-table mutation SQL, including `INSERT`, `UPDATE`, `DELETE`, `MERGE INTO`, `COPY ... FROM`, `TRUNCATE`, `CREATE OR REPLACE TABLE`, `DROP TABLE`, and `ALTER TABLE`. It scans runtime Python under both `src/moneybin/` and `scripts/`. It also rejects `ingest_dataframe(...)` when its effective `table` argument, positional or keyword, resolves to a protected `app.X` target. Connection `append(...)` and relation `insert_into(...)` calls receive the same check through their positional or keyword `table_name` argument. The caller exemptions are exactly `repositories/base.py`, `*_repo.py`, `audit_service.py`, and migration scripts under `src/moneybin/sql/migrations/V*.py` per Req 7. `BaseRepo` owns the shared audited-write and undo mechanics used by every concrete repository, so `repositories/base.py` is part of the trusted repository boundary rather than an incidental parser blind spot. The check MUST handle **all** statically resolvable shapes used in the codebase today:
    - **Inline literal** at the call site — `self._db.execute(f"INSERT INTO {TABLEREF.full_name} …", […])`.
    - **Local-variable assignment** — `sql = f"UPDATE {TABLEREF.full_name} …"; self._db.execute(sql, […])`. The check MUST resolve `sql` back to its assignment within the enclosing function and match against the resolved string. `services/budget_service.py:141-147` (`update_sql`) and `:152-160` (`insert_sql`) are concrete examples in-tree; any literal-only matcher would silently miss them.
@@ -189,7 +183,7 @@ Source: 2026-05-16 CTO architecture review §2.2 + §3 leverage point #3, re-ver
 
 9. **Doctor invariants.** `moneybin doctor` adds per-table checks for each protected table:
 
-   - **Audit coverage** — every row mutated in the last `MoneyBinSettings.doctor.audit_coverage_lookback_days` (new setting, added in the doctor-invariant PR per the migration order in Req 10; default: 7) has at least one `app.audit_log` row whose `target_table` matches and whose `target_id` (when applicable) references the row's primary key. Sampled at a configurable cap (default: 1,000 rows per table); full-table scan is opt-in via `moneybin doctor --full`.
+   - **Audit coverage** — every row mutated in the last `MoneyBinSettings.doctor.audit_coverage_lookback_days` (new setting, added in the doctor-invariant PR per the migration order in Req 10; default: 7) has at least one `app.audit_log` row whose `target_table` matches and whose `target_id` (when applicable) references the row's primary key. Sampled at a configurable cap (default: 1,000 rows per table); full-table scan is opt-in via `moneybin doctor --full`. The table list is the repository classes themselves: each declares the timestamps its writes advance (`watermark_columns`, default `updated_at`) and the columns of its audit `target_id` (`target_id_columns`, default the primary key), so a new repository is covered when it is defined. These replaced the check's `updated_col`, `updated_expr` and `pk_expr` parameters, which the batch notes above describe. A table that keeps only a creation time (`transaction_notes`, `transaction_splits`, `transaction_tags`) can show an unaudited insert but not an unaudited edit.
    - **Foreign-key integrity** — where applicable, FK references resolve. Examples: `app.account_settings.account_id` resolves in `core.dim_accounts`; `app.transaction_categories.transaction_id` resolves in `core.fct_transactions`; `app.balance_assertions.account_id` resolves in `core.dim_accounts`.
    - **Orphan detection** — where applicable, no `app.*` rows reference soft-deleted or absent parents (e.g., `app.user_merchants` rows with no `app.transaction_categories` referencing them after an extended idle period — this is a warning, not a failure).
    - **`app.categorization_rules.priority` uniqueness** — pre-existing concern from `categorization-auto-rules.md`; lift it here so it sits alongside the rest of the rule-table integrity checks.
@@ -346,15 +340,13 @@ Per `.claude/rules/testing.md` test layers.
 |---|---|---|
 | Unit | `tests/moneybin/test_repositories/test_<table>_repo.py` (per repo) | `upsert`/`delete` happy path; `before_value` captures the full prior row (not a diff); `parent_audit_id` is recorded when supplied; audit emission and DB write are atomic (rollback test: simulate a failure between write and audit, assert the row is not present) |
 | Unit | `tests/moneybin/test_repositories/test_base.py` | Repository contract: methods return `AuditEvent`; `_emit_audit()` is the single emission point; metric `app_mutation_audit_emitted_total` increments per call |
-| Integration | `tests/integration/test_app_integrity_invariant_lint.py` | Lint rule scans runtime Python under `src/moneybin/` and `scripts/`; rejects protected writes through positional and keyword SQL arguments to `execute`, `executemany`, `sql`, `query`, and `from_query`, plus positional and keyword table targets to `append`, relation `insert_into`, and `ingest_dataframe`, in a service-shaped fixture file; resolves local write-call aliases, literal tuple/list and `for`-loop unpacking, comprehension-local bindings, conditional-expression SQL and table-target branches, and lexically scoped direct or module-form `TableRef` imports; recognizes `MERGE INTO`, `COPY ... FROM`, `TRUNCATE`, `CREATE OR REPLACE TABLE`, `DROP TABLE`, `ALTER TABLE`, and quoted SQL identifiers without treating mutation-shaped text inside SQL literals or comments as executable or mistaking `COPY ... TO` or plain `CREATE TABLE` for a protected-table mutation; restricts repository, audit-service, and migration exemptions to their exact canonical paths; proves and honors the allowlist for exempt tables |
+| Unit | `tests/moneybin/test_architecture/test_sql_table_rules.py` | No runtime Python writes a protected table outside the exempt files; a write whose table cannot be read needs review; sample violations are found and sample reads, exempt tables and quoted SQL text are allowed |
 | Service | `tests/moneybin/test_services/test_security_links_service.py` | A security-merge cascade produces one parent audit row plus child rows for lot selection, link repointing, and security deletion that share the parent's `audit_id` as `parent_audit_id` |
 | Service | `tests/moneybin/test_services/test_doctor_app_integrity.py` | Doctor audit-coverage checks enumerate the live repo registry and require every repo table to have coverage or an exact named exemption |
 | Migration regression | covered by existing per-service tests | Per-service tests that already exist (`test_services/test_categorization_service.py`, etc.) must pass unchanged after migration. Repository migration is mechanical — public service surface is preserved, audit emission is added (not changed). New asserts added where existing tests would otherwise silently accept a missing audit row. |
 
-The lint derives protected tables from the independent `TableRef` registry, not
-from repository discovery. Its regression tests prove that a newly declared
-`app.*` table is protected before a repository exists and that only the exact
-`src/moneybin/repositories/` path receives the repository write exemption.
+The check protects every `app.*` table by its name, except the listed exempt
+ones, so a new table is protected before it has a repository.
 
 ## Out of Scope
 
@@ -383,9 +375,9 @@ Resolved 2026-05-16. The five items below were open at draft; user-confirmed bef
 
 3. **Scope expansion accepted: include `balance_assertions`, `budgets`, and `imports`-labels in Phase 1.** All three were bypass sites the original plan missed; partial coverage would block the lint rule from landing at end of Phase 1 (it would have three table-shaped holes) and require a Phase 1.5 follow-up that costs more to schedule than to bundle. Phase 1 estimate moves from ~3 weeks to ~3.5 weeks. PRs 9 (`BalanceAssertionsRepo`), 10 (`BudgetsRepo`), 11 (`ImportLabelsRepo`) are in Phase 1.
 
-4. **Lint rule: ruff plugin spike in PR 2, pytest fallback if >1 day.** PR 2 includes a time-boxed (1-day) spike on a ruff plugin that matches `execute(...)` calls against the protected-tables list. If the plugin needs custom AST + import-resolution work beyond the box, fall back to a pytest in `tests/integration/test_app_integrity_invariant_lint.py` that walks the source tree with `ast`. Contract identical either way; ruff runs in `make lint` (better feedback), pytest runs in CI (acceptable fallback). **Spike exit criteria (per Req 8):** the prototype MUST detect both inline-literal calls and the assignment-then-execute pattern (`sql = f"…"; self._db.execute(sql, …)`) — `budget_service.py:141-147` and `:152-160` are the in-tree exemplars. A literal-only matcher is not sufficient.
+4. **Lint rule: ruff plugin spike in PR 2, pytest fallback if >1 day.** PR 2 includes a time-boxed (1-day) spike on a ruff plugin that matches `execute(...)` calls against the protected-tables list. If the plugin needs custom AST + import-resolution work beyond the box, fall back to a pytest that walks the source tree with `ast`. Contract identical either way; ruff runs in `make lint` (better feedback), pytest runs in CI (acceptable fallback). **Spike exit criteria (per Req 8):** the prototype MUST detect both inline-literal calls and the assignment-then-execute pattern (`sql = f"…"; self._db.execute(sql, …)`) — `budget_service.py:141-147` and `:152-160` are the in-tree exemplars. A literal-only matcher is not sufficient.
 
-   **Spike outcome (2026-05-22, AI-PR2): pytest AST walker chosen; ruff plugin ruled out.** Ruff (0.15.12) is a compiled-Rust linter with no public custom/external-rule plugin API (unlike flake8) — confirmed against `ruff check --help` and the absence of any plugin-registration surface. A custom "raw mutation against `app.<protected>` outside `*_repo.py`" rule therefore cannot ship as a ruff plugin. A ~60-line `ast`-walker prototype cleared every exit criterion: it resolves the inline-literal shape, resolves the assignment-then-execute shape by walking the enclosing function's `Assign` nodes, constant-folds `{TABLEREF.full_name}` → `app.<table>` from the imported `TableRef` constants, matches `INSERT INTO|UPDATE|DELETE FROM` against the protected set, and does **not** flag `SELECT`. AI-PR13 implements this as `tests/integration/test_app_integrity_invariant_lint.py` (runs in CI; `make lint` keeps ruff for everything else). Trade-off accepted: feedback is at test-time, not `make lint`-time — acceptable per the fallback clause, and the contract is identical.
+   **Spike outcome (2026-05-22, AI-PR2): pytest AST walker chosen; ruff plugin ruled out.** Ruff (0.15.12) is a compiled-Rust linter with no public custom/external-rule plugin API (unlike flake8) — confirmed against `ruff check --help` and the absence of any plugin-registration surface. A custom "raw mutation against `app.<protected>` outside `*_repo.py`" rule therefore cannot ship as a ruff plugin. A ~60-line `ast`-walker prototype cleared every exit criterion: it resolves the inline-literal shape, resolves the assignment-then-execute shape by walking the enclosing function's `Assign` nodes, constant-folds `{TABLEREF.full_name}` → `app.<table>` from the imported `TableRef` constants, matches `INSERT INTO|UPDATE|DELETE FROM` against the protected set, and does **not** flag `SELECT`. AI-PR13 implemented this as a pytest (replaced 2026-12-29 by `test_sql_table_rules.py`; runs in CI; `make lint` keeps ruff for everything else). Trade-off accepted: feedback is at test-time, not `make lint`-time — acceptable per the fallback clause, and the contract is identical.
 
 5. **All repositories live under `src/moneybin/repositories/`.** Non-service writers (`extractors/tabular/formats.py`, `matching/persistence.py`) import their repo across packages. Single directory = single lint allowlist glob (`**/repositories/*_repo.py`); cross-package imports are cheap; repository location is a two-way door per `.claude/rules/design-principles.md` and refactoring later is mechanical. The arguably-cleaner refactor (split `extractors/tabular/formats.py` into a loader plus a `TabularFormatService` that owns CRUD; consolidate `matching/persistence.py` into `matching_service.py`) is real but architecturally distinct from audit-routing — tracked in [Out of Scope](#out-of-scope).
 

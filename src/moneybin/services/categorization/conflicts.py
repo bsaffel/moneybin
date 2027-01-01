@@ -7,8 +7,7 @@ was told was created has no effect. This module refuses that: creation records
 the refused proposal in ``app.rule_conflicts`` and hands the user an explicit
 decision.
 
-It sits at the package leaves beside ``_shared`` so both creation paths — the
-batch ``create_rules_core`` and the declarative ``plan_rule_targets`` — can
+It sits at the package leaves beside ``_shared`` so ``plan_rule_targets`` can
 import it without a cycle through the applier.
 """
 
@@ -26,11 +25,6 @@ from typing import Any
 from moneybin import error_codes
 from moneybin.database import Database
 from moneybin.errors import UserError
-from moneybin.metrics.registry import (
-    RULE_CONFLICT_RESOLVED_TOTAL,
-    RULE_CONFLICTS_PENDING,
-    RULE_CREATE_CONFLICT_BLOCKED_TOTAL,
-)
 from moneybin.repositories.categorization_rules_repo import CategorizationRulesRepo
 from moneybin.repositories.rule_conflicts_repo import (
     ConflictResolution,
@@ -40,9 +34,9 @@ from moneybin.services.categorization._shared import (
     MatcherKey,
     canonical_matcher_key,
     matcher_digest,
-    resolve_category_id,
+    require_category_id,
 )
-from moneybin.tables import CATEGORIZATION_RULES, RULE_CONFLICTS
+from moneybin.tables import CATEGORIES, CATEGORIZATION_RULES, RULE_CONFLICTS
 
 logger = logging.getLogger(__name__)
 
@@ -174,14 +168,16 @@ def load_active_rules(
     there and must not be re-spelled in SQL where the two could drift.
     """
     sql = (
-        "SELECT rule_id, name, merchant_pattern, match_type, min_amount, "
-        "max_amount, account_id, category, subcategory, priority, updated_at, "
-        "created_at "
-        f"FROM {CATEGORIZATION_RULES.full_name} WHERE is_active = true"  # TableRef constant
+        "SELECT r.rule_id, r.name, r.merchant_pattern, r.match_type, "
+        "r.min_amount, r.max_amount, r.account_id, dc.category, dc.subcategory, "
+        "r.priority, r.updated_at, r.created_at "
+        f"FROM {CATEGORIZATION_RULES.full_name} AS r "  # TableRef constants
+        f"JOIN {CATEGORIES.full_name} AS dc ON dc.category_id = r.category_id "
+        "WHERE r.is_active = true"
     )
     params: list[object] = []
     if match_type is not None:
-        sql += " AND match_type = ?"
+        sql += " AND r.match_type = ?"
         params.append(match_type)
     rows = db.execute(sql, params).fetchall()
     return [
@@ -274,19 +270,11 @@ def record_conflicts(
     conflicts: Sequence[RuleConflict],
     *,
     actor: str,
-    surface: str,
     in_outer_txn: bool = False,
 ) -> None:
-    """Persist refused proposals so the review surface can offer a decision.
-
-    The refusal metric increments here rather than at each detection site:
-    ``plan_rule_targets`` runs twice per write (preview, then re-plan inside
-    the transaction), so counting detections would double every conflict the
-    declarative path finds. This runs once per conflict that actually lands.
-    """
+    """Persist refused proposals so the review surface can offer a decision."""
     if not conflicts:
         return
-    RULE_CREATE_CONFLICT_BLOCKED_TOTAL.labels(surface=surface).inc(len(conflicts))
     repo = RuleConflictsRepo(db)
     for conflict in conflicts:
         repo.prune_stale(
@@ -436,7 +424,6 @@ class RuleConflictsService:
     def count_pending(self) -> int:
         """Return the exact number of live pending conflicts."""
         count = len(self.list_pending())
-        RULE_CONFLICTS_PENDING.set(count)
         return count
 
     def count_history(self) -> int:
@@ -492,16 +479,8 @@ class RuleConflictsService:
                     code=error_codes.MUTATION_INVALID_INPUT,
                 )
 
-        self._db.begin()
-        try:
+        with self._db.transaction():
             results = [self._apply_one(decision, actor=actor) for decision in decisions]
-            self._db.commit()
-        except BaseException:
-            self._db.rollback()
-            raise
-        for result in results:
-            RULE_CONFLICT_RESOLVED_TOTAL.labels(resolution=result.resolution).inc()
-        RuleConflictsRepo(self._db).refresh_pending_gauge()
         return results
 
     def _apply_one(
@@ -531,8 +510,6 @@ class RuleConflictsService:
                 if decision.priority is not None
                 else int(live["proposed_priority"])
             )
-            category = str(live["proposed_category"])
-            subcategory = live["proposed_subcategory"]
             insert = rules_repo.insert(
                 name=str(live["proposed_name"]),
                 merchant_pattern=str(live["proposed_merchant_pattern"]),
@@ -540,9 +517,11 @@ class RuleConflictsService:
                 min_amount=live["proposed_min_amount"],
                 max_amount=live["proposed_max_amount"],
                 account_id=live["proposed_account_id"],
-                category=category,
-                subcategory=subcategory,
-                category_id=resolve_category_id(self._db, category, subcategory),
+                category_id=require_category_id(
+                    self._db,
+                    str(live["proposed_category"]),
+                    live["proposed_subcategory"],
+                ),
                 priority=priority,
                 created_by=str(live["proposed_created_by"]),
                 actor=actor,

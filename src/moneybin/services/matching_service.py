@@ -8,30 +8,15 @@ Exposes ``run``, ``seed_priority``, ``undo``, ``get_log``, and
 
 from __future__ import annotations
 
-import hashlib
-import json
 import logging
-from dataclasses import dataclass
-from decimal import Decimal
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
-from moneybin import error_codes
 from moneybin.config import MatchingSettings, get_settings
 from moneybin.database import Database
-from moneybin.errors import RecoveryAction, UserError, exception_origin
+from moneybin.errors import UserError, exception_origin
 from moneybin.matching.aliasing import (
+    curation_follows_undo,
     forward_rekeyed_transaction_ids,
-    misdirected_alias_ids,
-    record_committed_alias_forwarding,
-    record_committed_curation_restore,
-    restore_forwarded_curation,
-)
-from moneybin.matching.application import (
-    MatchDecisionApplication,
-    MatchDecisionNotFoundError,
-    MatchDecisionStateError,
-    SettableMatchStatus,
-    record_committed_match_effects,
 )
 from moneybin.matching.assignment import NodeKey, connected_components
 from moneybin.matching.engine import MatchRunError, TransactionMatcher
@@ -58,131 +43,12 @@ logger = logging.getLogger(__name__)
 
 # Printed verbatim wherever a run leaves pending matches: `matches run`,
 # `matches backfill`, and the refresh pipeline. One constant because all three
-# once drifted into the same unrunnable invocation — `--type matches` is
-# required, since `review`'s `--type` defaults to "all" and its decide-flags
-# guard rejects every other value. `test_pending_matches_hint_is_runnable`
-# executes what this string advertises.
+# once drifted into the same unrunnable invocation.
+# `test_pending_matches_hint_is_runnable` executes what this string advertises.
 PENDING_MATCHES_HINT = (
-    "Run 'moneybin transactions matches pending' to see them, then "
-    "'moneybin review --type matches --confirm <match-id>' to decide"
+    "Run 'moneybin review list --type matches' to see them, then "
+    "'moneybin review decide <match-id> accept --type matches' to decide"
 )
-
-_SETTABLE_STATUSES: frozenset[str] = frozenset({"accepted", "rejected"})
-
-
-def _selection_value(value: object, *, key: str) -> object:
-    """Normalize the persisted primitives that bind a match confirmation."""
-    if key == "match_signals" and isinstance(value, str):
-        return json.loads(value)
-    if isinstance(value, Decimal):
-        return str(value)
-    if value is None or isinstance(value, (bool, int, float, str)):
-        return value
-    if isinstance(value, dict):
-        mapping = cast("dict[object, object]", value)
-        return {
-            str(mapping_key): _selection_value(mapping_value, key="")
-            for mapping_key, mapping_value in mapping.items()
-        }
-    if isinstance(value, (list, tuple)):
-        values = cast("list[object] | tuple[object, ...]", value)
-        return [_selection_value(item, key="") for item in values]
-    raise TypeError(
-        f"Unsupported pending-match selection value: {type(value).__name__}"
-    )
-
-
-@dataclass(frozen=True)
-class MatchDecisionOutcome:
-    """What :meth:`MatchingService.set_status` actually committed.
-
-    ``match_status`` is re-read after the reconciliation rather than echoed from
-    the request, because accepting a match runs a pass over *every* accepted
-    transfer — including the row just written. When that row loses the
-    earliest-decided-first tiebreak it is reversed inside the same transaction,
-    so the requested status is the one value that cannot be trusted to describe
-    the outcome. Surfaces report this field, never their own argument.
-    """
-
-    match_status: str
-    transfers_retired: int
-
-
-@dataclass(frozen=True)
-class BulkAcceptOutcome:
-    """What :meth:`MatchingService.accept_previewed` actually committed.
-
-    The bulk twin of :class:`MatchDecisionOutcome`, and it needs both counts for
-    the same reason. A batch can hold a dedup edge and a transfer that edge
-    invalidates; the reconciliation reverses the loser inside this transaction,
-    so the number of rows flipped is not the number that stood.
-
-    ``transfers_retired`` is the wider figure — it also counts transfers accepted
-    long before this batch — so it never substitutes for
-    ``reversed_by_reconciliation``, which is only ever this call's own rows.
-    """
-
-    accepted: int
-    reversed_by_reconciliation: int
-    transfers_retired: int
-    accounting_stale: bool = False
-    accounting_error_code: str | None = None
-    accounting_hint: str | None = None
-    accounting_recovery_actions: tuple[RecoveryAction, ...] = ()
-
-
-@dataclass(frozen=True)
-class PendingMatchSelection:
-    """The exact pending batch a caller reviewed before accepting it."""
-
-    ids: tuple[str, ...]
-    limit: int
-    fingerprint: str
-    items: tuple[PendingMatchPreview, ...] = ()
-
-
-@dataclass(frozen=True)
-class PendingMatchPreview:
-    """The reviewed target and effect of one pending match decision."""
-
-    match_id: str
-    match_type: str
-    source_transaction_id_a: str
-    source_transaction_id_b: str
-    confidence_score: float | None
-
-
-def _non_pending_recovery(
-    current_status: str,
-    *,
-    accepted_operation_id: str | None = None,
-) -> RecoveryAction:
-    """Recovery action for a set_status call on a non-pending decision.
-
-    Accepted decisions point directly at their audited operation so the agent
-    can reverse the merge. Other terminal states route to normalized history.
-    """
-    if current_status == "accepted" and accepted_operation_id is not None:
-        return RecoveryAction(
-            tool="system_audit_undo",
-            arguments={"operation_id": accepted_operation_id},
-            rationale=(
-                "This match is already accepted and merged into core. Reverse "
-                "the audited acceptance operation before choosing another state."
-            ),
-            confidence="suggested",
-            idempotent=False,
-        )
-    return RecoveryAction(
-        tool="reviews",
-        arguments={"kind": "matches", "status": "history"},
-        rationale=(
-            f"This decision is {current_status}, not pending; view it in the "
-            "match history (the pending queue excludes it)."
-        ),
-        confidence="suggested",
-        idempotent=True,
-    )
 
 
 class MatchingService:
@@ -244,13 +110,8 @@ class MatchingService:
         seed_source_priority(self._db, self._settings)
         # Before matching: a dead proposal holds its live side out of the
         # transfer tier. Sync retires its own; this repairs older ones.
-        self._db.begin()
-        try:
+        with self._db.transaction():
             retired = self.retire_removed(actor=actor)
-            self._db.commit()
-        except BaseException:
-            self._db.rollback()
-            raise
         record_pending_retirements(retired)
         matcher = TransactionMatcher(self._db, self._settings, actor=actor)
         from moneybin.services.restate import restate_after_match_run
@@ -293,9 +154,7 @@ class MatchingService:
                 raise
             finally:
                 try:
-                    record_committed_alias_forwarding(
-                        forward_rekeyed_transaction_ids(self._db, actor=actor)
-                    )
+                    forward_rekeyed_transaction_ids(self._db, actor=actor)
                 except Exception as forwarding_error:
                     if in_flight is None:
                         forwarding_failure = forwarding_error
@@ -350,37 +209,21 @@ class MatchingService:
         id's curation onto the survivor, deleting one side outright where the
         primary key cannot hold both. Reversing the decision alone would leave
         that edit on a transaction the user never edited and the deleted half
-        gone for good — from the one operation the matcher advertises as
-        reversible. So the reversal and the restore are one transaction.
-        ``prep.int_transactions__matched`` reads ``app.match_decisions`` through
-        a view, so the members this reversal moved are simply the aliased ids
-        whose forwarding target was still theirs before it and is another live
-        transaction after. That is the whole far side of a split component, not
-        only the id that became canonical again: decisions are pairwise, so
-        reversing one edge of a 3+-member group re-homes members the decision
-        never named.
+        gone for good, so the reversal and the restore are one transaction. The
+        audit undo shares the same :func:`curation_follows_undo`. This command
+        reverses one merge; the audit undo reverses every merge of a run. Either
+        way the next matching run proposes the pair instead of merging it.
         """
-        self._db.begin()
-        try:
-            misdirected_before = misdirected_alias_ids(self._db)
-            self._match_repo().reverse(
-                match_id, reversed_by=reversed_by, actor=actor, in_outer_txn=True
-            )
-            restored = restore_forwarded_curation(
-                self._db,
-                revived_ids=misdirected_alias_ids(self._db) - misdirected_before,
-                actor=actor,
-            )
-        except BaseException:
-            self._db.rollback()
-            raise
-        self._db.commit()
-        if restored:
+        with self._db.transaction():
+            with curation_follows_undo(self._db, actor=actor) as returned:
+                self._match_repo().reverse(
+                    match_id, reversed_by=reversed_by, actor=actor, in_outer_txn=True
+                )
+        if returned.rows:
             logger.info(
-                f"↩️  Returned {restored} curation row(s) to the transaction they "
-                f"were written on"
+                f"↩️  Returned {returned.rows} curation row(s) to the transaction "
+                f"they were written on"
             )
-        record_committed_curation_restore(restored)
         from moneybin.services.restate import restate_after_write
 
         restate_after_write(self._db, [MATCH_DECISIONS], committed_change="undo")
@@ -393,114 +236,6 @@ class MatchingService:
         Wraps :func:`moneybin.matching.persistence.get_match_log`.
         """
         return get_match_log(self._db, limit=limit, match_type=match_type)
-
-    def set_status(
-        self,
-        match_id: str,
-        *,
-        status: str,
-        decided_by: str = "user",
-        actor: str = "system",
-    ) -> MatchDecisionOutcome:
-        """Accept or reject one pending match decision by id (audited via repo).
-
-        Validates the transition: only a ``pending`` decision may move to
-        ``accepted``/``rejected``. Re-asserting the current status is an
-        idempotent no-op (shape 1b). Any other transition raises ``UserError``
-        carrying ``recovery_actions``. ``decided_by`` is the domain column
-        (``user``/``system``); ``actor`` is the audit surface (``cli``/``mcp``,
-        default ``"system"``).
-
-        ``transfers_retired`` counts the *standing* accepted transfers this
-        acceptance invalidated and therefore reversed — see
-        :func:`~moneybin.matching.reconciliation.retire_transfers_invalidated_by_dedup`.
-        Zero on a rejection and on the idempotent no-op: neither collapses
-        anything, so neither can invalidate a transfer. Also zero when the only
-        row reversed is *this* one: a proposal accepted and reversed inside this
-        transaction was never standing, ``match_status`` below is what reports
-        it, and undo returns it to ``pending`` rather than to accepted. Surfaces
-        are expected to report a non-zero count rather than swallow it.
-
-        ``match_status`` is what committed, which is not always ``status``: that
-        same reconciliation can reverse *this* row when it loses the
-        earliest-decided-first tiebreak against a standing transfer.
-        """
-        if status not in _SETTABLE_STATUSES:
-            raise UserError(
-                f"status must be one of {sorted(_SETTABLE_STATUSES)}, got {status!r}",
-                code=error_codes.MUTATION_INVALID_INPUT,
-                recovery_actions=[
-                    RecoveryAction(
-                        tool="reviews",
-                        arguments={"kind": "matches", "status": "pending"},
-                        rationale="List pending matches to pick a valid match and status.",
-                        confidence="suggested",
-                        idempotent=True,
-                    )
-                ],
-            )
-
-        self._db.begin()
-        try:
-            application = MatchDecisionApplication(
-                self._db,
-                decisions=self._match_repo(),
-                actor=actor,
-                decided_by=decided_by,
-            )
-            application.set_status(match_id, status=cast(SettableMatchStatus, status))
-            effects = application.finalize()
-            self._db.commit()
-        except MatchDecisionNotFoundError as exc:
-            self._db.rollback()
-            raise UserError(
-                f"No match decision found for id {exc.match_id!r}.",
-                code=error_codes.MUTATION_NOT_FOUND,
-                recovery_actions=[
-                    RecoveryAction(
-                        tool="reviews",
-                        arguments={"kind": "matches", "status": "pending"},
-                        rationale="List current pending matches to find a valid match_id.",
-                        confidence="suggested",
-                        idempotent=True,
-                    )
-                ],
-            ) from None
-        except MatchDecisionStateError as exc:
-            self._db.rollback()
-            accepted_operation_id = None
-            if exc.current_status == "accepted":
-                from moneybin.services.audit_service import AuditService
-
-                events = AuditService(self._db).list_events(
-                    target_table="match_decisions",
-                    target_id=match_id,
-                    limit=1,
-                )
-                if events:
-                    accepted_operation_id = events[0].operation_id
-            raise UserError(
-                f"Cannot set match {match_id!r} to {status!r}: it is "
-                f"{exc.current_status!r}, not pending.",
-                code=error_codes.MUTATION_CONSTRAINT_VIOLATION,
-                recovery_actions=[
-                    _non_pending_recovery(
-                        exc.current_status,
-                        accepted_operation_id=accepted_operation_id,
-                    )
-                ],
-            ) from None
-        except BaseException:
-            self._db.rollback()
-            raise
-        record_committed_match_effects(effects)
-        from moneybin.services.restate import restate_after_match_effects
-
-        restate_after_match_effects(self._db, effects)
-        return MatchDecisionOutcome(
-            match_status=effects.effective_statuses[match_id],
-            transfers_retired=effects.standing_transfers_retired,
-        )
 
     def _compute_component_keys(self) -> dict[tuple[str, str, str], str]:
         """Build a map from (account_id, source_type, stid) to component_key.
@@ -612,145 +347,3 @@ class MatchingService:
             })
 
         return enriched
-
-    def count_pending_dedup_groups(self, *, match_type: str | None = None) -> int:
-        """Distinct dedup components across the FULL pending queue (not one page).
-
-        Counts over every pending dedup decision, so the figure is correct even
-        when a caller paginates ``get_pending`` — a page-local count would
-        undercount when ``has_more`` is true and mislead the reviewer about how
-        many transactions still need review.
-
-        ``match_type`` mirrors the caller's ``get_pending`` filter so the count
-        stays consistent with the rows returned: a non-dedup scope (e.g.
-        ``"transfer"``) has zero dedup groups, not the whole unfiltered queue.
-        """
-        if match_type is not None and match_type != "dedup":
-            return 0
-        pending = get_pending_matches(self._db, match_type="dedup", limit=None)
-        if not pending:
-            return 0
-        comp_keys = self._compute_component_keys()
-        return len({self._component_key_for_row(r, comp_keys) for r in pending})
-
-    def preview_pending(self, *, limit: int) -> PendingMatchSelection:
-        """Return the deterministic limited pending batch a user may approve."""
-        if limit < 1:
-            raise UserError(
-                "limit must be at least 1 when confirming pending matches.",
-                code=error_codes.MUTATION_INVALID_INPUT,
-            )
-        return self._pending_selection(limit=limit)
-
-    def accept_previewed(
-        self, selection: PendingMatchSelection, *, actor: str
-    ) -> BulkAcceptOutcome:
-        """Accept a reviewed pending batch only when it is still unchanged."""
-        if not selection.ids:
-            raise UserError(
-                "No pending matches remain to confirm. List pending matches and choose again.",
-                code=error_codes.MUTATION_NOTHING_TO_DO,
-            )
-        self._db.begin()
-        try:
-            current = self._pending_selection(limit=selection.limit)
-            if current != selection:
-                raise UserError(
-                    "Pending matches changed after the preview. Review the current selection and confirm again.",
-                    code=error_codes.MUTATION_CONFIRMATION_MISMATCH,
-                    recovery_actions=[
-                        RecoveryAction(
-                            tool="reviews",
-                            arguments={"kind": "matches", "status": "pending"},
-                            rationale="List the current pending matches before confirming them.",
-                            confidence="suggested",
-                            idempotent=True,
-                        )
-                    ],
-                )
-            application = MatchDecisionApplication(
-                self._db,
-                decisions=self._match_repo(),
-                actor=actor,
-                decided_by="user",
-            )
-            application.accept_ids(selection.ids)
-            effects = application.finalize()
-            self._db.commit()
-        except BaseException:
-            self._db.rollback()
-            raise
-        return self._record_and_restate(effects)
-
-    def _pending_selection(self, *, limit: int) -> PendingMatchSelection:
-        rows = get_pending_matches(self._db, limit=limit)
-        ids = tuple(str(row["match_id"]) for row in rows)
-        items = tuple(
-            PendingMatchPreview(
-                match_id=str(row["match_id"]),
-                match_type=str(row["match_type"]),
-                source_transaction_id_a=str(row["source_transaction_id_a"]),
-                source_transaction_id_b=str(row["source_transaction_id_b"]),
-                confidence_score=(
-                    float(row["confidence_score"])
-                    if row["confidence_score"] is not None
-                    else None
-                ),
-            )
-            for row in rows
-        )
-        contents = [
-            {
-                key: _selection_value(row[key], key=key)
-                for key in (
-                    "match_id",
-                    "source_transaction_id_a",
-                    "source_type_a",
-                    "source_origin_a",
-                    "source_transaction_id_b",
-                    "source_type_b",
-                    "source_origin_b",
-                    "account_id",
-                    "account_id_b",
-                    "confidence_score",
-                    "match_signals",
-                    "match_type",
-                    "match_tier",
-                    "match_reason",
-                )
-            }
-            for row in rows
-        ]
-        canonical = json.dumps(
-            contents, sort_keys=True, separators=(",", ":"), default=str
-        )
-        return PendingMatchSelection(
-            ids=ids,
-            limit=limit,
-            fingerprint=hashlib.sha256(canonical.encode()).hexdigest(),
-            items=items,
-        )
-
-    def _record_and_restate(self, effects: Any) -> BulkAcceptOutcome:
-        """Report committed effects even when the post-commit FX refresh is stale."""
-        outcome = BulkAcceptOutcome(
-            accepted=effects.accepted_count,
-            reversed_by_reconciliation=effects.immediate_reversals,
-            transfers_retired=effects.standing_transfers_retired,
-        )
-        record_committed_match_effects(effects)
-        from moneybin.services.restate import restate_after_match_effects
-
-        try:
-            restate_after_match_effects(self._db, effects)
-        except UserError as exc:
-            return BulkAcceptOutcome(
-                accepted=outcome.accepted,
-                reversed_by_reconciliation=outcome.reversed_by_reconciliation,
-                transfers_retired=outcome.transfers_retired,
-                accounting_stale=True,
-                accounting_error_code=exc.code,
-                accounting_hint=exc.hint,
-                accounting_recovery_actions=tuple(exc.recovery_actions or ()),
-            )
-        return outcome

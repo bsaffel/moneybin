@@ -22,19 +22,20 @@ from tests.moneybin.db_helpers import name_account
 
 # Names that select an existing account. `candidate_account` is the second of a pair.
 SELECTORS = {"account", "accounts", "candidate_account"}
-# Everything else that may say "account". `new_account` names one that does not
-# exist, `account_name` renames one, and the rest describe an account someone already picked.
+# Binding maps contain choices keyed by proposal, optionally grouped by path.
+# Their values can select accounts, but the maps are not individual selectors.
 NOT_SELECTORS = {
     "new_account",
     "account_name",
     "account_bindings",
+    "account_bindings_by_path",
     "account_metadata",
     "account_type",
     "account_subtype",
 }
 
 
-def _cli_params() -> Iterator[tuple[str, Any]]:
+def cli_params() -> Iterator[tuple[str, Any]]:
     def walk(command: Command, path: str) -> Iterator[tuple[str, Any]]:
         if isinstance(command, TyperGroup):
             context = Context(command)
@@ -59,7 +60,7 @@ def _schema_properties(schema: Any) -> Iterator[str]:
             yield from _schema_properties(value)
 
 
-def _mcp_schemas() -> dict[str, Any]:
+def mcp_schemas() -> dict[str, Any]:
     from moneybin.mcp.server import init_db, mcp
 
     init_db()
@@ -70,7 +71,7 @@ def test_every_cli_account_selector_is_named_account() -> None:
     flags = {"--new-account", "--account-name", "--account-binding", "--account-meta"}
     wrong = [
         (path, option)
-        for path, param in _cli_params()
+        for path, param in cli_params()
         for option in param.opts
         if "account" in option.lower().replace("_", "-")
         and option not in {"--account", *flags}
@@ -82,7 +83,7 @@ def test_every_cli_account_selector_is_named_account() -> None:
 def test_every_mcp_account_selector_is_named_account() -> None:
     wrong = [
         (tool, name)
-        for tool, schema in _mcp_schemas().items()
+        for tool, schema in mcp_schemas().items()
         for name in _schema_properties(schema)
         if "account" in name and name not in SELECTORS | NOT_SELECTORS
     ]
@@ -138,7 +139,7 @@ _MCP: dict[str, dict[str, Any]] = {
             }
         ]
     },
-    "transactions": {"account": _REF},
+    "transactions": {"accounts": [_REF]},
     "transactions_create": {
         "transactions": [
             {
@@ -191,7 +192,7 @@ def looked_up(mcp_db: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
 def test_no_cli_command_that_takes_an_account_is_left_out() -> None:
     commands = {
         path
-        for path, param in _cli_params()
+        for path, param in cli_params()
         if {"--account", "account"} & set(param.opts)
     }
     assert commands == set(_CLI) | _CLI_ELSEWHERE
@@ -213,7 +214,7 @@ def test_every_cli_command_uses_the_one_resolver(
 def test_no_mcp_tool_that_takes_an_account_is_left_out() -> None:
     tools = {
         tool
-        for tool, schema in _mcp_schemas().items()
+        for tool, schema in mcp_schemas().items()
         if SELECTORS & set(_schema_properties(schema))
     }
     assert tools == (set(_MCP) - _MCP_UNTYPED) | _MCP_ELSEWHERE

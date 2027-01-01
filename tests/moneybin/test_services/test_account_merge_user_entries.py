@@ -7,6 +7,7 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
+from pytest_mock import MockerFixture
 
 from moneybin.database import SQLMESH_ROOT, Database
 from moneybin.mcp.tools.accounts import (
@@ -18,11 +19,12 @@ from moneybin.services.account_links_service import AccountLinksService
 from moneybin.services.balance_service import BalanceAssertionSnapshot, BalanceService
 from moneybin.services.categorization import CategorizationService
 from moneybin.services.doctor_service import DoctorService
+from moneybin.services.import_request import ImportRequest
 from moneybin.services.import_service import ImportService
 from moneybin.services.mutation_context import operation
 from moneybin.services.transaction_service import TransactionService
 from moneybin.services.undo_service import UndoService
-from tests.moneybin.db_helpers import install_prep_view
+from tests.moneybin.db_helpers import ensure_category, install_prep_view
 
 _MODEL = SQLMESH_ROOT / "models" / "prep" / "stg_manual__transactions.sql"
 _FIXTURE = Path(__file__).parents[2] / "fixtures" / "ofx" / "sample_minimal.ofx"
@@ -38,7 +40,10 @@ def _import_account(db: Database, tmp_path: Path, number: str) -> str:
     path = tmp_path / f"{number}.ofx"
     path.write_text(_FIXTURE.read_text().replace("1111", number))
     ImportService(db).import_file(
-        path, refresh=False, account_bindings={"@0": "new"}, interactive=False
+        path,
+        ImportRequest(account_bindings={"@0": "new"}),
+        refresh=False,
+        interactive=False,
     )
     row = db.execute(
         "SELECT account_id FROM app.account_links WHERE ref_value = ?", [number]
@@ -124,8 +129,8 @@ def accounts(db: Database, tmp_path: Path) -> tuple[str, str, str]:
     service.add_tags(transaction_id, ["lunch"], actor="cli")
     for amount in ("-7.00", "-5.00"):
         service.add_split(transaction_id, Decimal(amount), actor="cli")
-    CategorizationService(db).set_category_in_active_txn(
-        transaction_id, category="Food & Drink", subcategory=None, actor="cli"
+    CategorizationService(db).applier.set_category_in_active_txn(
+        transaction_id, category_id=ensure_category(db, "Food & Drink"), actor="cli"
     )
     _transform(db)
     curated = _curation(db)
@@ -365,6 +370,30 @@ def test_deleting_a_balance_shows_and_removes_the_ones_behind_it(
     assert merged_balances.execute(
         "SELECT account_id FROM app.balance_assertions ORDER BY ALL"
     ).fetchall() == [("far",), ("near",)]
+
+
+def test_correcting_a_merged_balance_keeps_its_note(
+    merged_balances: Database, mocker: MockerFixture
+) -> None:
+    mocker.patch("moneybin.services.balance_service.assert_account_exists")
+    mocker.patch("moneybin.services.restate.restate_after_write")
+    day = date(2026, 3, 5)
+    merged_balances.execute(
+        "INSERT INTO app.balance_assertions "
+        "(account_id, assertion_date, balance, notes) VALUES ('far', ?, 1, 'typed')",
+        [day],
+    )
+    service = BalanceService(merged_balances)
+    with operation() as correction:
+        service.assert_balance("kept", day, Decimal("2"), actor="cli")
+    corrected = service.get_assertion_snapshot("kept", day)
+    assert corrected is not None
+    assert (corrected.stored_account_id, corrected.notes) == ("kept", "typed")
+
+    UndoService(merged_balances).undo(correction, actor="cli")
+    restored = service.get_assertion_snapshot("kept", day)
+    assert restored is not None
+    assert (restored.stored_account_id, restored.notes) == ("far", "typed")
 
 
 def test_an_edit_to_a_hidden_balance_stales_an_approved_delete(

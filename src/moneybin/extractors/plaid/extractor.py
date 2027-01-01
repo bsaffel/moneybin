@@ -12,36 +12,32 @@ from __future__ import annotations
 import logging
 from collections import Counter
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime
-from decimal import Decimal
+from decimal import Context, Decimal, Inexact, InvalidOperation
 from itertools import chain
-from pathlib import Path
 from uuid import UUID
 
 import polars as pl
+from pydantic import BaseModel
 
 from moneybin.connectors.sync_models import (
     InstitutionResult,
     PlaidRemovedTransaction,
-    PlaidSyncAccount,
-    PlaidSyncBalance,
+    PlaidSource,
     PlaidSyncDataResponse,
-    PlaidSyncTransaction,
+    ScopeOutcome,
     SyncHolding,
     SyncInvestmentTransaction,
     SyncSecurity,
 )
 from moneybin.database import Database
-from moneybin.extractors._types import ExtractionResult, ProviderSource, SyncResponse
-from moneybin.extractors.plaid.config import PlaidProviderConfig
-from moneybin.investments.observation_versions import observation_version
-from moneybin.metrics.observations import MetricObservations, record_counter
-from moneybin.metrics.registry import (
-    INVESTMENT_AMOUNT_DRIFT_ROWS_TOTAL,
-    PRICE_ROWS_WRITTEN_TOTAL,
-    SYNC_INVESTMENTS_RECORDS_LOADED,
+from moneybin.extractors.plaid.batches import (
+    PlaidJob,
+    reported_item_ids,
+    scope_outcomes,
 )
+from moneybin.investments.observation_versions import observation_version
 from moneybin.tables import (
     PLAID_ACCOUNTS,
     PLAID_BALANCES,
@@ -60,11 +56,6 @@ from moneybin.temporal import as_utc
 logger = logging.getLogger(__name__)
 
 
-def _utc_instant(value: datetime | None) -> datetime | None:
-    """Normalize a documented provider instant; reject unknown offset-free values."""
-    return as_utc(value) if value is not None else None
-
-
 def _utc_date(value: datetime) -> date:
     """The instant's UTC calendar date — never the machine's or the offset's."""
     return as_utc(value).date()
@@ -79,6 +70,15 @@ def _reported_items(
         for inst in institutions
         if inst.status == "completed" and inst.transactions_window_start is not None
     } | {holding.provider_item_id for holding in holdings}
+
+
+def _raw_fields(
+    model: BaseModel, *, exclude: set[str] | None = None
+) -> dict[str, object]:
+    """Payload fields under raw column names: Plaid's ``account_id`` is the source key."""
+    fields = model.model_dump(exclude=exclude)
+    fields["source_account_key"] = fields.pop("account_id")
+    return fields
 
 
 def _quoted_columns(df: pl.DataFrame, ignored: frozenset[str]) -> str:
@@ -119,183 +119,28 @@ class LoadResult:
     # broker's pull it is the ONLY one — so callers gating refresh on "did
     # anything change" must be able to see it.
     holdings_snapshots_loaded: int = 0
+    # Set by apply(), which deletes before it loads; load() never removes.
+    transactions_removed: int = 0
+
+    def __add__(self, other: LoadResult) -> LoadResult:
+        """Add every count."""
+        return LoadResult(**{
+            name: count + getattr(other, name) for name, count in asdict(self).items()
+        })
+
+
+@dataclass(frozen=True)
+class PlaidSourceLoad:
+    """What one Plaid source of a broker job delivered, and what it changed."""
+
+    counts: LoadResult
+    item_ids: set[str]
+    outcomes: list[ScopeOutcome]
+    institutions: list[InstitutionResult]
 
 
 # Columns that advance on every write without the source reporting anything new.
 _LOAD_METADATA = frozenset({"source_file", "extracted_at", "loaded_at"})
-
-
-_ACCOUNTS_SCHEMA = pl.Schema({
-    "account_id": pl.Utf8,
-    "persistent_account_id": pl.Utf8,
-    "account_type": pl.Utf8,
-    "account_subtype": pl.Utf8,
-    "institution_name": pl.Utf8,
-    "name": pl.Utf8,
-    "official_name": pl.Utf8,
-    "mask": pl.Utf8,
-    "source_file": pl.Utf8,
-    "source_type": pl.Utf8,
-    "source_origin": pl.Utf8,
-    "extracted_at": pl.Datetime(time_zone="UTC"),
-    "loaded_at": pl.Datetime(time_zone="UTC"),
-})
-
-_TRANSACTIONS_SCHEMA = pl.Schema({
-    "transaction_id": pl.Utf8,
-    "account_id": pl.Utf8,
-    "transaction_date": pl.Date,
-    "amount": pl.Decimal(18, 2),  # Plaid convention preserved; sign flip in staging
-    "description": pl.Utf8,
-    "merchant_name": pl.Utf8,
-    "category": pl.Utf8,
-    "original_description": pl.Utf8,
-    "iso_currency_code": pl.Utf8,
-    "authorized_date": pl.Date,
-    "pending_transaction_id": pl.Utf8,
-    "payment_channel": pl.Utf8,
-    "check_number": pl.Utf8,
-    "merchant_entity_id": pl.Utf8,
-    "location_address": pl.Utf8,
-    "location_city": pl.Utf8,
-    "location_region": pl.Utf8,
-    "location_postal_code": pl.Utf8,
-    "location_country": pl.Utf8,
-    "location_latitude": pl.Float64,
-    "location_longitude": pl.Float64,
-    "category_detailed": pl.Utf8,
-    "category_confidence": pl.Utf8,
-    "pending": pl.Boolean,
-    "source_file": pl.Utf8,
-    "source_type": pl.Utf8,
-    "source_origin": pl.Utf8,
-    "extracted_at": pl.Datetime(time_zone="UTC"),
-    "loaded_at": pl.Datetime(time_zone="UTC"),
-})
-
-_BALANCES_SCHEMA = pl.Schema({
-    "account_id": pl.Utf8,
-    "balance_date": pl.Date,
-    "current_balance": pl.Decimal(18, 2),
-    "available_balance": pl.Decimal(18, 2),
-    "balance_limit": pl.Decimal(18, 2),
-    "margin_loan_amount": pl.Decimal(18, 2),
-    "iso_currency_code": pl.Utf8,
-    "unofficial_currency_code": pl.Utf8,
-    "source_file": pl.Utf8,
-    "source_type": pl.Utf8,
-    "source_origin": pl.Utf8,
-    "last_updated_datetime": pl.Datetime("us", time_zone="UTC"),
-    "extracted_at": pl.Datetime(time_zone="UTC"),
-    "loaded_at": pl.Datetime(time_zone="UTC"),
-})
-
-_SECURITIES_SCHEMA = pl.Schema({
-    "security_id": pl.Utf8,
-    "institution_security_id": pl.Utf8,
-    "institution_id": pl.Utf8,
-    "ticker_symbol": pl.Utf8,
-    "market_identifier_code": pl.Utf8,
-    "security_name": pl.Utf8,
-    "security_type": pl.Utf8,
-    "close_price": pl.Decimal(28, 10),
-    "close_price_as_of": pl.Date,
-    "iso_currency_code": pl.Utf8,
-    "unofficial_currency_code": pl.Utf8,
-    "cusip": pl.Utf8,
-    "isin": pl.Utf8,
-    "is_cash_equivalent": pl.Boolean,
-    "source_file": pl.Utf8,
-    "source_type": pl.Utf8,
-    "source_origin": pl.Utf8,
-    "extracted_at": pl.Datetime(time_zone="UTC"),
-    "loaded_at": pl.Datetime(time_zone="UTC"),
-})
-
-_SECURITY_PRICES_SCHEMA = pl.Schema({
-    "provider_security_key": pl.Utf8,
-    "price_date": pl.Date,
-    "quote_currency": pl.Utf8,
-    "source_type": pl.Utf8,
-    "source_origin": pl.Utf8,
-    "close": pl.Decimal(28, 10),
-    "price_basis": pl.Utf8,
-    "extracted_at": pl.Datetime(time_zone="UTC"),
-    "loaded_at": pl.Datetime(time_zone="UTC"),
-})
-
-_INVESTMENT_TRANSACTIONS_SCHEMA = pl.Schema({
-    "investment_transaction_id": pl.Utf8,
-    "account_id": pl.Utf8,
-    "security_id": pl.Utf8,
-    "transaction_date": pl.Date,
-    # Provider instants remain aware; staging derives its UTC business date.
-    "transaction_datetime": pl.Datetime("us", time_zone="UTC"),
-    "transaction_name": pl.Utf8,
-    "quantity": pl.Decimal(28, 10),
-    "amount": pl.Decimal(18, 2),
-    "price": pl.Decimal(28, 10),
-    "fees": pl.Decimal(18, 2),
-    "iso_currency_code": pl.Utf8,
-    "unofficial_currency_code": pl.Utf8,
-    "investment_transaction_type": pl.Utf8,
-    "investment_transaction_subtype": pl.Utf8,
-    "source_file": pl.Utf8,
-    "source_type": pl.Utf8,
-    "source_origin": pl.Utf8,
-    "extracted_at": pl.Datetime(time_zone="UTC"),
-    "loaded_at": pl.Datetime(time_zone="UTC"),
-})
-
-_INVESTMENT_HOLDINGS_SCHEMA = pl.Schema({
-    "account_id": pl.Utf8,
-    "security_id": pl.Utf8,
-    "holdings_date": pl.Date,
-    "institution_price": pl.Decimal(28, 10),
-    "institution_price_as_of": pl.Date,
-    "institution_value": pl.Decimal(18, 2),
-    "cost_basis": pl.Decimal(18, 2),
-    "quantity": pl.Decimal(28, 10),
-    "iso_currency_code": pl.Utf8,
-    "unofficial_currency_code": pl.Utf8,
-    "vested_quantity": pl.Decimal(28, 10),
-    "vested_value": pl.Decimal(18, 2),
-    "transactions_window_start": pl.Date,
-    "source_file": pl.Utf8,
-    "source_type": pl.Utf8,
-    "source_origin": pl.Utf8,
-    "extracted_at": pl.Datetime(time_zone="UTC"),
-    "loaded_at": pl.Datetime(time_zone="UTC"),
-})
-
-_INVESTMENT_HOLDINGS_SNAPSHOTS_SCHEMA = pl.Schema({
-    "source_origin": pl.Utf8,
-    "source_file": pl.Utf8,
-    "holdings_date": pl.Date,
-    "holdings_count": pl.Int32,
-    "transactions_window_start": pl.Date,
-    "source_type": pl.Utf8,
-    "extracted_at": pl.Datetime(time_zone="UTC"),
-    "loaded_at": pl.Datetime(time_zone="UTC"),
-})
-
-_INVESTMENT_HOLDING_LOTS_SCHEMA = pl.Schema({
-    "account_id": pl.Utf8,
-    "security_id": pl.Utf8,
-    "lot_index": pl.Int32,
-    "institution_lot_id": pl.Utf8,
-    "original_purchase_datetime": pl.Datetime("us", time_zone="UTC"),
-    "quantity": pl.Decimal(28, 10),
-    "purchase_price": pl.Decimal(28, 10),
-    "cost_basis": pl.Decimal(18, 2),
-    "current_value": pl.Decimal(18, 2),
-    "position_type": pl.Utf8,
-    "source_file": pl.Utf8,
-    "source_type": pl.Utf8,
-    "source_origin": pl.Utf8,
-    "extracted_at": pl.Datetime(time_zone="UTC"),
-    "loaded_at": pl.Datetime(time_zone="UTC"),
-})
 
 
 class PlaidExtractor:
@@ -308,50 +153,83 @@ class PlaidExtractor:
             result = extractor.load(sync_data, job_id)
     """
 
-    name = "plaid"
-    """Provider name; matches raw.plaid_* table prefix."""
-
-    source_type = "plaid"
-    """Written into source_type column on every row produced by this provider."""
-
-    def __init__(
-        self,
-        db: Database,
-        config: PlaidProviderConfig | None = None,
-        *,
-        observations: MetricObservations | None = None,
-    ) -> None:
-        """Initialize with an active Database connection.
-
-        Args:
-            db: An active Database connection (caller-managed per ADR-010).
-            config: Provider configuration; defaults to empty PlaidProviderConfig.
-            observations: Optional outer-transaction metric buffer.
-        """
+    def __init__(self, db: Database) -> None:
+        """Use the caller-owned Database connection (ADR-010)."""
         self.db = db
-        self.config = config or PlaidProviderConfig()
-        self.observations = observations
 
-    def extract(self, source: ProviderSource) -> ExtractionResult:
-        """Provider Protocol entry point.
+    def validate_delivery_precision(self, data: PlaidSyncDataResponse) -> None:
+        """Refuse an encrypted ACK if conversion to Raw would round or overflow."""
 
-        Plaid accepts ``SyncResponse`` only. Framework decoration that
-        supplies ``import_id`` and ``source_origin`` lands in Plan 2;
-        existing callers continue to use ``load()`` directly.
-        """
-        if not isinstance(source, SyncResponse):
-            raise TypeError(
-                f"PlaidExtractor expects SyncResponse; got {type(source).__name__}"
+        def check(rows: Sequence[BaseModel], table: TableRef) -> None:
+            if not rows:
+                return
+            fields = type(rows[0]).model_fields
+            for name, dtype in self.db.table_schema(table.full_name).items():
+                if name not in fields or not isinstance(dtype, pl.Decimal):
+                    continue
+                quantum = Decimal(1).scaleb(-dtype.scale)
+                context = Context(
+                    prec=dtype.precision, traps=[Inexact, InvalidOperation]
+                )
+                for row in rows:
+                    value = getattr(row, name)
+                    if value is not None:
+                        value.quantize(quantum, context=context)
+
+        try:
+            check(data.accounts, PLAID_ACCOUNTS)
+            check(data.transactions, PLAID_TRANSACTIONS)
+            check(data.balances, PLAID_BALANCES)
+            check(data.securities, PLAID_SECURITIES)
+            check(data.investment_transactions, PLAID_INVESTMENT_TRANSACTIONS)
+            check(data.investment_holdings, PLAID_INVESTMENT_HOLDINGS)
+            check(
+                [lot for h in data.investment_holdings for lot in h.tax_lots],
+                PLAID_INVESTMENT_HOLDING_LOTS,
             )
-        raise NotImplementedError(
-            "PlaidExtractor.extract() will be wired in Plan 2 (framework "
-            "decoration). Use load() for now."
+        except (Inexact, InvalidOperation):
+            raise ValueError("Delivery exceeds Raw decimal precision.") from None
+
+    def load_source(
+        self, source: PlaidSource, job: PlaidJob, job_id: str, *, new_job: bool
+    ) -> PlaidSourceLoad:
+        """Apply one source's checked batches in the caller's transaction.
+
+        A job that was already committed writes nothing: reapplying an older one
+        would overwrite newer Raw.
+        """
+        counts = LoadResult(0, 0, 0, 0)
+        account_scopes: set[tuple[str, str]] = set()
+        item_ids: set[str] = set()
+        institutions: list[InstitutionResult] = []
+        for batch in source.batches:
+            data = job.batches[batch.batch_id].data
+            account_scopes.update(self.build_account_to_item_map(data).items())
+            item_ids |= reported_item_ids(data)
+            if new_job:
+                counts += self.apply(data, job_id, batch_id=batch.batch_id)
+                institutions.extend(data.metadata.institutions)
+        return PlaidSourceLoad(
+            counts=counts,
+            item_ids=item_ids,
+            outcomes=scope_outcomes(source, account_scopes, item_ids),
+            institutions=institutions,
         )
 
-    def schema_files(self) -> list[Path]:
-        """Return paths to raw.plaid_* DDL files bundled with this package."""
-        schema_dir = Path(__file__).parent / "schema"
-        return sorted(schema_dir.glob("raw_plaid_*.sql"))
+    def apply(
+        self,
+        sync_data: PlaidSyncDataResponse,
+        job_id: str,
+        *,
+        batch_id: UUID | None = None,
+    ) -> LoadResult:
+        """Delete removed transactions, then load, in the caller's transaction."""
+        removed = self.handle_removed_transactions(
+            sync_data.removed_transactions,
+            provider_item_ids=reported_item_ids(sync_data),
+        )
+        loaded = self.load(sync_data, job_id, batch_id=batch_id, in_outer_txn=True)
+        return replace(loaded, transactions_removed=removed)
 
     def load(
         self,
@@ -363,8 +241,8 @@ class PlaidExtractor:
     ) -> LoadResult:
         """Load accounts, transactions, balances from one sync response.
 
-        Returns per-table counts. Does NOT handle removed_transactions —
-        call handle_removed_transactions() separately.
+        Returns per-table counts. Does NOT handle removed_transactions; apply()
+        does both in the right order.
         """
         source_file = (
             f"sync_{job_id}" if batch_id is None else f"sync_{job_id}_{batch_id}"
@@ -378,29 +256,43 @@ class PlaidExtractor:
         }
         self._validate_holdings_windows(sync_data.investment_holdings, window_by_item)
 
-        accounts_loaded = self._load_accounts(
-            sync_data.accounts,
-            item_by_account,
-            source_file,
-            extracted_at,
-            loaded_at,
+        provenance = {
+            "source_file": source_file,
+            "source_type": "plaid",
+            "extracted_at": extracted_at,
+            "loaded_at": loaded_at,
+        }
+
+        def account_rows(models: Sequence[BaseModel]) -> list[dict[str, object]]:
+            rows = [_raw_fields(model) for model in models]
+            return [
+                {
+                    **row,
+                    **provenance,
+                    "source_origin": item_by_account[str(row["source_account_key"])],
+                }
+                for row in rows
+            ]
+
+        accounts_loaded = self._upsert(PLAID_ACCOUNTS, account_rows(sync_data.accounts))
+        # DO NOT NEGATE amount here. Plaid convention (positive = expense)
+        # is preserved in raw. The sign flip lives in stg_plaid__transactions.
+        transactions_loaded = self._upsert(
+            PLAID_TRANSACTIONS,
+            account_rows(sync_data.transactions),
+            count_unchanged=True,
         )
-        transactions_loaded = self._load_transactions(
-            sync_data.transactions,
-            item_by_account,
-            source_file,
-            extracted_at,
-            loaded_at,
-        )
-        balances_loaded = self._load_balances(
-            sync_data.balances,
-            item_by_account,
-            source_file,
-            extracted_at,
-            loaded_at,
-        )
-        securities_loaded = self._load_securities(
-            sync_data.securities, source_file, extracted_at, loaded_at
+        balances_loaded = self._upsert(PLAID_BALANCES, account_rows(sync_data.balances))
+        securities_loaded = self._upsert(
+            PLAID_SECURITIES,
+            [
+                {
+                    **sec.model_dump(exclude={"provider_item_id"}),
+                    **provenance,
+                    "source_origin": sec.provider_item_id,
+                }
+                for sec in sync_data.securities
+            ],
         )
         security_prices_loaded = self._load_security_prices(
             sync_data.securities, extracted_at, loaded_at
@@ -471,8 +363,7 @@ class PlaidExtractor:
         """Raise before any table is ingested if a holdings item lacks its window.
 
         Called at the top of load(), before the first ingest, so a bad
-        payload fails all-or-nothing — no partial raw write and no inflated
-        records-loaded counter from tables ingested ahead of holdings.
+        payload fails all-or-nothing, with no partial raw write.
         """
         # Only the null-window case is reachable: build_account_to_item_map runs
         # first and rejects any holding whose item disagrees with its account's,
@@ -499,7 +390,7 @@ class PlaidExtractor:
         Multi-institution sync: match each account to its institution by name.
         Raises if an account's institution_name doesn't appear in metadata, or
         if two institutions in metadata share the same name — silent fallback
-        ("" source_origin) would cause dedup collapse on `(account_id, source_origin)`
+        ("" source_origin) would cause dedup collapse on `(source_account_key, source_origin)`
         and break downstream joins. Server should structure responses with per-
         institution account groupings to make this unambiguous (followup).
 
@@ -581,131 +472,21 @@ class PlaidExtractor:
                 )
         return mapping
 
-    def _load_accounts(
+    def _upsert(
         self,
-        accounts: list[PlaidSyncAccount],
-        item_by_account: dict[str, str],
-        source_file: str,
-        extracted_at: datetime,
-        loaded_at: datetime,
+        table: TableRef,
+        rows: list[dict[str, object]],
+        *,
+        count_unchanged: bool = False,
     ) -> int:
-        if not accounts:
+        """Write every row; return how many are new or changed, or all of them."""
+        if not rows:
             return 0
-        df = pl.DataFrame(
-            [
-                {
-                    **acc.model_dump(),
-                    "source_file": source_file,
-                    "source_type": "plaid",
-                    "source_origin": item_by_account[acc.account_id],
-                    "extracted_at": extracted_at,
-                    "loaded_at": loaded_at,
-                }
-                for acc in accounts
-            ],
-            schema=_ACCOUNTS_SCHEMA,
-        )
-        changed = self._count_changed(PLAID_ACCOUNTS, df)
-        self.db.ingest_dataframe(PLAID_ACCOUNTS.full_name, df, on_conflict="upsert")
-        logger.debug(f"Prepared {len(df)} Plaid accounts ({changed} new or changed)")
-        return changed
-
-    def _load_transactions(
-        self,
-        transactions: list[PlaidSyncTransaction],
-        item_by_account: dict[str, str],
-        source_file: str,
-        extracted_at: datetime,
-        loaded_at: datetime,
-    ) -> int:
-        if not transactions:
-            return 0
-        # DO NOT NEGATE amount here. Plaid convention (positive = expense)
-        # is preserved in raw. The sign flip lives in stg_plaid__transactions.
-        df = pl.DataFrame(
-            [
-                {
-                    **txn.model_dump(),
-                    "source_file": source_file,
-                    "source_type": "plaid",
-                    "source_origin": item_by_account[txn.account_id],
-                    "extracted_at": extracted_at,
-                    "loaded_at": loaded_at,
-                }
-                for txn in transactions
-            ],
-            schema=_TRANSACTIONS_SCHEMA,
-        )
-        self.db.ingest_dataframe(PLAID_TRANSACTIONS.full_name, df, on_conflict="upsert")
-        logger.debug(f"Prepared {len(df)} Plaid transactions")
-        return len(df)
-
-    def _load_balances(
-        self,
-        balances: list[PlaidSyncBalance],
-        item_by_account: dict[str, str],
-        source_file: str,
-        extracted_at: datetime,
-        loaded_at: datetime,
-    ) -> int:
-        if not balances:
-            return 0
-        df = pl.DataFrame(
-            [
-                {
-                    **bal.model_dump(),
-                    "last_updated_datetime": _utc_instant(bal.last_updated_datetime),
-                    "source_file": source_file,
-                    "source_type": "plaid",
-                    "source_origin": item_by_account[bal.account_id],
-                    "extracted_at": extracted_at,
-                    "loaded_at": loaded_at,
-                }
-                for bal in balances
-            ],
-            schema=_BALANCES_SCHEMA,
-        )
-        changed = self._count_changed(PLAID_BALANCES, df)
-        self.db.ingest_dataframe(PLAID_BALANCES.full_name, df, on_conflict="upsert")
-        logger.debug(
-            f"Prepared {len(df)} Plaid balance snapshots ({changed} new or changed)"
-        )
-        return changed
-
-    def _load_securities(
-        self,
-        securities: list[SyncSecurity],
-        source_file: str,
-        extracted_at: datetime,
-        loaded_at: datetime,
-    ) -> int:
-        if not securities:
-            return 0
-        df = pl.DataFrame(
-            [
-                {
-                    **sec.model_dump(exclude={"provider_item_id"}),
-                    "source_file": source_file,
-                    "source_type": "plaid",
-                    "source_origin": sec.provider_item_id,
-                    "extracted_at": extracted_at,
-                    "loaded_at": loaded_at,
-                }
-                for sec in securities
-            ],
-            schema=_SECURITIES_SCHEMA,
-        )
-        changed = self._count_changed(PLAID_SECURITIES, df)
-        self.db.ingest_dataframe(PLAID_SECURITIES.full_name, df, on_conflict="upsert")
-        record_counter(
-            SYNC_INVESTMENTS_RECORDS_LOADED,
-            labels={"table": "plaid_securities"},
-            amount=len(df),
-            emit_metrics=True,
-            observations=self.observations,
-        )
-        logger.debug(f"Prepared {len(df)} Plaid securities")
-        return changed
+        df = self.db.table_frame(table.full_name, rows)
+        counted = len(df) if count_unchanged else self._count_changed(table, df)
+        self.db.ingest_dataframe(table.full_name, df, on_conflict="upsert")
+        logger.debug(f"Prepared {len(df)} {table.full_name} rows ({counted} counted)")
+        return counted
 
     def _count_changed(self, table: TableRef, df: pl.DataFrame) -> int:
         """Rows of ``df`` with no identical stored row, ignoring load metadata."""
@@ -759,7 +540,7 @@ class PlaidExtractor:
         ]
         if not rows:
             return 0
-        df = pl.DataFrame(rows, schema=_SECURITY_PRICES_SCHEMA)
+        df = self.db.table_frame(SECURITY_PRICES.full_name, rows)
         # The pre-conversion guard above sees pydantic's unbounded Decimal; the
         # column is DECIMAL(28,10), so a quote below 1e-10 rounds to zero HERE,
         # silently and without error. Writing it would be permanent: the table
@@ -779,18 +560,6 @@ class PlaidExtractor:
         written = self.db.ingest_dataframe(
             SECURITY_PRICES.full_name, priced, on_conflict="ignore"
         )
-        # Rows WRITTEN, never rows offered: Plaid re-reports the same
-        # (security_id, close_price_as_of) on every pull until the close date
-        # advances, so counting the batch would make this counter climb
-        # steadily through a fully stalled upstream feed — the one condition it
-        # exists to expose.
-        record_counter(
-            PRICE_ROWS_WRITTEN_TOTAL,
-            labels={"source_type": "plaid"},
-            amount=written,
-            emit_metrics=True,
-            observations=self.observations,
-        )
         logger.debug(f"Prepared {written} security price observations")
         return written
 
@@ -809,24 +578,22 @@ class PlaidExtractor:
         self._warn_amount_drift(transactions)
         # DO NOT NEGATE amount here. Plaid convention (positive = cash out)
         # is preserved in raw; the flip lives in stg_plaid__investment_transactions.
-        df = pl.DataFrame(
+        revisions = self.db.table_frame(
+            PLAID_INVESTMENT_TRANSACTIONS.full_name,
             [
                 {
-                    **txn.model_dump(exclude={"provider_item_id"}),
-                    "transaction_datetime": _utc_instant(txn.transaction_datetime),
-                    "source_file": source_file,
+                    **_raw_fields(txn, exclude={"provider_item_id"}),
                     "source_type": "plaid",
                     "source_origin": txn.provider_item_id,
-                    "extracted_at": extracted_at,
-                    "loaded_at": loaded_at,
                 }
                 for txn in transactions
             ],
-            schema=_INVESTMENT_TRANSACTIONS_SCHEMA,
         )
-        revisions = df.drop("source_file", "extracted_at", "loaded_at")
         version_rows = revisions.to_dicts()
         for row in version_rows:
+            # The digest covers field names and is part of the primary key, so it
+            # keeps the name every stored version was hashed under.
+            row["account_id"] = row.pop("source_account_key")
             if row["transaction_datetime"] is not None:
                 # Preserve the historical digest representation, not naive storage.
                 row["transaction_datetime"] = as_utc(
@@ -834,16 +601,21 @@ class PlaidExtractor:
                 ).replace(tzinfo=None)
         versions = [observation_version("plaid", row) for row in version_rows]
         revisions = revisions.with_columns(pl.Series("observation_version", versions))
-        receipts = df.select(
-            "investment_transaction_id",
-            "source_origin",
-            "source_file",
-            "extracted_at",
-            "loaded_at",
-        ).with_columns(pl.Series("observation_version", versions))
-        if not in_outer_txn:
-            self.db.begin()
-        try:
+        receipts = self.db.table_frame(
+            PLAID_INVESTMENT_TRANSACTION_RECEIPTS.full_name,
+            [
+                {
+                    "investment_transaction_id": txn.investment_transaction_id,
+                    "source_origin": txn.provider_item_id,
+                    "source_file": source_file,
+                    "extracted_at": extracted_at,
+                    "loaded_at": loaded_at,
+                    "observation_version": version,
+                }
+                for txn, version in zip(transactions, versions, strict=True)
+            ],
+        )
+        with self.db.transaction(join=in_outer_txn):
             # Before the receipts land: a revert to an earlier version writes no
             # new revision but still changes which version is current.
             changed = self._count_changed_from_latest_receipt(receipts)
@@ -857,19 +629,6 @@ class PlaidExtractor:
                 receipts,
                 on_conflict="ignore",
             )
-            if not in_outer_txn:
-                self.db.commit()
-        except BaseException:
-            if not in_outer_txn:
-                self.db.rollback()
-            raise
-        record_counter(
-            SYNC_INVESTMENTS_RECORDS_LOADED,
-            labels={"table": "plaid_investment_transactions"},
-            amount=written,
-            emit_metrics=True,
-            observations=self.observations,
-        )
         logger.debug(f"Prepared {written} Plaid investment transaction receipts")
         return changed, written
 
@@ -915,7 +674,7 @@ class PlaidExtractor:
             # has a window before load() ingested anything.
             window_start = window_by_item[holding.provider_item_id]
             holding_rows.append({
-                **holding.model_dump(exclude={"provider_item_id", "tax_lots"}),
+                **_raw_fields(holding, exclude={"provider_item_id", "tax_lots"}),
                 # UTC calendar date of the snapshot instant — never the
                 # machine's local date. int_plaid__opening_positions compares
                 # this against trade_date, which SQL derives as a UTC date from
@@ -932,34 +691,33 @@ class PlaidExtractor:
             })
             for lot_index, lot in enumerate(holding.tax_lots):
                 lot_rows.append({
-                    "account_id": holding.account_id,
+                    "source_account_key": holding.account_id,
                     "security_id": holding.security_id,
                     "lot_index": lot_index,
                     **lot.model_dump(),
-                    "original_purchase_datetime": _utc_instant(
-                        lot.original_purchase_datetime
-                    ),
                     "source_file": source_file,
                     "source_type": "plaid",
                     "source_origin": holding.provider_item_id,
                     "extracted_at": extracted_at,
                     "loaded_at": loaded_at,
                 })
-        df_holdings = pl.DataFrame(holding_rows, schema=_INVESTMENT_HOLDINGS_SCHEMA)
-        df_lots = pl.DataFrame(lot_rows, schema=_INVESTMENT_HOLDING_LOTS_SCHEMA)
+        df_holdings = self.db.table_frame(
+            PLAID_INVESTMENT_HOLDINGS.full_name, holding_rows
+        )
+        df_lots = self.db.table_frame(PLAID_INVESTMENT_HOLDING_LOTS.full_name, lot_rows)
         # Before the write: the comparison baseline is the PREVIOUS snapshot.
         # Runs on an empty pull too, so a fully sold-off item counts its exits.
         changed = self._count_changed_since_snapshot(
             PLAID_INVESTMENT_HOLDINGS,
             df_holdings,
             reported_items,
-            grain=("account_id", "security_id"),
+            grain=("source_account_key", "security_id"),
         )
         lots_changed = self._count_changed_since_snapshot(
             PLAID_INVESTMENT_HOLDING_LOTS,
             df_lots,
             reported_items,
-            grain=("account_id", "security_id"),
+            grain=("source_account_key", "security_id"),
             # The provider's array position, not lot identity: a reordered
             # list must not read as changed lots.
             ignored=frozenset({"lot_index"}),
@@ -968,23 +726,9 @@ class PlaidExtractor:
             self.db.ingest_dataframe(
                 PLAID_INVESTMENT_HOLDINGS.full_name, df_holdings, on_conflict="upsert"
             )
-            record_counter(
-                SYNC_INVESTMENTS_RECORDS_LOADED,
-                labels={"table": "plaid_investment_holdings"},
-                amount=len(df_holdings),
-                emit_metrics=True,
-                observations=self.observations,
-            )
         if lot_rows:
             self.db.ingest_dataframe(
                 PLAID_INVESTMENT_HOLDING_LOTS.full_name, df_lots, on_conflict="upsert"
-            )
-            record_counter(
-                SYNC_INVESTMENTS_RECORDS_LOADED,
-                labels={"table": "plaid_investment_holding_lots"},
-                amount=len(df_lots),
-                emit_metrics=True,
-                observations=self.observations,
             )
         logger.debug(
             f"Prepared {len(df_holdings)} Plaid holdings rows ({changed} positions "
@@ -1102,7 +846,8 @@ class PlaidExtractor:
             if inst.transactions_window_start is not None
         }
         counts = Counter(holding.provider_item_id for holding in holdings)
-        df = pl.DataFrame(
+        df = self.db.table_frame(
+            PLAID_INVESTMENT_HOLDINGS_SNAPSHOTS.full_name,
             [
                 {
                     "source_origin": item_id,
@@ -1118,17 +863,9 @@ class PlaidExtractor:
                 }
                 for item_id in sorted(reported_items)
             ],
-            schema=_INVESTMENT_HOLDINGS_SNAPSHOTS_SCHEMA,
         )
         written = self.db.ingest_dataframe(
             PLAID_INVESTMENT_HOLDINGS_SNAPSHOTS.full_name, df, on_conflict="ignore"
-        )
-        record_counter(
-            SYNC_INVESTMENTS_RECORDS_LOADED,
-            labels={"table": "plaid_investment_holdings_snapshots"},
-            amount=written,
-            emit_metrics=True,
-            observations=self.observations,
         )
         logger.debug(f"Prepared {written} Plaid holdings-snapshot receipt(s)")
         return written
@@ -1138,7 +875,7 @@ class PlaidExtractor:
 
         GOLDEN-GATED: Sandbox goldens settle whether Plaid amount is
         fee-inclusive; until then the staging flip assumes inclusive and this
-        guard makes violations visible (log + metric, never a load failure).
+        guard makes violations visible (a log line, never a load failure).
 
         Per-row tolerance is a cent plus half the unit-in-last-place of
         Plaid's reported `price`, scaled by `quantity` — the largest
@@ -1149,10 +886,6 @@ class PlaidExtractor:
         the fee-convention question from Sandbox goldens should read this
         as "reconciles within reported-price rounding," not "reconciles
         exactly."
-
-        `INVESTMENT_AMOUNT_DRIFT_ROWS_TOTAL` counts drift OCCURRENCES per
-        load() call, not distinct drifted rows — replaying the same job
-        re-counts the same row every time.
         """
         drifted = 0
         for txn in transactions:
@@ -1176,7 +909,6 @@ class PlaidExtractor:
             if all(abs(amount - c) > tolerance for c in candidates):
                 drifted += 1
         if drifted:
-            INVESTMENT_AMOUNT_DRIFT_ROWS_TOTAL.inc(drifted)
             logger.warning(
                 f"{drifted} Plaid investment transaction(s) failed amount "
                 "reconciliation under both fee conventions"
@@ -1222,7 +954,7 @@ class PlaidExtractor:
                     AS removal(transaction_id, account_id)
                 WHERE removal.transaction_id = stored.transaction_id
                     AND (removal.account_id IS NULL
-                         OR removal.account_id = stored.account_id)
+                         OR removal.account_id = stored.source_account_key)
             )
         """  # noqa: S608  # placeholders are ?, values parameterized
         # Pre-count to report the rows DELETE will actually affect. DuckDB doesn't

@@ -23,18 +23,21 @@ MODEL (
    return nothing when joined to core. */
 WITH first_snapshot AS (
   SELECT
-    account_id,
+    source_account_key,
     source_origin,
     source_file
   FROM (
     SELECT
-      account_id,
+      source_account_key,
       source_origin,
       source_file,
-      ROW_NUMBER() OVER (PARTITION BY account_id, source_origin ORDER BY extracted_at, ingestion_sequence) AS snapshot_rank
+      ROW_NUMBER() OVER (
+        PARTITION BY source_account_key, source_origin
+        ORDER BY extracted_at, ingestion_sequence
+      ) AS snapshot_rank
     FROM (
       SELECT DISTINCT
-        h.account_id,
+        h.source_account_key,
         r.source_origin,
         r.source_file,
         r.extracted_at,
@@ -48,7 +51,7 @@ WITH first_snapshot AS (
     snapshot_rank = 1
 ), positions AS (
   SELECT
-    h.account_id AS source_account_key,
+    h.source_account_key,
     h.security_id AS source_security_key,
     h.source_origin,
     h.source_file,
@@ -60,7 +63,7 @@ WITH first_snapshot AS (
     h.transactions_window_start AS window_start
   FROM raw.plaid_investment_holdings AS h
   JOIN first_snapshot AS fs
-    ON fs.account_id = h.account_id
+    ON fs.source_account_key = h.source_account_key
     AND fs.source_origin = h.source_origin
     AND fs.source_file = h.source_file
 ), in_window AS (
@@ -124,7 +127,7 @@ SELECT
       1
     FROM raw.plaid_investment_holding_lots AS gl
     WHERE
-      gl.account_id = p.source_account_key
+      gl.source_account_key = p.source_account_key
       AND gl.security_id = p.source_security_key
       AND gl.source_origin = p.source_origin
       AND gl.source_file = p.source_file

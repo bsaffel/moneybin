@@ -1,0 +1,1 @@
+`moneybin system doctor` no longer keeps warning about possible duplicates that matching will never link, such as two equal SimpleFIN charges from separate syncs, and it now reports the exact number instead of an upper bound.

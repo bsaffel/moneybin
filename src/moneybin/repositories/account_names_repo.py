@@ -21,24 +21,11 @@ from moneybin.extractors.account_identity import (
     handle_refusal,
     numbered_name,
 )
-from moneybin.metrics.observations import MetricObservations, record_counter
-from moneybin.metrics.registry import ACCOUNT_NAMES_WRITTEN_TOTAL
 from moneybin.repositories.base import BaseRepo, quote_ident
 from moneybin.tables import ACCOUNT_LINKS, ACCOUNT_NAMES, TableRef
 
 if TYPE_CHECKING:
-    from moneybin.database import Database
-    from moneybin.services.audit_service import AuditService
-
-_COLUMNS = (
-    "handle",
-    "account_id",
-    "account_name",
-    "is_current",
-    "created_at",
-    "replaced_at",
-    "updated_at",
-)
+    pass
 
 
 def check_account_name(name: str) -> str:
@@ -67,31 +54,18 @@ class NamedAccount(NamedTuple):
 class AccountNamesRepo(BaseRepo):
     """Audited CRUD over ``app.account_names``."""
 
-    repository: ClassVar[str] = "account_names"
     table_ref: ClassVar[TableRef] = ACCOUNT_NAMES
     pk_columns: ClassVar[tuple[str, ...]] = ("handle",)
+    columns = (
+        "handle",
+        "account_id",
+        "account_name",
+        "is_current",
+        "created_at",
+        "replaced_at",
+        "updated_at",
+    )
     renamed_columns: ClassVar[Mapping[str, str]] = {"display_name": "account_name"}
-
-    def __init__(
-        self,
-        db: Database,
-        *,
-        audit: AuditService | None = None,
-        emit_metrics: bool = True,
-        observations: MetricObservations | None = None,
-    ) -> None:
-        """Bind to ``db``; ``observations`` defers metrics to the outer commit."""
-        super().__init__(db, audit=audit)
-        self._emit_metrics = emit_metrics
-        self._observations = observations
-
-    def _count(self, origin: str) -> None:
-        record_counter(
-            ACCOUNT_NAMES_WRITTEN_TOTAL,
-            labels={"origin": origin},
-            emit_metrics=self._emit_metrics,
-            observations=self._observations,
-        )
 
     def _insert_row(self, row: dict[str, Any]) -> None:
         """Put back a name an undo removed, unless another account took it since."""
@@ -105,9 +79,6 @@ class AccountNamesRepo(BaseRepo):
         super()._insert_row(row)
 
     # ------------------------------------------------------------------ reads
-
-    def _fetch_row(self, handle: str) -> dict[str, Any] | None:
-        return self._fetch_one(ACCOUNT_NAMES, _COLUMNS, "handle", handle)
 
     def current_names(self, account_ids: Iterable[str] | None = None) -> dict[str, str]:
         """Current name by account id, for the given accounts or for all of them."""
@@ -147,13 +118,13 @@ class AccountNamesRepo(BaseRepo):
         return self.current_names([account_id]).get(account_id)
 
     def _rows_for(self, account_id: str) -> list[dict[str, Any]]:
-        columns = ", ".join(quote_ident(column) for column in _COLUMNS)
+        columns = ", ".join(quote_ident(column) for column in self.columns)
         rows = self._db.execute(
             f"SELECT {columns} FROM {ACCOUNT_NAMES.full_name} "  # noqa: S608  # TableRef + quoted literal columns
             "WHERE account_id = ? ORDER BY handle",
             [account_id],
         ).fetchall()
-        return [dict(zip(_COLUMNS, row, strict=True)) for row in rows]
+        return [dict(zip(self.columns, row, strict=True)) for row in rows]
 
     def _taken(self, handle: str, account_id: str) -> bool:
         """Whether another account has, or had, this handle or uses it as its id."""
@@ -230,7 +201,6 @@ class AccountNamesRepo(BaseRepo):
             else:
                 name = self._free_name(first.name, account_id)
             self._make_current(account_id, name, actor=actor)
-        self._count(first.origin)
         return name, first.ask or (first.origin != "confirmed" and name != first.name)
 
     def rename(
@@ -248,9 +218,7 @@ class AccountNamesRepo(BaseRepo):
         """
         with self._transaction(in_outer_txn=in_outer_txn):
             name = self.validate(name, account_id=account_id)
-            changed = self._make_current(account_id, name, actor=actor)
-        if changed:
-            self._count("renamed")
+            self._make_current(account_id, name, actor=actor)
         return name
 
     def merge(
@@ -315,7 +283,7 @@ class AccountNamesRepo(BaseRepo):
                 actor=actor,
             )
             return True
-        self._db.execute(
+        self._audited_write(
             f"""
             INSERT INTO {ACCOUNT_NAMES.full_name}
                 (handle, account_id, account_name, is_current,
@@ -323,12 +291,9 @@ class AccountNamesRepo(BaseRepo):
             VALUES (?, ?, ?, TRUE, ?, NULL, ?)
             """,  # noqa: S608  # TableRef; values parameterized
             [handle, account_id, name, now, now],
-        )
-        self._emit_audit(
-            action="account_name.set",
-            target=(*self._audit_target, handle),
+            key=handle,
             before=None,
-            after=self._serialize_for_audit(self._fetch_row(handle)),
+            action="account_name.set",
             actor=actor,
         )
         return True
@@ -336,18 +301,15 @@ class AccountNamesRepo(BaseRepo):
     def _update(
         self, handle: str, values: Mapping[str, Any], *, action: str, actor: str
     ) -> None:
-        before = self._require(self._fetch_row(handle), "handle", handle)
+        before = self._require_row(handle)
         assignments = {**values, "updated_at": self._now()}
         set_sql = ", ".join(f"{quote_ident(column)} = ?" for column in assignments)
-        self._db.execute(
+        self._audited_write(
             f"UPDATE {ACCOUNT_NAMES.full_name} SET {set_sql} WHERE handle = ?",  # noqa: S608  # TableRef + quoted code-supplied columns
             [*assignments.values(), handle],
-        )
-        self._emit_audit(
+            key=handle,
+            before=before,
             action=action,
-            target=(*self._audit_target, handle),
-            before=self._serialize_for_audit(before),
-            after=self._serialize_for_audit(self._fetch_row(handle)),
             actor=actor,
         )
 

@@ -2,6 +2,7 @@
 
 import base64
 import binascii
+import math
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Annotated, Literal, Self, cast
@@ -205,6 +206,22 @@ class KeyReadiness(WireModel):
         return self
 
 
+class DeliveryReadiness(KeyReadiness):
+    """Opt-in status projection for a verified personal profile."""
+
+    pending_generations: Annotated[
+        list[
+            Annotated[
+                str,
+                Field(
+                    pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                ),
+            ]
+        ],
+        Field(max_length=1),
+    ]
+
+
 _CHALLENGE_MAX_ENCODED = 87_384
 
 
@@ -405,6 +422,18 @@ class RegistrationRequest(WireModel):
         return self
 
 
+def _require_finite_numbers(value: JsonValue) -> None:
+    # JsonValue bypasses allow_inf_nan in JSON mode and serializes NaN/Inf as null.
+    if isinstance(value, dict):
+        for item in value.values():
+            _require_finite_numbers(item)
+    elif isinstance(value, list):
+        for item in value:
+            _require_finite_numbers(item)
+    elif isinstance(value, float) and not math.isfinite(value):
+        raise ValueError("Invalid provider number")
+
+
 class Fragment(WireModel):
     """Fragment encrypted-sync contract."""
 
@@ -438,8 +467,10 @@ class Fragment(WireModel):
     records: list[dict[str, JsonValue]]
 
     @model_validator(mode="after")
-    def _validate_domain(self) -> Self:
+    def _validate_fragment(self) -> Self:
         validate_payload_kind(self.domain, self.kind)
+        for record in self.records:
+            _require_finite_numbers(record)
         return self
 
 
@@ -718,3 +749,4 @@ class LocalKeyReadiness:
     generation: UUID | None
     recovery_ready: bool
     action: str | None
+    pending_generation: UUID | None = None

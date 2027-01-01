@@ -14,13 +14,13 @@ from pydantic import StrictBool
 from moneybin.database import get_database
 from moneybin.mcp._registration import register
 from moneybin.mcp.decorator import mcp_tool
-from moneybin.mcp.tools.accounts import register_accounts_coarse_reads
+from moneybin.mcp.tools.accounts import register_accounts_tools
 from moneybin.mcp.tools.gsheet import register_gsheet_tools
 from moneybin.mcp.tools.import_tools import register_import_tools
-from moneybin.mcp.tools.investments import register_investment_coarse_reads
-from moneybin.mcp.tools.privacy import register_privacy_coarse_reads
-from moneybin.mcp.tools.system import register_system_coarse_reads
-from moneybin.mcp.tools.transactions import register_transaction_coarse_reads
+from moneybin.mcp.tools.investments import register_investments_tools
+from moneybin.mcp.tools.privacy import register_privacy_tools
+from moneybin.mcp.tools.system import register_system_tools
+from moneybin.mcp.tools.transactions import register_transactions_tools
 from moneybin.privacy.sensitivity import Sensitivity
 from moneybin.protocol.envelope import ResponseEnvelope, build_envelope
 
@@ -229,7 +229,7 @@ async def _assert_canonical_error(
 
 
 async def test_system_coarse_tools_render_schema_contract() -> None:
-    mcp = isolated_server(register_system_coarse_reads)
+    mcp = isolated_server(register_system_tools)
 
     status = await listed_tool(mcp, "system_status")
     audit = await listed_tool(mcp, "system_audit")
@@ -266,7 +266,7 @@ async def test_system_status_coarse_transport_variants(
     section: str,
     mcp_db: object,
 ) -> None:
-    mcp = isolated_server(register_system_coarse_reads)
+    mcp = isolated_server(register_system_tools)
 
     structured = await _assert_canonical_variant(
         mcp,
@@ -295,7 +295,7 @@ async def test_system_coarse_call_emits_public_privacy_actor(
     mcp_db: object,
 ) -> None:
     captured: list[dict[str, Any]] = []
-    mcp = isolated_server(register_system_coarse_reads)
+    mcp = isolated_server(register_system_tools)
 
     with patch(
         "moneybin.mcp.decorator.write_privacy_event",
@@ -323,7 +323,7 @@ async def test_system_audit_coarse_transport_variants(mcp_db: object) -> None:
     with get_database(read_only=True) as db:
         audit_id = AuditService(db).events_for_operation(operation_id)[0].audit_id
 
-    mcp = isolated_server(register_system_coarse_reads)
+    mcp = isolated_server(register_system_tools)
     await _assert_canonical_variant(mcp, "system_audit", {}, "events")
     await _assert_canonical_variant(
         mcp,
@@ -353,7 +353,7 @@ async def test_system_coarse_tools_reject_invalid_raw_arguments(
     name: str,
     arguments: dict[str, Any],
 ) -> None:
-    mcp = isolated_server(register_system_coarse_reads)
+    mcp = isolated_server(register_system_tools)
 
     response = await call_tool_raw(mcp, name, arguments)
 
@@ -361,7 +361,7 @@ async def test_system_coarse_tools_reject_invalid_raw_arguments(
 
 
 async def test_accounts_coarse_tools_render_schema_contract() -> None:
-    mcp = isolated_server(register_accounts_coarse_reads)
+    mcp = isolated_server(register_accounts_tools)
 
     accounts = await listed_tool(mcp, "accounts")
     balances = await listed_tool(mcp, "accounts_balances")
@@ -382,7 +382,7 @@ async def test_accounts_coarse_tools_render_schema_contract() -> None:
         ("properties", "view"),
         {"latest", "history", "assertions", "reconcile"},
     )
-    assert accounts.input_schema["properties"]["include_closed"]["type"] == "boolean"
+    assert accounts.input_schema["properties"]["include_archived"]["type"] == "boolean"
     threshold_schema = json.dumps(balances.input_schema["properties"]["threshold"])
     assert '"number"' in threshold_schema
     assert '"string"' not in threshold_schema
@@ -442,7 +442,7 @@ async def test_accounts_coarse_transport_variants(
     sensitivity: str,
     mcp_db: object,
 ) -> None:
-    mcp = isolated_server(register_accounts_coarse_reads)
+    mcp = isolated_server(register_accounts_tools)
 
     structured = await _assert_canonical_variant(mcp, name, arguments, kind)
 
@@ -531,7 +531,7 @@ async def test_accounts_coarse_call_emits_one_public_privacy_event(
     mcp_db: object,
 ) -> None:
     captured: list[dict[str, Any]] = []
-    mcp = isolated_server(register_accounts_coarse_reads)
+    mcp = isolated_server(register_accounts_tools)
 
     with patch(
         "moneybin.mcp.decorator.write_privacy_event",
@@ -558,7 +558,7 @@ async def test_accounts_coarse_masks_sensitive_account_fields(
             WHERE account_id = 'ACC001'
             """
         )
-    mcp = isolated_server(register_accounts_coarse_reads)
+    mcp = isolated_server(register_accounts_tools)
 
     listed = await _assert_canonical_variant(mcp, "accounts", {}, "list")
     detail = await _assert_canonical_variant(
@@ -579,7 +579,7 @@ async def test_accounts_coarse_masks_sensitive_account_fields(
 async def test_accounts_coarse_raw_missing_account_is_canonical(
     mcp_db: object,
 ) -> None:
-    mcp = isolated_server(register_accounts_coarse_reads)
+    mcp = isolated_server(register_accounts_tools)
 
     missing = await _assert_canonical_error(
         mcp,
@@ -607,12 +607,12 @@ async def test_accounts_coarse_raw_cursors_reject_cross_filter_reuse(
                 ('ACC001', '2025-06-30', 125.00, TRUE, 'ofx', NULL)
             """
         )
-    mcp = isolated_server(register_accounts_coarse_reads)
+    mcp = isolated_server(register_accounts_tools)
 
     account_page = await _assert_canonical_variant(
         mcp,
         "accounts",
-        {"view": "list", "include_closed": True, "limit": 1},
+        {"view": "list", "include_archived": True, "limit": 1},
         "list",
     )
     await _assert_canonical_error(
@@ -620,7 +620,7 @@ async def test_accounts_coarse_raw_cursors_reject_cross_filter_reuse(
         "accounts",
         {
             "view": "list",
-            "include_closed": False,
+            "include_archived": False,
             "limit": 1,
             "cursor": account_page["next_cursor"],
         },
@@ -678,12 +678,12 @@ async def test_accounts_coarse_raw_cursors_reject_cross_filter_reuse(
     ("arguments", "code"),
     [
         (
-            {"view": "summary", "include_closed": True},
-            "account_include_closed_not_allowed",
+            {"view": "summary", "include_archived": True},
+            "account_include_archived_not_allowed",
         ),
         (
-            {"view": "resolve", "query": "checking", "include_closed": True},
-            "account_include_closed_not_allowed",
+            {"view": "resolve", "query": "checking", "include_archived": True},
+            "account_include_archived_not_allowed",
         ),
         (
             {"view": "detail", "account": "ACC001", "limit": 1},
@@ -697,7 +697,7 @@ async def test_accounts_coarse_raw_rejects_unused_arguments(
     code: str,
     mcp_db: object,
 ) -> None:
-    mcp = isolated_server(register_accounts_coarse_reads)
+    mcp = isolated_server(register_accounts_tools)
 
     await _assert_canonical_error(mcp, "accounts", arguments, code)
 
@@ -706,7 +706,7 @@ async def test_accounts_coarse_raw_rejects_unused_arguments(
     ("name", "arguments"),
     [
         ("accounts", {"view": "all"}),
-        ("accounts", {"include_closed": "false"}),
+        ("accounts", {"include_archived": "false"}),
         ("accounts", {"limit": "50"}),
         ("accounts", {"unknown": "value"}),
         ("accounts_balances", {"limit": "50"}),
@@ -719,7 +719,7 @@ async def test_accounts_coarse_tools_reject_invalid_raw_arguments(
     name: str,
     arguments: dict[str, Any],
 ) -> None:
-    mcp = isolated_server(register_accounts_coarse_reads)
+    mcp = isolated_server(register_accounts_tools)
 
     response = await call_tool_raw(mcp, name, arguments)
 
@@ -727,8 +727,8 @@ async def test_accounts_coarse_tools_reject_invalid_raw_arguments(
 
 
 async def test_investment_and_transaction_coarse_tools_render_schema_contract() -> None:
-    investments_mcp = isolated_server(register_investment_coarse_reads)
-    transactions_mcp = isolated_server(register_transaction_coarse_reads)
+    investments_mcp = isolated_server(register_investments_tools)
+    transactions_mcp = isolated_server(register_transactions_tools)
 
     investments = await listed_tool(investments_mcp, "investments")
     transactions = await listed_tool(transactions_mcp, "transactions")
@@ -781,7 +781,7 @@ async def test_transaction_coarse_transport_is_canonical_and_numeric(
             )
             """
         )
-    mcp = isolated_server(register_transaction_coarse_reads)
+    mcp = isolated_server(register_transactions_tools)
 
     response = await call_tool_raw(
         mcp,
@@ -819,7 +819,7 @@ async def test_investment_coarse_transport_variants(
 
     with get_database(read_only=False) as db:
         create_core_dim_stub_views(db)
-    mcp = isolated_server(register_investment_coarse_reads)
+    mcp = isolated_server(register_investments_tools)
 
     structured = await _assert_canonical_variant(
         mcp,
@@ -836,7 +836,7 @@ async def test_investment_coarse_transport_variants(
     [
         (
             "investments",
-            register_investment_coarse_reads,
+            register_investments_tools,
             {"view": "events"},
             "high",
             {
@@ -851,7 +851,7 @@ async def test_investment_coarse_transport_variants(
         ),
         (
             "investments",
-            register_investment_coarse_reads,
+            register_investments_tools,
             {"view": "holdings"},
             "high",
             {
@@ -874,7 +874,7 @@ async def test_investment_coarse_transport_variants(
         ),
         (
             "investments",
-            register_investment_coarse_reads,
+            register_investments_tools,
             {"view": "lots"},
             "high",
             {
@@ -889,7 +889,7 @@ async def test_investment_coarse_transport_variants(
         ),
         (
             "investments",
-            register_investment_coarse_reads,
+            register_investments_tools,
             {"view": "gains"},
             "high",
             {
@@ -904,14 +904,14 @@ async def test_investment_coarse_transport_variants(
         ),
         (
             "investments",
-            register_investment_coarse_reads,
+            register_investments_tools,
             {"view": "securities"},
             "low",
             {"aggregate", "currency", "record_id", "txn_type"},
         ),
         (
             "transactions",
-            register_transaction_coarse_reads,
+            register_transactions_tools,
             {},
             "high",
             {
@@ -963,8 +963,8 @@ async def test_investment_and_transaction_raw_errors_are_sanitized(
 
     with get_database(read_only=False) as db:
         create_core_dim_stub_views(db)
-    investments_mcp = isolated_server(register_investment_coarse_reads)
-    transactions_mcp = isolated_server(register_transaction_coarse_reads)
+    investments_mcp = isolated_server(register_investments_tools)
+    transactions_mcp = isolated_server(register_transactions_tools)
 
     investments_error = await _assert_canonical_error(
         investments_mcp,
@@ -988,14 +988,14 @@ async def test_investment_and_transaction_raw_errors_are_sanitized(
 @pytest.mark.parametrize(
     ("name", "registrar", "arguments"),
     [
-        ("investments", register_investment_coarse_reads, {"view": "portfolio"}),
-        ("investments", register_investment_coarse_reads, {"limit": "50"}),
-        ("investments", register_investment_coarse_reads, {"start": 20250101}),
-        ("investments", register_investment_coarse_reads, {"unknown": "value"}),
-        ("transactions", register_transaction_coarse_reads, {"limit": "50"}),
-        ("transactions", register_transaction_coarse_reads, {"min_amount": "-50.00"}),
-        ("transactions", register_transaction_coarse_reads, {"start": 20250101}),
-        ("transactions", register_transaction_coarse_reads, {"unknown": "value"}),
+        ("investments", register_investments_tools, {"view": "portfolio"}),
+        ("investments", register_investments_tools, {"limit": "50"}),
+        ("investments", register_investments_tools, {"start": 20250101}),
+        ("investments", register_investments_tools, {"unknown": "value"}),
+        ("transactions", register_transactions_tools, {"limit": "50"}),
+        ("transactions", register_transactions_tools, {"min_amount": "-50.00"}),
+        ("transactions", register_transactions_tools, {"start": 20250101}),
+        ("transactions", register_transactions_tools, {"unknown": "value"}),
     ],
 )
 async def test_investment_and_transaction_coarse_reject_invalid_raw_arguments(
@@ -1013,7 +1013,7 @@ async def test_investment_and_transaction_coarse_reject_invalid_raw_arguments(
 async def test_import_gsheet_privacy_coarse_render_schema_contract() -> None:
     import_mcp = isolated_server(register_import_tools)
     gsheet_mcp = isolated_server(register_gsheet_tools)
-    privacy_mcp = isolated_server(register_privacy_coarse_reads)
+    privacy_mcp = isolated_server(register_privacy_tools)
 
     import_tool = await listed_tool(import_mcp, "import_status")
     gsheet_tool = await listed_tool(gsheet_mcp, "gsheet")
@@ -1105,7 +1105,7 @@ async def test_gsheet_coarse_transport_variants() -> None:
 
 
 async def test_privacy_coarse_transport_variants(mcp_db: object) -> None:
-    mcp = isolated_server(register_privacy_coarse_reads)
+    mcp = isolated_server(register_privacy_tools)
 
     await _assert_canonical_variant(mcp, "privacy", {}, "status")
     await _assert_canonical_variant(
@@ -1124,9 +1124,9 @@ async def test_privacy_coarse_transport_variants(mcp_db: object) -> None:
         ("import_status", register_import_tools, {"unknown": "value"}),
         ("gsheet", register_gsheet_tools, {"view": "list"}),
         ("gsheet", register_gsheet_tools, {"connection_id": 123}),
-        ("privacy", register_privacy_coarse_reads, {"view": "events"}),
-        ("privacy", register_privacy_coarse_reads, {"limit": "50"}),
-        ("privacy", register_privacy_coarse_reads, {"unknown": "value"}),
+        ("privacy", register_privacy_tools, {"view": "events"}),
+        ("privacy", register_privacy_tools, {"limit": "50"}),
+        ("privacy", register_privacy_tools, {"unknown": "value"}),
     ],
 )
 async def test_import_gsheet_privacy_coarse_reject_invalid_raw_arguments(
@@ -1181,7 +1181,7 @@ async def test_import_gsheet_privacy_coarse_reject_invalid_raw_arguments(
         ),
         (
             "privacy",
-            register_privacy_coarse_reads,
+            register_privacy_tools,
             {},
             "low",
             {
@@ -1193,7 +1193,7 @@ async def test_import_gsheet_privacy_coarse_reject_invalid_raw_arguments(
         ),
         (
             "privacy",
-            register_privacy_coarse_reads,
+            register_privacy_tools,
             {"view": "log", "limit": 1},
             "low",
             {
@@ -1238,7 +1238,7 @@ async def test_import_gsheet_privacy_incompatible_errors_are_canonical(
 ) -> None:
     import_mcp = isolated_server(register_import_tools)
     gsheet_mcp = isolated_server(register_gsheet_tools)
-    privacy_mcp = isolated_server(register_privacy_coarse_reads)
+    privacy_mcp = isolated_server(register_privacy_tools)
 
     import_error = await _assert_canonical_error(
         import_mcp,

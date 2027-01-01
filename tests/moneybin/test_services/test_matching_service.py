@@ -9,6 +9,7 @@ from moneybin.errors import UserError
 from moneybin.matching.engine import MatchResult, MatchRunError
 from moneybin.services.matching_service import MatchingService
 from moneybin.tables import MATCH_DECISIONS
+from tests.moneybin.db_helpers import mock_database
 
 
 def test_run_delegates_to_transaction_matcher() -> None:
@@ -171,7 +172,7 @@ def test_uses_default_settings_when_omitted() -> None:
 
 def test_undo_delegates_to_match_decisions_repo() -> None:
     """MatchingService.undo() delegates to the repo, then restates the decisions."""
-    db = MagicMock()
+    db = mock_database()
     with (
         patch(
             "moneybin.repositories.match_decisions_repo.MatchDecisionsRepo"
@@ -192,7 +193,7 @@ def test_undo_delegates_to_match_decisions_repo() -> None:
 
 def test_undo_rolls_back_when_the_reversal_raises() -> None:
     """A refused reversal must not leave the transaction it opened dangling."""
-    db = MagicMock()
+    db = mock_database()
     with (
         patch(
             "moneybin.repositories.match_decisions_repo.MatchDecisionsRepo"

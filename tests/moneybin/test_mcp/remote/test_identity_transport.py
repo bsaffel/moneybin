@@ -26,6 +26,9 @@ from moneybin.services.remote_access.supervisor import (
     ProfileOwnershipError,
 )
 
+# This module also runs by path in a child without the tests package.
+SOCKET_ROOT = Path("/tmp").resolve()  # noqa: S108  # private TemporaryDirectory parent
+
 ISSUER = "https://node-a.tail123.ts.net:8443"
 DISCOVERY = ISSUER + "/.well-known/openid-configuration"
 JWKS = ISSUER + "/.well-known/jwks.json"
@@ -45,7 +48,7 @@ def _deployment(path: Path) -> ProfileDeployment:
 
 @pytest.fixture
 def owned_socket() -> Generator[tuple[ProfileDeployment, ProfileOwnership], None, None]:
-    with tempfile.TemporaryDirectory(prefix="mb32-id-", dir="/private/tmp") as root:
+    with tempfile.TemporaryDirectory(prefix="mb32-id-", dir=SOCKET_ROOT) as root:
         deployment = _deployment(Path(root) / "a")
         with ProfileOwnership(deployment.state_dir) as owner:
             with socket.socket(socket.AF_UNIX) as listener:
@@ -384,17 +387,13 @@ async def test_real_httpx_unix_transport_keeps_public_metadata_identity(
 ) -> None:
     monkeypatch.setenv("HTTPS_PROXY", "http://unreachable.invalid:1")
     monkeypatch.setenv("ALL_PROXY", "http://unreachable.invalid:1")
-    with tempfile.TemporaryDirectory(
-        prefix="mb32-id-real-", dir="/private/tmp"
-    ) as root:
+    with tempfile.TemporaryDirectory(prefix="mb32-id-real-", dir=SOCKET_ROOT) as root:
         await _real_socket_roundtrip(Path(root) / "a")
 
 
 def test_child_cwd_supports_darwin_long_profile_paths_without_parent_chdir() -> None:
     original_cwd = Path.cwd()
-    with tempfile.TemporaryDirectory(
-        prefix="mb32-id-long-", dir="/private/tmp"
-    ) as root:
+    with tempfile.TemporaryDirectory(prefix="mb32-id-long-", dir=SOCKET_ROOT) as root:
         state = Path(root) / ("profile-" + "a" * 100)
         state.mkdir(mode=0o700)
         assert len(os.fsencode(state / "pocket.sock")) > 103

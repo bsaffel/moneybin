@@ -10,8 +10,13 @@ from moneybin.config import get_settings
 from moneybin.database import get_database
 from moneybin.mcp._registration import register
 from moneybin.mcp.decorator import mcp_tool
-from moneybin.metrics.registry import CATEGORIZE_ASSIST_CALLS_TOTAL
-from moneybin.privacy.payloads.categorize import AssistRow, CatAssistPayload
+from moneybin.mcp.filters import (
+    AccountsFilter,
+    EndFilter,
+    LimitFilter,
+    StartFilter,
+)
+from moneybin.privacy.payloads.categorize import CatAssistPayload
 from moneybin.privacy.sensitivity import audit_log
 from moneybin.protocol.envelope import ResponseEnvelope, build_envelope
 from moneybin.services.account_service import AccountService
@@ -22,9 +27,10 @@ logger = logging.getLogger(__name__)
 
 @mcp_tool(domain="categorize")
 def transactions_categorize_assist(
-    limit: int | None = None,
-    accounts: list[str] | None = None,
-    date_range: dict[str, str] | None = None,
+    limit: LimitFilter | None = None,
+    accounts: AccountsFilter = None,
+    start: StartFilter = None,
+    end: EndFilter = None,
 ) -> ResponseEnvelope[CatAssistPayload]:
     """Return uncategorized transactions as PII-scrubbed rows for LLM categorization.
 
@@ -43,29 +49,25 @@ def transactions_categorize_assist(
     Args:
         limit: Max records to return. Defaults to assist_default_batch_size (100).
         accounts: Only transactions in these accounts, by name, handle or id.
-        date_range: Dict with "start" and "end" keys (ISO date strings).
+        start: Only transactions on or after this date.
+        end: Only transactions on or before this date.
     """
     settings = get_settings().categorization
     effective_limit = limit if limit is not None else settings.assist_default_batch_size
-
-    date_tuple = None
-    if date_range:
-        if "start" not in date_range or "end" not in date_range:
-            raise ValueError(
-                "date_range must include both 'start' and 'end' keys "
-                "(ISO date strings)."
-            )
-        date_tuple = (date_range["start"], date_range["end"])
 
     with get_database(read_only=True) as db:
         svc = CategorizationService(db)
         resolver = AccountService(db)
         account_ids = [resolver.resolve_account(a) for a in accounts or []] or None
-        redacted = svc.categorize_assist(
-            limit=effective_limit, account_filter=account_ids, date_range=date_tuple
+        redacted = svc.assist.categorize_assist(
+            limit=effective_limit,
+            account_filter=account_ids,
+            date_from=start,
+            date_to=end,
         )
-
-    CATEGORIZE_ASSIST_CALLS_TOTAL.labels(surface="mcp").inc()
+        total = svc.assist.count_assistable(
+            account_filter=account_ids, date_from=start, date_to=end
+        )
 
     audit_log(
         tool="transactions_categorize_assist",
@@ -76,24 +78,7 @@ def transactions_categorize_assist(
         },
     )
 
-    payload = CatAssistPayload(
-        transactions=[
-            AssistRow(
-                transaction_id=r.transaction_id,
-                description_scrubbed=r.description_scrubbed,
-                memo_scrubbed=r.memo_scrubbed,
-                source_type=r.source_type,
-                transaction_type=r.transaction_type,
-                check_number=r.check_number,
-                is_transfer=r.is_transfer,
-                possible_transfer=r.possible_transfer,
-                transfer_pair_id=r.transfer_pair_id,
-                payment_channel=r.payment_channel,
-                amount_sign=r.amount_sign,
-            )
-            for r in redacted
-        ]
-    )
+    payload = CatAssistPayload(transactions=redacted)
     possible = sum(r.possible_transfer for r in redacted)
     possible_transfers = (
         [
@@ -103,12 +88,23 @@ def transactions_categorize_assist(
         if possible
         else []
     )
+    remaining = (
+        [
+            f"This is {len(redacted)} of {total} transactions; commit these, "
+            "then call again for more"
+        ]
+        if total > len(redacted)
+        else []
+    )
     return build_envelope(
         data=payload,
+        total_count=total,
+        returned_count=len(redacted),
         actions=[
             "Propose (category, subcategory, canonical_merchant_name) per item",
             *possible_transfers,
             "Use transactions_categorize_commit to commit user-accepted proposals",
+            *remaining,
             "Scrubbing: description + memo have embedded PII masked, merchant text preserved; structural fields exposed for matcher and LLM signal",
         ],
     )

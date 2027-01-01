@@ -28,6 +28,14 @@ from decimal import Decimal
 
 import typer
 
+from moneybin.cli.filters import (
+    account_option,
+    from_option,
+    parse_date_range,
+    required_account_option,
+    security_option,
+    to_option,
+)
 from moneybin.cli.output import (
     OutputFormat,
     applied_rates_note,
@@ -56,19 +64,16 @@ from moneybin.cli.utils import (
 )
 from moneybin.database import get_database
 from moneybin.privacy.payloads.investments import (
+    InvestmentEventRow,
     InvestmentEventsPayload,
+    InvestmentGainRow,
     InvestmentGainsPayload,
+    InvestmentHoldingRow,
     InvestmentHoldingsPayload,
     InvestmentRecordPayload,
 )
 from moneybin.protocol.envelope import build_envelope
-from moneybin.services.investment_service import (
-    EventRow,
-    HoldingRow,
-    InvestmentService,
-    RealizedGainRow,
-    security_label,
-)
+from moneybin.services.investment_service import InvestmentService, security_label
 
 from . import lots, matches, prices, securities
 from ._reconciliation import with_reconciliation_column
@@ -96,7 +101,7 @@ def _optional_decimal(value: str | None, flag: str) -> Decimal | None:
 
 @app.command("add")
 def investments_add(
-    account: str = typer.Option(..., "--account", help="Account name, handle or id"),
+    account: str = required_account_option,
     type_: str = typer.Option(
         ...,
         "--type",
@@ -107,11 +112,7 @@ def investments_add(
         ),
     ),
     date_str: str = typer.Option(..., "--date", help="Trade date YYYY-MM-DD"),
-    security: str | None = typer.Option(
-        None,
-        "--security",
-        help="Ticker, CUSIP, ISIN, or catalog name (resolved to a security_id)",
-    ),
+    security: str | None = security_option,
     quantity: str | None = typer.Option(
         None, "--quantity", help="Signed share/unit quantity"
     ),
@@ -194,7 +195,7 @@ def investments_add(
         typer.echo(f"{policy.symbols.success} Recorded {txn_id}")
 
 
-_EVENTS_COLUMNS: tuple[tuple[str, Callable[[EventRow], object]], ...] = (
+_EVENTS_COLUMNS: tuple[tuple[str, Callable[[InvestmentEventRow], object]], ...] = (
     ("date", lambda r: r.trade_date),
     ("type", lambda r: r.type),
     (
@@ -235,19 +236,11 @@ _EVENTS_OPTIONAL = ("security id",)
 
 @app.command("list")
 def investments_list(
-    account: str | None = typer.Option(
-        None, "--account", help="Account name, handle or id"
-    ),
-    security: str | None = typer.Option(
-        None, "--security", help="Ticker, CUSIP, ISIN, or catalog name"
-    ),
+    account: str | None = account_option,
+    security: str | None = security_option,
     type_: str | None = typer.Option(None, "--type", help="Filter by event type"),
-    from_: str | None = typer.Option(
-        None, "--from", help="Start trade date YYYY-MM-DD (inclusive)"
-    ),
-    to: str | None = typer.Option(
-        None, "--to", help="End trade date YYYY-MM-DD (inclusive)"
-    ),
+    from_: str | None = from_option,
+    to: str | None = to_option,
     output: OutputFormat = output_option,
     quiet: bool = quiet_option,  # list has no informational chatter; only data
     wide: bool = wide_option,
@@ -262,8 +255,7 @@ def investments_list(
     with handle_cli_errors(
         cli_actor="investments_list", payload_type=InvestmentEventsPayload
     ):
-        date_from = _optional_date(from_, "--from")
-        date_to = _optional_date(to, "--to")
+        date_from, date_to = parse_date_range(from_, to)
         with get_database(read_only=True) as db:
             result = InvestmentService(db).list_events(
                 account_ref=account,
@@ -276,7 +268,7 @@ def investments_list(
     # (HIGH) fields; render_or_json derives the tier from the typed
     # payload's Annotated metadata — identical to the MCP tool.
     render_or_json(
-        build_envelope(data=InvestmentEventsPayload.from_result(result)),
+        build_envelope(data=result),
         output,
         cli_actor="investments_list",
     )
@@ -325,7 +317,7 @@ def investments_list(
 # Positions: holdings, gains
 # ---------------------------------------------------------------------------
 
-_HOLDINGS_COLUMNS: tuple[tuple[str, Callable[[HoldingRow], object]], ...] = (
+_HOLDINGS_COLUMNS: tuple[tuple[str, Callable[[InvestmentHoldingRow], object]], ...] = (
     (
         "security",
         lambda r: security_label(
@@ -400,9 +392,8 @@ carries it and a reader rarely needs it beside a ticker.
 
 @app.command("holdings")
 def investments_holdings(
-    account: str | None = typer.Option(
-        None, "--account", help="Account name, handle or id"
-    ),
+    account: str | None = account_option,
+    security: str | None = security_option,
     output: OutputFormat = output_option,
     quiet: bool = quiet_option,
     wide: bool = wide_option,
@@ -435,7 +426,9 @@ def investments_holdings(
         cli_actor="investments_holdings", payload_type=InvestmentHoldingsPayload
     ):
         with get_database(read_only=True) as db:
-            result = InvestmentService(db).holdings(account_ref=account)
+            result = InvestmentService(db).holdings(
+                account_ref=account, security_ref=security
+            )
     # No explicit sensitivity: InvestmentHoldingsPayload carries BALANCE
     # (HIGH) fields; render_or_json derives the tier from the typed
     # payload's Annotated metadata — identical to the MCP tool.
@@ -539,7 +532,7 @@ def investments_holdings(
                         [("Holdings", "No positions match this scope.")],
                         title=(
                             "Try: moneybin investments holdings"
-                            if account
+                            if account or security
                             else "Try: moneybin accounts list"
                         ),
                     )
@@ -552,7 +545,7 @@ def investments_holdings(
         )
 
 
-_GAINS_COLUMNS: tuple[tuple[str, Callable[[RealizedGainRow], object]], ...] = (
+_GAINS_COLUMNS: tuple[tuple[str, Callable[[InvestmentGainRow], object]], ...] = (
     ("disposed", lambda r: r.disposal_date),
     (
         "security",
@@ -608,18 +601,10 @@ survives either way, ungated on stderr. The id goes first, as in `holdings`.
 
 @app.command("gains")
 def investments_gains(
-    account: str | None = typer.Option(
-        None, "--account", help="Account name, handle or id"
-    ),
-    security: str | None = typer.Option(
-        None, "--security", help="Ticker, CUSIP, ISIN, or catalog name"
-    ),
-    from_: str | None = typer.Option(
-        None, "--from", help="Start disposal date YYYY-MM-DD (inclusive)"
-    ),
-    to: str | None = typer.Option(
-        None, "--to", help="End disposal date YYYY-MM-DD (inclusive)"
-    ),
+    account: str | None = account_option,
+    security: str | None = security_option,
+    from_: str | None = from_option,
+    to: str | None = to_option,
     term: str | None = typer.Option(
         None, "--term", help="Filter by holding term: short or long"
     ),
@@ -652,8 +637,7 @@ def investments_gains(
     with handle_cli_errors(
         cli_actor="investments_gains", payload_type=InvestmentGainsPayload
     ):
-        date_from = _optional_date(from_, "--from")
-        date_to = _optional_date(to, "--to")
+        date_from, date_to = parse_date_range(from_, to)
         with get_database(read_only=True) as db:
             result = InvestmentService(db).gains(
                 account_ref=account,

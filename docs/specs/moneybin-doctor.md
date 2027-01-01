@@ -28,9 +28,14 @@ Row-level invariants are defined as SQLMesh standalone named audits in `src/mone
 
 The runner accepts one file form only: an `AUDIT (...)` header that declares exactly `name` and `standalone TRUE`, then one `SELECT` with no SQLMesh macro or Jinja template. Any other file, or a name declared twice, raises `AuditDefinitionError` and stops the doctor run, because the files ship with MoneyBin and a broken one is a broken build. An audit whose query fails against the database is reported `skipped` on its own line and does not stop the others.
 
-Two additional checks that don't fit the "return violation rows" model (percentage thresholds, cross-layer counts) live as direct SQL in `DoctorService`.
+Checks that don't fit the "return violation rows" model (percentage thresholds, cross-layer counts) live as direct SQL in `DoctorService`.
 
-Adding a new invariant in the future: add a `.sql` file to `src/moneybin/sqlmesh/audits/` — `DoctorService` picks it up automatically with no Python changes.
+Adding an invariant:
+
+- A rule about the warehouse models is a `.sql` file in `src/moneybin/sqlmesh/audits/`; `DoctorService` picks it up with no Python changes.
+- A rule that is one query returning the offending rows, but needs a fixed message, a `warn` status, or relations that may not exist yet, is a `RowCheck` entry in `src/moneybin/services/doctor_checks.py`. The `app_*` foreign-key and bounds checks and most investment checks are entries there.
+- Audit coverage needs no entry. `DoctorService` checks the table of every repository class, using the `watermark_columns` and `target_id_columns` the class declares.
+- Anything else, such as a percentage threshold or several queries, is a method on `DoctorService`.
 
 ### Connection model
 
@@ -68,11 +73,6 @@ direct ID targeting. A pass means no known local gap, not proof of all provider
 history or agreement with a bank statement.
 Cash-flow and spending reports point here when relevant known incompleteness
 affects their totals; the reports do not repeat these diagnostic details.
-
-**`account_ids_issued`** — Warns when a stored account id was not issued by
-MoneyBin and may be an account number, and names `db reissue-account-ids`.
-Detail holds counts only; `affected_ids` stays empty because the id is the
-sensitive value.
 
 **`sync_health`** — Reads the configured broker's connection listing using the
 existing profile identity and session. It never creates an identity, launches
@@ -115,26 +115,17 @@ Remedy: `moneybin accounts links run` raises a proposal for existing accounts, `
 
 **The remedy is not guaranteed to reach this check's pairs.** `AccountLinksService.run()` delegates to `AccountResolver.propose_existing()`, which searches institution+last-four and fuzzy name only — never the transaction-overlap signal this invariant measures. A pair flagged here was flagged *because* identity resolution failed to bind it, so `run()` can legitimately write zero decisions and leave `pending` empty. Closing that gap — materializing a detected overlap pair as a review decision, or accepting two account ids directly — is tracked as follow-up work, not shipped here.
 
-**`unproposed_cross_source_duplicates`** — Two sources co-resident in one account that the matcher has never considered. `warn` when a cross-source pair matches on amount and date and no live `app.match_decisions` edge explains the matcher's silence about it; `pass` otherwise; `skipped` before the first transform. Reported once per account, with the pair count.
+**`unproposed_cross_source_duplicates`** — Two sources co-resident in one account that the matcher has never considered. `warn` when a match pass run now would propose or merge at least one cross-source pair; `pass` otherwise; `skipped` before the first transform. Reported once per account, with the pair count.
 
 This is the state `duplicate_account_overlap` leaves behind. That check sees the split while it is still two accounts and stops applying the instant the link is accepted — which is exactly when the rows become co-resident and matchable. `dedup_reconciliation` never applied: its `raw_total - core_count == dedup_absorbed` identity balances whether or not a duplicate was ever *proposed*, so a pair nobody looked at moves both sides together. On 2026-08-08 both checks were green across 377 silently duplicated rows.
 
-A pair qualifies when it is one the matcher's own blocking join would have produced — same `account_id`, exact amount (sign included), within `matching.date_window_days`, neither side `manual`, compatible `currency_code` — and none of the three suppressions below applies. Each mirrors one reason the matcher is legitimately silent; together they are what makes the remaining silence diagnostic.
+The matcher decides which pairs count. `TransactionMatcher.plan_dedup()` returns the decisions a match pass would write and writes nothing; `run()` persists the same plan. This check reports the cross-source part of it, one count per account, and holds no matching rule of its own. Three things follow:
 
-| Suppression | Grain | Mirrors |
-|---|---|---|
-| `source_type` **or** `source_origin` differs on the two sides | pair | The Tier 3 blocking test in `scoring.py::_get_candidates`, verbatim. Within-source pairs are Tier 2b's, and Tier 2b declines by writing no row at all (`engine._classify_pair` returns `None`), so silence there is the normal resting state. `source_type` alone would exclude two CSV bank integrations and two Plaid connections, which the matcher does treat as cross-source |
-| The two rows are already in one component | component | `assign_components` skips an edge on `find(a) == find(b)`. Components are the transitive closure of `accepted`/`pending` dedup edges, keyed on the matcher's own `NodeKey` — `(source_type, source_transaction_id)` scoped per account (`assignment.py::_node_a`); a row in no component is a component of one |
-| The two components already hold a row from one `(source_type, source_origin, source_file)` | component | `assign_components`' cardinality guard. Two rows of a single import file are distinct transactions by construction, so an edge joining their components is refused. Without this the check warns about pairs no refresh can clear, since the remedy it recommends is the pass that re-drops them |
-| The exact pair was `rejected` | pair | The matcher excludes only the exact rejected pair, so a row rejected against one partner stays a live candidate against every other. Node grain here would hide a genuinely unproposed pair behind an unrelated rejection |
+- **The count is exact.** Three copies of one transaction take two links to join, so they count as two.
+- **A match pass clears the warning.** Whatever the pass writes stops being planned, and whatever it will never write was never counted.
+- **A wrong matcher rule is not caught here.** If the matcher wrongly skips a pair, this check is silent about it too. It detects that matching has not run, not that matching is wrong.
 
-Two grains, deliberately. `accepted`/`pending` rows are union-find seeds and read at component grain; `rejected` rows are not seeds and read at pair grain. `reversed` rows suppress nothing — the decision was undone. `match_type = 'dedup'` throughout: Tier 4 transfers are cross-account and never run through the blocking join this mirrors.
-
-The two grains also key differently, because the matcher does. Components use `NodeKey`, which has no `source_origin`: two rows alike on `(source_type, source_transaction_id)` under one account are a *single* node to the matcher, so `find(a) == find(b)` holds and `assign_components` drops the candidate without writing anything. Splitting that node on origin would warn about a pair no refresh can clear. Rejected pairs drop origin for the same reason: `get_rejected_pairs` selects it (`matching/persistence.py:192-194`), but `scoring.py` discards it when building the tuple it actually tests (`matching/scoring.py:399-414,441`), so the matcher skips a rejected pair whatever origin the rows now carry. Requiring origin here would warn about a pair the recommended refresh cannot clear — the identical failure, one grain over.
-
-The `account_id` scoping is load-bearing in both. A source-native id is unique only within its account (`identifiers.md`), so an un-namespaced FITID reused by a second account would otherwise mark a row "already decided" and suppress the warning — most likely on two accounts at one institution, which is exactly the pair an account-link merge just joined.
-
-**The component mirror is close, not exact.** `assign_components` registers physical sources only for the nodes appearing in a given run's candidate list, and that per-run state is never persisted. The SQL rebuilds it from the same list: the endpoints of the blocking join's pairs, minus the rejected ones. Both exclusions carry weight. A seed-only member of a component contributes no `source_file`; neither does a pair the user dismissed, because `scoring.py` skips a rejected pair before `assign_components` ever sees it, which makes both of its endpoints seed-only too. Nothing else narrows the list — both dedup tiers pass `excluded_ids=None` and no score cutoff applies — so every surviving pair registers on both sides. What is left approximate is the rejected-pair key itself: this check compares `source_origin` alongside source type and id where the matcher's key compares type and id alone, so a decision whose recorded origin no longer matches its row's diverges. Getting an exclusion wrong is not a cosmetic mismatch — a source registered here that the matcher would not register is silence about an unproposed duplicate, the exact failure this check exists to remove.
+Within-source links in the plan are not reported. When one would join the two rows of a cross-source pair first, the pair is not reported either: the match pass writes the within-source link and leaves nothing cross-source to propose.
 
 `warn`, never `fail` — equal amounts days apart can be two real charges, and only a match pass can tell. A user-rejected pair keeps its row, so dismissing a proposal silences this permanently rather than nagging.
 
@@ -148,8 +139,8 @@ Remedy: `moneybin refresh --step match --step transform` proposes the pairs and 
 
 | Name | What it checks |
 |---|---|
-| `net_worth_unanchored_accounts` | `fail`. Accounts with a NULL `balance` and `in_net_worth` TRUE on the latest date of `core.fct_balances_daily` on which any account counts toward net worth — the date an unranged `reports.net_worth` read lands on: they count toward net worth on that date and hold value (a transaction, a trade, or a broker-reported position), but have no balance observation. Each one makes `reports.net_worth`'s total NULL. `affected_ids` are masked `account:<id>` entries. Sets the `moneybin_net_worth_unanchored_accounts` gauge. Clears after a rebuild (`moneybin refresh --step transform`, the command the remedy names — the same one the `accounts balance assert` receipt prints) once a balance is recorded, the account is excluded, or it is archived before a later date on which another account still counts. |
-| `net_worth_stale_balance` | `warn`. Accounts with `in_net_worth` TRUE and a known balance on that same latest counting date whose most recent observed balance is more than `doctor.balance_staleness_threshold_days` (default 30) days before today. Compares each account's own latest observed row, never a shared date. Warns only: the balance still counts toward the total. `affected_ids` are masked `account:<id>` entries. Sets the `moneybin_net_worth_stale_balance_accounts` gauge. |
+| `net_worth_unanchored_accounts` | `fail`. Accounts with a NULL `balance` and `in_net_worth` TRUE on the latest date of `core.fct_balances_daily` on which any account counts toward net worth — the date an unranged `reports.net_worth` read lands on: they count toward net worth on that date and hold value (a transaction, a trade, or a broker-reported position), but have no balance observation. Each one makes `reports.net_worth`'s total NULL. `account_ids` lists them. Sets the `moneybin_net_worth_unanchored_accounts` gauge. Clears after a rebuild (`moneybin refresh --step transform`, the command the remedy names — the same one the `accounts balance assert` receipt prints) once a balance is recorded, the account is excluded, or it is archived before a later date on which another account still counts. |
+| `net_worth_stale_balance` | `warn`. Accounts with `in_net_worth` TRUE and a known balance on that same latest counting date whose most recent observed balance is more than `doctor.balance_staleness_threshold_days` (default 30) days before today. Compares each account's own latest observed row, never a shared date. Warns only: the balance still counts toward the total. `account_ids` lists them. Sets the `moneybin_net_worth_stale_balance_accounts` gauge. |
 
 See [`net-worth-guard-on-daily-balances.md`](net-worth-guard-on-daily-balances.md) Requirement 7 for the derivation of both checks.
 
@@ -311,7 +302,8 @@ class InvariantResult:
     name: str
     status: Literal["pass", "fail", "warn", "skipped"]
     detail: str | None  # human-readable description; None on pass
-    affected_ids: list[str]  # populated only when verbose=True; empty otherwise
+    affected_ids: list[str]  # never holds an account id
+    account_ids: list[str]  # masked over MCP; readable in the local CLI
 
 
 @dataclass(frozen=True)
@@ -371,7 +363,11 @@ With `--verbose`, affected IDs appear under each failing line:
 }
 ```
 
-`affected_ids` is always `[]` unless `--verbose` is also passed.
+The SQLMesh audits fill `affected_ids` only when `--verbose` is also passed.
+
+An account id goes in `account_ids`, because on an older profile it can be a
+source's account number. A check about positions or account pairs puts the
+security, reason or overlap in `affected_ids`, in the same order.
 
 ## MCP Interface
 
@@ -379,7 +375,7 @@ With `--verbose`, affected IDs appear under each failing line:
 section of the standard system-status contract in `src/moneybin/mcp/tools/system.py`.
 
 ```python
-async def system_status_coarse(
+async def system_status(
     sections: list[Literal["overview", "doctor", "categorization"]] | None = None,
     detail: Literal["summary", "full"] = "summary",
 ) -> ResponseEnvelope:
