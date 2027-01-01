@@ -429,7 +429,7 @@ _Avoid_: first public release, quiet release, alpha, preview
 
 **Early Access**:
 The feature-complete release. Its primary goal is to make MoneyBin the default
-backend for finance apps people build; it also adds simple budgets, recurring
+backend for finance apps people build. It also adds simple budgets, recurring
 bills, the minimal browser surface and MoneyBin-hosted sync. Public contracts
 freeze here.
 _Avoid_: EA without first spelling it out, hosted launch, v1

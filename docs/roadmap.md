@@ -57,7 +57,7 @@ M0 is closed; M1, M2, and M3 are open.
 Three releases cut across those gates:
 
 - **Public Beta** — installable, guided CLI setup, self-hosted sync and authenticated self-hosted remote MCP.
-- **Early Access** — feature-complete; makes MoneyBin the default backend for finance apps people build, and adds simple budgets, recurring bills, the minimal browser surface and MoneyBin-hosted sync.
+- **Early Access** — feature-complete; makes MoneyBin the default backend for finance apps people build. It also adds simple budgets, recurring bills, the minimal browser surface and MoneyBin-hosted sync.
 - **General Availability** — v1, publicized.
 
 [Release stages](#release-stages) has the bar for each.
