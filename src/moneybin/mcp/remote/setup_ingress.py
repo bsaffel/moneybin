@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import importlib
-from collections.abc import AsyncGenerator, Callable
+import json
+import re
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,9 +15,13 @@ from typing import Any, Protocol, cast
 from pydantic import SecretStr
 
 from moneybin.mcp.remote.ingress import TailscaleIngress
-from moneybin.mcp.remote.ingress_status import _read  # pyright: ignore[reportPrivateUsage]  # same bounded CLI status reader
+from moneybin.mcp.remote.ingress_status import (
+    _read,  # pyright: ignore[reportPrivateUsage]  # same bounded CLI status reader
+    run_profile_cli,
+)
 from moneybin.mcp.remote.node_state import verify_saved_node_state
 from moneybin.mcp.remote.processes import OwnedProcess
+from moneybin.services.remote_access.control import _unique_object  # pyright: ignore[reportPrivateUsage]  # reject ambiguous login destinations
 from moneybin.services.remote_access.control_client import _finish  # pyright: ignore[reportPrivateUsage]  # wait for cleanup through cancellation
 from moneybin.services.remote_access.models import ProfileDeployment
 from moneybin.services.remote_access.supervisor import ProfileOwnership
@@ -144,6 +150,96 @@ def open_passkey(link: SecretStr) -> bool:
         link.get_secret_value()
     )
     return bool(url and workspace.openURL_(url))
+
+
+async def _enroll_output(stream: asyncio.StreamReader, browser: Browser) -> None:
+    # The pinned CLI writes successive indented JSON objects while waiting for
+    # browser sign-in. Never wait for process exit before opening the login.
+    pending = bytearray()
+    remaining = 65536
+    opened = False
+    running = False
+    while line := await stream.readline():
+        remaining -= len(line)
+        if remaining < 0:
+            raise ValueError
+        pending.extend(line)
+        if not line.rstrip().endswith(b"}"):
+            continue
+        value: object = json.loads(pending, object_pairs_hook=_unique_object)
+        pending.clear()
+        if not isinstance(value, dict) or running:
+            raise ValueError
+        event = cast(dict[str, object], value)
+        if event.get("Error"):
+            raise ValueError
+        running = event.get("BackendState") == "Running"
+        destination = event.get("AuthURL")
+        if destination:
+            if (
+                opened
+                or running
+                or not isinstance(destination, str)
+                or not re.fullmatch(
+                    r"https://login\.tailscale\.com/a/[a-zA-Z0-9_-]+", destination
+                )
+                or not browser(SecretStr(destination))
+            ):
+                raise ValueError
+            opened = True
+    if pending.strip() or not running:
+        raise ValueError
+
+
+async def _ordinary_command(argv: tuple[str, ...], cwd: Path, browser: Browser) -> None:
+    enroll = argv[2] == "up"
+    command = (*argv, "--json") if enroll else argv
+
+    async def consume(stream: asyncio.StreamReader) -> None:
+        if enroll:
+            await _enroll_output(stream, browser)
+        elif await stream.read(1):
+            raise ValueError
+
+    await run_profile_cli(command, cwd, consume)
+
+
+def trusted_setup_session(
+    administer: Callable[[tuple[str, ...], Path], Awaitable[bool]],
+    browser: Browser = open_passkey,
+) -> NodeSession:
+    """Run pinned ordinary commands and require host execution for forwarding.
+
+    The trusted host must execute the exact argv in cwd after owner authorization,
+    reap it even on cancellation, and return True only for a successful exit.
+    No browser-supplied command, shell string or reusable privilege is accepted.
+    """
+    from moneybin.mcp.remote import native_session
+
+    async def execute(argv: tuple[str, ...], cwd: Path, *, administrator: bool) -> None:
+        try:
+            if Path(argv[0]) != native_session.verified_companion("tailscale"):
+                raise ValueError
+            if administrator:
+                if await administer(argv, cwd) is not True:
+                    raise ValueError
+            else:
+                await _ordinary_command(argv, cwd, browser)
+        except Exception:
+            raise RuntimeError("Profile network setup did not complete.") from None
+
+    @asynccontextmanager
+    async def session(
+        owner: ProfileOwnership, ingress: TailscaleIngress
+    ) -> AsyncGenerator[SetupNode]:
+        if ingress.cli_path != native_session.verified_companion(
+            "tailscale"
+        ) or ingress.daemon_path != native_session.verified_companion("tailscaled"):
+            raise ValueError
+        async with native_node_session(execute)(owner, ingress) as node:
+            yield node
+
+    return session
 
 
 async def check_node(

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from contextlib import AbstractContextManager, asynccontextmanager
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
@@ -56,6 +56,7 @@ from moneybin.services.remote_access.identity_setup import (
     EnrollmentLauncher,
     IdentitySetupError,
     IdentitySetupReceipt,
+    PreparedIdentitySetup,
     VerifiedOwnerEnrollment,
     create_identity_setup,
     pocket_bootstrap,
@@ -187,7 +188,7 @@ class PrivateSetup:
             raise ValueError
 
     async def prepare_node(self, session: NodeSession) -> str:
-        """Enroll a fresh profile node. Only the trusted caller retains its ID."""
+        """Record verified enrollment before returning so setup can resume after exit."""
         try:
             async with async_profile_config_transaction(self.directory) as transaction:
                 if transaction.read() != self._original:
@@ -202,9 +203,40 @@ class PrivateSetup:
                     if transaction.read() != self._original:
                         raise ValueError
                     self._candidate()
-                    return node_id
+                # The daemon and its socket must be gone before opening a journal.
+                # Keep the configuration transaction and recheck the saved node
+                # under the new ownership before writing any identity state.
+                with self._new_identity(node_id) as (owner, prepared):
+                    prepare_enrolled_identity(
+                        prepared,
+                        owner,
+                        verified_recipe(owner, self.bootstrap),
+                        self.store,
+                        new_node_id=node_id,
+                    )
+                return node_id
         except Exception:
             raise IdentitySetupError(_ERROR) from None
+
+    def _new_identity(
+        self, node_id: str
+    ) -> AbstractContextManager[tuple[ProfileOwnership, PreparedIdentitySetup]]:
+        def preflight(owner: ProfileOwnership) -> None:
+            self._require_unused_store()
+            ingress = verified_recipe(owner, self.bootstrap).ingress
+            verify_saved_node_state(
+                ingress.node,
+                owner,
+                expected_node_id=node_id,
+                expected_config=ingress.expected_private_bootstrap_config(),
+            )
+
+        return create_identity_setup(
+            bootstrap=self.bootstrap,
+            owner_id=self.owner_spec.owner_id,
+            client_id=self.client_id,
+            preflight=preflight,
+        )
 
     async def provision(self, *, new_node_id: str | None = None) -> None:
         """Configure the private provider or resume its journal without publication."""
@@ -214,27 +246,29 @@ class PrivateSetup:
                     raise ValueError
                 _, config = self._candidate()
 
-                def preflight(owner: ProfileOwnership) -> None:
-                    self._require_unused_store()
-                    ingress = verified_recipe(owner, self.bootstrap).ingress
-                    verify_saved_node_state(
-                        ingress.node,
-                        owner,
-                        expected_node_id=new_node_id,
-                        expected_config=ingress.expected_private_bootstrap_config(),
-                    )
-
+                fresh = False
+                if new_node_id is not None:
+                    try:
+                        self.store.get_remote_key(
+                            REMOTE_MCP_ENROLLMENT, profile=self.bootstrap.profile_id
+                        )
+                    except SecretUnavailableError:
+                        raise
+                    except SecretNotFoundError:
+                        fresh = True
                 lifetime = (
-                    create_identity_setup(
-                        bootstrap=self.bootstrap,
-                        owner_id=self.owner_spec.owner_id,
-                        client_id=self.client_id,
-                        preflight=preflight,
-                    )
-                    if new_node_id is not None
+                    self._new_identity(new_node_id)
+                    if fresh and new_node_id is not None
                     else resume_identity_setup(bootstrap=self.bootstrap)
                 )
                 with lifetime as (owner, prepared):
+                    if not fresh and new_node_id is not None:
+                        prepared.journal.require_unprovisioned(owner)
+                        if (
+                            load_enrollment(self.store, prepared.journal).node_id
+                            != new_node_id
+                        ):
+                            raise ValueError
                     await provision_enrolled_identity(
                         prepared,
                         owner,
@@ -242,7 +276,7 @@ class PrivateSetup:
                         store=self.store,
                         owner_spec=self.owner_spec,
                         config=config,
-                        new_node_id=new_node_id,
+                        new_node_id=new_node_id if fresh else None,
                         startup_timeout=STARTUP_TIMEOUT_SECONDS,
                     )
         except _FAILURES:
