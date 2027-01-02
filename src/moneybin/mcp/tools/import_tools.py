@@ -837,10 +837,9 @@ def _import_batch(
                     transforms_error = refresh_result.error
                     transforms_duration = refresh_result.duration_seconds
         except ImportConfirmationRequiredError as e:
-            # Match the multi-file path's shape: a confirmation-required
-            # outcome on a single file lands as one entry in batch.per_file
-            # with status="confirmation_required" and the proposal in
-            # confirmation_payload. Callers parse data.files[i].status
+            # Match the multi-file path's shape: a single file that stopped to
+            # ask lands as one entry in batch.per_file with the proposal in
+            # confirmation_payload. Callers parse data.files[i].outcome
             # regardless of path count.
             batch = BatchImportResult(
                 per_file=[confirmation_file_result(file_path, e)],
@@ -862,8 +861,8 @@ def _import_batch(
             if loaded is not None:
                 # The rows landed, so only the refresh after them raised: keep
                 # the import_id for import_revert and report what the import
-                # log records. status stays "failed" because the operation did
-                # not complete end to end. An unclassified error here is a
+                # log records. `error` stays set because the operation did not
+                # complete end to end. An unclassified error here is a
                 # refresh failure, not the parse error `mark_total_failure`
                 # would otherwise report.
                 landed = imported_file_result(file_path, loaded)
@@ -913,9 +912,7 @@ def _import_batch(
     files = [
         ImportPerFileRow(
             path=r.path,
-            status=r.status,
             source_type=r.source_type,
-            rows_loaded=r.rows_loaded,
             import_id=r.import_id,
             error=r.error,
             error_code=r.error_code,
@@ -1021,10 +1018,7 @@ def _import_batch(
 
     envelope = build_envelope(
         data=ImportFilesPayload(
-            imported_count=batch.imported_count,
-            failed_count=batch.failed_count,
             total_count=batch.total_count,
-            already_imported_count=batch.already_imported_count,
             transforms_applied=batch.transforms_applied,
             transforms_duration_seconds=batch.transforms_duration_seconds,
             transforms_error=batch.transforms_error,
@@ -2545,7 +2539,6 @@ def _run_import_confirm_attempt(
                         kind="pdf_bridge_invalid",
                         preview_id=preview_id,
                         **outcome_fields("needs_help"),
-                        status="invalid",
                         reject_reason=rejected.reject_reason,
                         expected_row_count=rejected.expected_row_count,
                         actual_row_count=rejected.actual_row_count,
@@ -2565,7 +2558,7 @@ def _run_import_confirm_attempt(
             raise
         source_type = "pdf" if channel == "pdf" else "tabular"
         if bridge_result is not None:
-            committed_rows = bridge_result.rows_loaded
+            committed_rows = bridge_result.row_count
         elif result is not None:
             committed_rows = result.transactions
         else:
@@ -2916,9 +2909,8 @@ async def import_confirm(
     if bridge_result is None and result is None:
         raise RuntimeError("confirmed import produced no channel result")
     if bridge_result is not None:
-        rows_loaded = bridge_result.rows_loaded
         merged_mapping: dict[str, str] = {}
-        saved = outcome_fields("imported", rows_loaded)
+        saved = outcome_fields("imported", bridge_result.row_count)
     else:
         if result is None:
             raise RuntimeError("tabular import produced no result")
@@ -2928,7 +2920,6 @@ async def import_confirm(
             landed = imported_file_result(str(path), result)
             _explain_error(empty, landed.diagnosis, landed.choices)
             raise
-        rows_loaded = result.transactions
         merged_mapping = dict(result.field_mapping or {})
         saved = outcome_fields(result.outcome or "needs_help", result.row_count)
     loaded = bridge_result.import_result if bridge_result is not None else result
@@ -2964,7 +2955,6 @@ async def import_confirm(
             preview_id=preview_id,
             **saved,
             import_id=import_id,
-            rows_loaded=rows_loaded,
             merged_mapping=merged_mapping,
             format_name=bridge_result.format_name,
             accounts_created=created,
@@ -2979,7 +2969,6 @@ async def import_confirm(
             preview_id=preview_id,
             **saved,
             import_id=import_id,
-            rows_loaded=rows_loaded,
             format_name=result.pdf_format_name,
             accounts_created=created,
             **_retried_fields(finished),
@@ -2991,7 +2980,6 @@ async def import_confirm(
             preview_id=preview_id,
             **saved,
             import_id=import_id,
-            rows_loaded=rows_loaded,
             merged_mapping=merged_mapping,
             accounts_created=created,
             **refresh_fields,
@@ -3056,8 +3044,6 @@ async def import_confirm(
 
 def _ai_help_request(row: ImportPerFileRow) -> ImportConfirmationAIAssistance | None:
     """The AI help this file is waiting for consent to use, if any."""
-    if row.status != "confirmation_required":
-        return None
     return (row.confirmation_payload or {}).get("ai_assistance") or None
 
 
@@ -3223,8 +3209,7 @@ async def import_files(
         actions.insert(0, f"{unread} file(s) need help. {ask}")
     pending_accounts: dict[str, dict[str, str]] = {}
     for row in response.data.files:
-        if row.status == "confirmation_required":
-            payload = row.confirmation_payload or {}
+        if (payload := row.confirmation_payload) is not None:
             if payload.get("ai_assistance"):
                 # The consent request's own actions already name the next call.
                 continue

@@ -1284,9 +1284,9 @@ class TestDeclaredDateFormatConfirmConverges:
         payload = json.loads(result.output)
 
         for _ in range(max_rounds):
-            if payload["data"]["status"] == "ok":
+            if payload["data"].get("status") == "ok":  # a preview that reads
                 return
-            assert payload["data"]["status"] == "confirmation_required", payload
+            assert payload["data"]["outcome"] == "needs_decision", payload
             self._run_printed_preview_commands(
                 payload["actions"],
                 csv_file,
@@ -1307,7 +1307,7 @@ class TestDeclaredDateFormatConfirmConverges:
                 confirm_result = runner.invoke(app, [*tokens[2:], "--output", "json"])
                 assert confirm_result.exit_code == 0, confirm_result.output
                 payload = json.loads(confirm_result.output)
-                assert payload["data"]["status"] == "confirmation_required", payload
+                assert payload["data"]["outcome"] == "needs_decision", payload
                 continue
             assert confirm_result.exit_code == 0, confirm_result.output
             # A settled `import confirm` (no more confirmation_required) takes
@@ -1466,7 +1466,7 @@ class TestDeclaredDateFormatConfirmConverges:
         )
         assert result.exit_code == 0, result.output
         payload = json.loads(result.output)
-        assert payload["data"]["status"] == "confirmation_required", payload
+        assert payload["data"]["outcome"] == "needs_decision", payload
 
         ran = self._run_printed_preview_commands(
             payload["actions"], csv_file, expect_rows=3, expect_header=False
@@ -1516,7 +1516,7 @@ class TestDeclaredDateFormatConfirmConverges:
         )
         assert result.exit_code == 0, result.output
         payload = json.loads(result.output)
-        assert payload["data"]["status"] == "confirmation_required", payload
+        assert payload["data"]["outcome"] == "needs_decision", payload
 
         ran = self._run_printed_preview_commands(
             payload["actions"], csv_file, expect_rows=50_001, expect_header=True
@@ -1688,7 +1688,7 @@ class TestDeclaredDateFormatConfirmConverges:
         result = runner.invoke(app, [*confirm_argv, "--no-size-limit"])
         assert result.exit_code == 0, result.output
         payload = json.loads(result.output)
-        assert payload["data"]["status"] == "confirmation_required", payload
+        assert payload["data"]["outcome"] == "needs_decision", payload
 
         ran = self._run_printed_preview_commands(
             payload["actions"], csv_file, expect_rows=3, expect_header=True

@@ -1163,9 +1163,9 @@ def test_pdf_batch_surfaces_prior_partial_account_before_refresh(
     ):
         result = ImportService(db).import_files([january, february], refresh=False)
 
-    assert [row.status for row in result.per_file] == [
+    assert [row.outcome for row in result.per_file] == [
         "imported",
-        "confirmation_required",
+        "needs_decision",
     ]
     [created] = result.per_file[0].accounts_created
     payload = result.per_file[1].confirmation_payload
@@ -1201,9 +1201,9 @@ def test_pdf_batch_rejects_mask_only_identity_before_loading(
     ):
         result = ImportService(db).import_files([january, february], refresh=False)
 
-    assert [row.status for row in result.per_file] == [
-        "confirmation_required",
-        "confirmation_required",
+    assert [row.outcome for row in result.per_file] == [
+        "needs_decision",
+        "needs_decision",
     ]
     assert _count(db, "SELECT COUNT(*) FROM raw.tabular_transactions") == 0
     assert _count(db, "SELECT COUNT(*) FROM app.import_log") == 0

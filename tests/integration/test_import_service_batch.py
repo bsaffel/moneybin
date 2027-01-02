@@ -63,7 +63,7 @@ def test_import_files_continues_past_per_file_failure(
     assert result.imported_count == 2
     assert result.failed_count == 1
     assert result.transforms_applied is True
-    assert any(r.status == "failed" for r in result.per_file)
+    assert any(r.outcome == "needs_help" for r in result.per_file)
 
 
 def test_import_files_skips_apply_when_zero_succeeded(

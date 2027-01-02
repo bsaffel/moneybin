@@ -28,7 +28,7 @@ class TestImportRefreshIntegration:
         qfx = tmp_path / "test.qfx"
         qfx.touch()
         mock_import_ofx.return_value = ImportResult(
-            file_path=str(qfx), file_type="ofx", transactions=3, accounts=1
+            file_path=str(qfx), file_type="ofx", transactions=3, row_count=3, accounts=1
         )
         mock_refresh.return_value = RefreshResult(applied=True, duration_seconds=0.0)
 
@@ -54,7 +54,7 @@ class TestImportRefreshIntegration:
         qfx = tmp_path / "test.qfx"
         qfx.touch()
         mock_import_ofx.return_value = ImportResult(
-            file_path=str(qfx), file_type="ofx", transactions=3, accounts=1
+            file_path=str(qfx), file_type="ofx", transactions=3, row_count=3, accounts=1
         )
 
         db = MagicMock()
@@ -82,7 +82,7 @@ class TestImportRefreshIntegration:
         qfx = tmp_path / "test.qfx"
         qfx.touch()
         mock_import_ofx.return_value = ImportResult(
-            file_path=str(qfx), file_type="ofx", transactions=3, accounts=1
+            file_path=str(qfx), file_type="ofx", transactions=3, row_count=3, accounts=1
         )
         mock_refresh.return_value = RefreshResult(
             applied=False, duration_seconds=None, error="plan failed"
@@ -97,7 +97,7 @@ class TestImportRefreshIntegration:
         assert isinstance(caught.value, ImportRefreshError)
         assert caught.value.result is mock_import_ofx.return_value
         assert caught.value.result is not None
-        assert caught.value.result.rows_loaded == 3
+        assert caught.value.result.row_count == 3
 
     @patch("moneybin.services.import_service._refresh")
     @patch("moneybin.services.import_service.ImportService._import_ofx")
@@ -123,7 +123,7 @@ class TestImportRefreshIntegration:
         qfx = tmp_path / "test.qfx"
         qfx.touch()
         mock_import_ofx.return_value = ImportResult(
-            file_path=str(qfx), file_type="ofx", transactions=3, accounts=1
+            file_path=str(qfx), file_type="ofx", transactions=3, row_count=3, accounts=1
         )
         mock_refresh.return_value = RefreshResult(
             applied=True, duration_seconds=0.05, transfers_retired=2

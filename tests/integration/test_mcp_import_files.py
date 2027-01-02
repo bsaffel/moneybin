@@ -53,10 +53,10 @@ async def test_import_files_accepts_list(
     paths = [str(p) for p in fixtures]
     env = await import_files(paths=paths, refresh=True)
     assert env.data.total_count == 3
-    assert env.data.imported_count == 3
+    assert env.data.outcome_counts == {"imported": 3}
     assert env.data.transforms_applied is True
     assert len(env.data.files) == 3
-    assert all(r.status == "imported" for r in env.data.files)
+    assert all(r.outcome == "imported" for r in env.data.files)
 
 
 async def test_import_files_continues_past_failure(
@@ -73,9 +73,7 @@ async def test_import_files_continues_past_failure(
         paths=[str(good_a), str(bogus), str(good_b)],
         refresh=True,
     )
-    assert env.data.imported_count == 2
-    assert env.data.failed_count == 1
-    assert any(r.status == "failed" for r in env.data.files)
+    assert env.data.outcome_counts == {"imported": 2, "needs_help": 1}
 
 
 async def test_import_files_refresh_false_skips(
@@ -126,7 +124,7 @@ async def test_permission_failure_row_carries_structured_details(
 
     env = await import_files(paths=[str(blocked)], refresh=False)
 
-    assert env.data.failed_count == 1
+    assert env.data.outcome_counts == {"needs_help": 1}
     row = env.data.files[0]
     assert row.error_code == "infra_permission_denied"
     assert row.details is not None
@@ -157,8 +155,9 @@ async def test_hard_refresh_failure_is_not_reported_as_a_parse_error(
 
     env = await import_files(paths=[str(fixture)], refresh=True)
 
-    assert env.data.failed_count == 1
+    assert env.data.outcome_counts == {"imported": 1}
     row = env.data.files[0]
+    assert row.error is not None
     # The revert handle survives — that is the recovery this path protects.
     assert row.import_id is not None
     assert env.error is not None

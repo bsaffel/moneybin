@@ -236,8 +236,6 @@ class ImportRetriedFile(TypedDict, total=False):
     """
 
     filename: Annotated[str, DataClass.RECORD_ID]
-    # imported, already_imported, confirmation_required, failed or waiting.
-    status: Annotated[str, DataClass.TXN_TYPE]
     # Where the file is now, relative to the inbox root.
     moved_to: Annotated[str, DataClass.RECORD_ID]
     outcome: Annotated[str, DataClass.TXN_TYPE]
@@ -338,7 +336,7 @@ class CLITabularPreviewPayload:
 @row_set(NO_ROW_SET)
 @dataclass(frozen=True, slots=True)
 class CLIConfirmationRequiredPayload:
-    """The CLI's ``confirmation_required`` envelope ``data``.
+    """The CLI envelope ``data`` for an import that stopped to ask.
 
     A dataclass rather than the ``ImportConfirmationPayload`` TypedDict it
     otherwise mirrors, because ``render_or_json`` gates the redaction walk on
@@ -358,7 +356,6 @@ class CLIConfirmationRequiredPayload:
     serialized shape is unchanged.
     """
 
-    status: Annotated[str, DataClass.TXN_TYPE]
     channel: Annotated[str, DataClass.TXN_TYPE]
     tier: Annotated[str, DataClass.AGGREGATE]
     score: Annotated[float, DataClass.AGGREGATE]
@@ -401,9 +398,13 @@ class ImportPerFileRow:
     """Per-file outcome inside ImportFilesPayload.files."""
 
     path: Annotated[str, DataClass.RECORD_ID]
-    status: Annotated[str, DataClass.TXN_TYPE]
+    # What the file came to, equal to `app.import_log.outcome` when the attempt
+    # wrote a row. Closed vocabulary (`IMPORT_OUTCOMES`, plus `already_imported`
+    # for a repeat file, which writes none) → TXN_TYPE.
+    outcome: Annotated[str, DataClass.TXN_TYPE]
+    # `error` can accompany a successful outcome: the file saved, and the
+    # refresh after it failed.
     source_type: Annotated[str | None, DataClass.TXN_TYPE]
-    rows_loaded: Annotated[int | None, DataClass.AGGREGATE]
     import_id: Annotated[str | None, DataClass.RECORD_ID]
     error: Annotated[str | None, DataClass.DESCRIPTION]
     # Stable classification of `error` (e.g. infra_permission_denied), or None
@@ -438,14 +439,10 @@ class ImportPerFileRow:
     # A staged preview for a PDF released under disclosure consent, ready for
     # import_confirm(preview_id=..., bridge_response=...); None otherwise.
     preview_id: Annotated[str | None, DataClass.RECORD_ID] = None
-    # Populated only when status == "confirmation_required": typed detector
+    # Populated only when the file stopped to ask: typed detector
     # proposal + samples + flagged + missing_required so nested CRITICAL PDF
     # bridge values receive the same redaction as import_preview.
     confirmation_payload: ImportConfirmationPayload | None = None
-    # What the file came to, equal to `app.import_log.outcome` when the attempt
-    # wrote a row. Closed vocabulary (`IMPORT_OUTCOMES`, plus `already_imported`
-    # for a repeat file, which writes none) → TXN_TYPE.
-    outcome: Annotated[str | None, DataClass.TXN_TYPE] = None
     row_count: Annotated[int, DataClass.AGGREGATE] = 0
     # What `row_count` counts: "transactions" or "table_rows".
     row_kind: Annotated[str, DataClass.TXN_TYPE] = "transactions"
@@ -465,15 +462,11 @@ class ImportPerFileRow:
 class ImportFilesPayload:
     """Payload for ``import_files`` — batch import result."""
 
-    imported_count: Annotated[int, DataClass.AGGREGATE]
-    failed_count: Annotated[int, DataClass.AGGREGATE]
     total_count: Annotated[int, DataClass.AGGREGATE]
     transforms_applied: Annotated[bool, DataClass.TXN_TYPE]
     transforms_duration_seconds: Annotated[float | None, DataClass.AGGREGATE]
     transforms_error: Annotated[str | None, DataClass.DESCRIPTION]
     files: list[ImportPerFileRow]
-    # Files the import log already held: a success that loaded nothing.
-    already_imported_count: Annotated[int, DataClass.AGGREGATE] = 0
     # Accepted transfers this import's refresh reversed (AGGREGATE, Tier.LOW).
     transfers_retired: Annotated[int, DataClass.AGGREGATE] = 0
     # This import's own refresh, step by step. Named exactly as
@@ -1205,9 +1198,7 @@ class ImportTabularConfirmCoarsePayload(_ImportConfirmRefreshFields):
     )
     preview_id: Annotated[str, DataClass.RECORD_ID]
     import_id: Annotated[str, DataClass.RECORD_ID]
-    rows_loaded: Annotated[int, DataClass.AGGREGATE]
     merged_mapping: Annotated[dict[str, str], DataClass.TXN_TYPE]
-    status: Annotated[Literal["complete"], DataClass.TXN_TYPE] = "complete"
     format_name: Annotated[str | None, DataClass.RECORD_ID] = None
     accounts_created: list[ImportCreatedAccount] = Field(default_factory=list)
     """Accounts this confirmed import minted; empty when it adopted existing ones."""
@@ -1224,9 +1215,7 @@ class ImportPdfBridgeAppliedPayload(_ImportConfirmPdfFields):
     )
     preview_id: Annotated[str, DataClass.RECORD_ID]
     import_id: Annotated[str, DataClass.RECORD_ID]
-    rows_loaded: Annotated[int, DataClass.AGGREGATE]
     merged_mapping: Annotated[dict[str, str], DataClass.TXN_TYPE]
-    status: Annotated[Literal["applied"], DataClass.TXN_TYPE] = "applied"
     format_name: Annotated[str | None, DataClass.RECORD_ID]
     accounts_created: list[ImportCreatedAccount] = Field(default_factory=list)
     """Accounts this confirmed import minted; empty when it adopted existing ones."""
@@ -1243,8 +1232,6 @@ class ImportPdfSignAppliedPayload(_ImportConfirmPdfFields):
     )
     preview_id: Annotated[str, DataClass.RECORD_ID]
     import_id: Annotated[str, DataClass.RECORD_ID]
-    rows_loaded: Annotated[int, DataClass.AGGREGATE]
-    status: Annotated[Literal["applied"], DataClass.TXN_TYPE] = "applied"
     format_name: Annotated[str | None, DataClass.RECORD_ID]
     accounts_created: list[ImportCreatedAccount] = Field(default_factory=list)
     """Accounts this confirmed import minted; empty when it adopted existing ones."""
@@ -1262,9 +1249,6 @@ class ImportAlreadyImportedPayload(_ImportConfirmPdfFields):
     preview_id: Annotated[str, DataClass.RECORD_ID]
     import_id: Annotated[str, DataClass.RECORD_ID]
     """The earlier import that holds the file."""
-    status: Annotated[Literal["already_imported"], DataClass.TXN_TYPE] = (
-        "already_imported"
-    )
 
 
 @row_set(NO_ROW_SET)
@@ -1277,7 +1261,6 @@ class ImportPdfBridgeInvalidPayload(_ResultOutcome):
         "pdf_bridge_invalid"
     )
     preview_id: Annotated[str, DataClass.RECORD_ID]
-    status: Annotated[Literal["invalid"], DataClass.TXN_TYPE] = "invalid"
     reject_reason: Annotated[str | None, DataClass.DESCRIPTION]
     expected_row_count: Annotated[int, DataClass.AGGREGATE]
     actual_row_count: Annotated[int, DataClass.AGGREGATE]
@@ -1302,9 +1285,6 @@ class ImportConfirmRequiredPayload(_ResultOutcome):
         "confirmation_required"
     )
     preview_id: Annotated[str, DataClass.RECORD_ID]
-    status: Annotated[Literal["confirmation_required"], DataClass.TXN_TYPE] = (
-        "confirmation_required"
-    )
     channel: Annotated[str, DataClass.TXN_TYPE]
     tier: Annotated[str, DataClass.AGGREGATE]
     score: Annotated[float, DataClass.AGGREGATE]

@@ -236,7 +236,9 @@ class RetriedFile:
     sidecar: str | None = None
     """The file's pending or error sidecar, relative to the inbox root."""
     reason: str | None = None
-    """The question it now asks, or the :data:`WaitReason` when ``waiting``."""
+    """The question it now asks, or the :data:`WaitReason` when ``waiting``.
+
+    On the wire this is what tells the two apart; both are ``needs_decision``."""
     needs_account: bool = False
     """A ``waiting`` file on the account question. Not in ``wire_fields``."""
     error_code: str | None = None
@@ -272,7 +274,6 @@ class RetriedFile:
         }
         return {
             "filename": self.filename,
-            "status": self.status,
             "moved_to": self.moved_to,
             "outcome": self.outcome,
             "row_count": self.row_count,
@@ -970,7 +971,9 @@ class InboxService:
                 moved = self.archive_confirmed_file(src) or src
                 return RetriedFile(
                     filename=src.name,
-                    status=loaded.file_status,
+                    status="already_imported"
+                    if loaded.already_imported
+                    else "imported",
                     moved_to=str(moved.relative_to(self.root)),
                     outcome=outcome,
                     row_count=loaded.row_count,

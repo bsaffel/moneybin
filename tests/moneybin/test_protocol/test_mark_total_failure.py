@@ -22,7 +22,7 @@ def _failed(
 ) -> PerFileResult:
     return PerFileResult(
         path=path,
-        status="failed",
+        outcome="needs_help",
         source_type=None,
         error=f"{path} broke",
         error_code=code,
@@ -138,7 +138,7 @@ def test_unclassified_lone_failure_still_names_the_count() -> None:
     "unanimous" by length but carries nothing a caller could act on.
     """
     batch = _batch(
-        PerFileResult(path="a.csv", status="failed", source_type=None, error=None)
+        PerFileResult(path="a.csv", outcome="needs_help", source_type=None, error=None)
     )
     result = mark_total_failure(_envelope(), batch)
 
@@ -196,7 +196,7 @@ def test_divergent_details_are_not_hoisted() -> None:
 def test_partial_success_stays_ok() -> None:
     """At least one import is genuine success — the batch must not flip."""
     batch = _batch(
-        PerFileResult(path="a.csv", status="imported", source_type="tabular"),
+        PerFileResult(path="a.csv", outcome="imported", source_type="tabular"),
         _failed("b.csv", error_codes.INFRA_FILE_NOT_FOUND, "check the path"),
     )
     result = mark_total_failure(_envelope(), batch)

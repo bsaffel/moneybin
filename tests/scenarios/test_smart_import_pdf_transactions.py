@@ -352,7 +352,7 @@ def test_bridge_apply_round_trip_persists_and_replays(tmp_path: Path) -> None:
         result = apply_bridge_answering_gate(svc, pdf_apply, bridge_response)
 
         assert result.outcome == "applied"
-        assert result.rows_loaded == expected_count
+        assert result.row_count == expected_count
         assert result.format_name is not None
         assert result.import_id is not None
 

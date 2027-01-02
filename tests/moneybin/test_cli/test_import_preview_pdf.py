@@ -826,7 +826,7 @@ def test_released_bridge_payload_reaches_import_confirm(
     assert confirmed.exit_code == 0, confirmed.output
     data = json.loads(confirmed.stdout)["data"]
     assert (data["outcome"], data["row_kind"]) == ("imported", "transactions")
-    assert data["row_count"] == data["rows_loaded"] > 0
+    assert data["row_count"] == data["row_count"] > 0
 
 
 # ---------------------------------------------------------------------------

@@ -196,12 +196,10 @@ def _assert_row(row: dict[str, Any], source: Path) -> None:
     if logged is not None:
         assert logged == (row["outcome"], row["row_count"]), source.name
     if outcome in ("imported", "kept_as_tables"):
-        assert row["status"] == "imported"
-        assert row["row_count"] == row["rows_loaded"] > 0
+        assert row["row_count"] > 0
     else:
         assert row["row_count"] == 0
-        expected = "confirmation_required" if outcome == "needs_decision" else "failed"
-        assert row["status"] == expected, source.name
+    assert {"status", "rows_loaded"}.isdisjoint(row), source.name
 
 
 async def test_a_batch_continues_past_each_outcome_and_sums_them_up(
@@ -217,7 +215,7 @@ async def test_a_batch_continues_past_each_outcome_and_sums_them_up(
         _assert_row(row, source)
     data = body["data"]
     assert data["outcome_counts"] == _COUNTS
-    assert (data["imported_count"], data["failed_count"]) == (2, 5)
+    assert not [key for key in data if key.endswith("_count") and key != "total_count"]
 
 
 @pytest.mark.parametrize("name", _EXPECTED)
@@ -228,7 +226,6 @@ async def test_one_file_reports_the_same_outcome(
 
     data = body["data"]
     if "files" not in data:  # the CLI's flat confirmation envelope for one file
-        assert data["status"] == "confirmation_required"
         _assert_row(data, files / name)
         return
     [row] = data["files"]
@@ -244,7 +241,7 @@ def test_cli_exits_1_when_a_file_needs_help_or_is_unsupported(
 
     assert exit_code == 1
     assert body["status"] == "error"
-    assert body["data"]["imported_count"] == 0
+    assert "imported" not in body["data"]["outcome_counts"]
 
 
 def test_cli_text_never_words_a_file_with_no_rows_as_imported(files: Path) -> None:
@@ -427,7 +424,6 @@ async def test_confirm_that_still_needs_an_answer_needs_decision(
 
     body = await confirm(source)
 
-    assert body["data"]["status"] == "confirmation_required"
     assert _outcome(body["data"]) == ("needs_decision", 0, "transactions")
     assert _log_row(source) is None
 
@@ -551,7 +547,6 @@ def test_cli_reports_the_saved_file_when_the_refresh_after_it_fails(
     data = json.loads(result.stdout)["data"]
     [row] = data["files"]
     assert _outcome(row) == ("imported", 2, "transactions")
-    assert row["status"] == "imported"
     assert _log_row(source) == ("imported", 2)
     with get_database(read_only=True) as db:
         [(import_id,)] = db.execute("SELECT import_id FROM app.import_log").fetchall()
@@ -587,7 +582,7 @@ async def test_an_unreadable_pdf_gets_a_row_when_the_client_answers_prompts(
     env = await import_files(paths=[str(source)], refresh=False)
 
     [row] = json.loads(env.to_json())["data"]["files"]
-    assert (row["status"], *_outcome(row)) == ("failed", expected, 0, "transactions")
+    assert _outcome(row) == (expected, 0, "transactions")
     assert _log_row(source) == (expected, 0)
 
 
@@ -623,7 +618,7 @@ def test_cli_files_reports_a_missing_file_as_needs_help(files: Path) -> None:
     assert body["status"] == "error"
     [row] = body["data"]["files"]
     assert _outcome(row) == _MISSING
-    assert (row["status"], row["error_code"]) == ("failed", "infra_file_not_found")
+    assert row["error_code"] == "infra_file_not_found"
 
 
 @pytest.mark.parametrize("command", [["confirm", "--accept"], ["preview"]])
@@ -653,7 +648,7 @@ async def test_a_repeat_file_is_already_imported_and_logs_nothing(
 
     [row] = body["data"]["files"]
     assert body["status"] == "ok"
-    assert (row["status"], *_outcome(row)) == ("already_imported", *_REPEAT)
+    assert _outcome(row) == _REPEAT
     assert row["import_id"] == first["import_id"]  # the row that holds the file
     assert body["data"]["outcome_counts"] == {"already_imported": 1}
     assert _log_row(source) == logged == ("imported", first["row_count"])
@@ -668,7 +663,6 @@ async def test_confirming_a_repeat_file_is_already_imported(
     body = await confirm(source, account="Test Checking")
 
     assert body["status"] == "ok"
-    assert body["data"]["status"] == "already_imported"
     assert _outcome(body["data"]) == _REPEAT
     assert _log_row(source) == ("imported", 2)
 
@@ -696,7 +690,7 @@ async def test_a_missing_pdf_gets_a_row_when_the_client_answers_prompts(
     env = await import_files(paths=[str(files / "gone.pdf")], refresh=False)
 
     [row] = json.loads(env.to_json())["data"]["files"]
-    assert (row["status"], *_outcome(row)) == ("failed", *_MISSING)
+    assert _outcome(row) == _MISSING
     assert row["error_code"] == "infra_file_not_found"
 
 

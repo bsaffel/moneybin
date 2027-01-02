@@ -462,8 +462,8 @@ class TestSingleAccountConfirmPipeline:
         )
         payload = json.loads(result.stdout)
         data = payload["data"]
-        assert data["status"] == "confirmation_required", (
-            f"Expected confirmation_required, got {data.get('status')!r}\n"
+        assert data["outcome"] == "needs_decision", (
+            f"Expected needs_decision, got {data.get('outcome')!r}\n"
             f"Full payload: {result.stdout}"
         )
         assert data["reason"] == "account_confirmation", (
