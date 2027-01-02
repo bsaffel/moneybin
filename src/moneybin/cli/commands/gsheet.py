@@ -187,11 +187,7 @@ def gsheet_auth(
             client.authorize()
             status = "authorized"
     if output == OutputFormat.JSON:
-        render_or_json(
-            build_envelope(data=GsheetAuthPayload(status=status)),
-            output,
-            cli_actor="gsheet_auth",
-        )
+        render_or_json(build_envelope(data=GsheetAuthPayload(status=status)), output)
     elif status == "already_authorized":
         _emit_receipt([
             f"{get_terminal_policy().symbols.success} Already authorized. "
@@ -310,7 +306,6 @@ def gsheet_connect(
                 ],
             ),
             output,
-            cli_actor="gsheet_connect",
         )
         return
 
@@ -454,7 +449,6 @@ def gsheet_pull(
                     hint="Run 'moneybin gsheet status' to inspect connections.",
                     details=details,
                 ),
-                cli_actor="gsheet_pull",
                 payload_type=GsheetPullPayload,
             )
         else:
@@ -525,7 +519,6 @@ def gsheet_pull(
                 or None,
             ),
             output,
-            cli_actor="gsheet_pull",
         )
         if refresh_error is not None or pull_failed or refresh_partial:
             raise typer.Exit(1)
@@ -577,11 +570,7 @@ def gsheet_list(
         with _build_connection_service() as service:
             connections = service.list_connections()
 
-    render_or_json(
-        _connections_envelope(connections),
-        output,
-        cli_actor="gsheet_list",
-    )
+    render_or_json(_connections_envelope(connections), output)
     if output == OutputFormat.JSON:
         return
 
@@ -630,9 +619,7 @@ def gsheet_status(
     no_pager: bool = no_pager_option,
 ) -> None:
     """Show status for one connection, or a summary of all of them."""
-    with handle_cli_errors(
-        cli_actor="gsheet_status", payload_type=GsheetConnectionsPayload
-    ):
+    with handle_cli_errors(payload_type=GsheetConnectionsPayload):
         with _build_connection_service() as service:
             if connection_id is None:
                 connections = service.list_connections()
@@ -649,11 +636,7 @@ def gsheet_status(
                     )
                 connections = [conn]
 
-    render_or_json(
-        _connections_envelope(connections),
-        output,
-        cli_actor="gsheet_status",
-    )
+    render_or_json(_connections_envelope(connections), output)
     if output == OutputFormat.JSON:
         return
 
@@ -732,7 +715,6 @@ def gsheet_reconnect(
                 ],
             ),
             output,
-            cli_actor="gsheet_reconnect",
         )
         return
 
@@ -814,7 +796,6 @@ def gsheet_disconnect(
                 )
             ),
             output,
-            cli_actor="gsheet_disconnect",
         )
     else:
         verb = "Purged" if purge else "Disconnected"

@@ -231,7 +231,7 @@ def demo_command(
         original_profile = None
 
     try:
-        with handle_cli_errors(cli_actor="demo"):
+        with handle_cli_errors():
             # Own the rebuild confirmation (magic stays visible) before destroying it.
             reset_confirmed = yes
             if not yes and svc.profile_has_data():
@@ -294,7 +294,6 @@ def demo_command(
                     sensitivity="low",
                 ),
                 output,
-                cli_actor="demo",
             )
         else:
             _render_demo_receipt(result, quiet=quiet)

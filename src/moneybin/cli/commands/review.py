@@ -160,7 +160,7 @@ def _print_status(
 ) -> None:
     from moneybin.services.review_service import ReviewService
 
-    with handle_cli_errors(cli_actor="review"):
+    with handle_cli_errors():
         with get_database(read_only=True) as db:
             s = ReviewService(db).status()
 
@@ -174,11 +174,7 @@ def _print_status(
         }
     else:
         data = {_QUEUES[type_].count_field: s.counts[_QUEUES[type_].kind]}
-    render_or_json(
-        build_envelope(data=data, sensitivity="low"),
-        output,
-        cli_actor="review",
-    )
+    render_or_json(build_envelope(data=data, sensitivity="low"), output)
     if output == OutputFormat.JSON:
         return
 

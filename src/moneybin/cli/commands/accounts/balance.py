@@ -218,9 +218,7 @@ def accounts_balance_show(
     no_pager: bool = no_pager_option,
 ) -> None:
     """Show current or as-of balances per account."""
-    with handle_cli_errors(
-        cli_actor="accounts_balance_show", payload_type=BalanceObservationListPayload
-    ):
+    with handle_cli_errors(payload_type=BalanceObservationListPayload):
         as_of_date = parse_cli_date(as_of, "--as-of") if as_of else None
         with get_database(read_only=True) as db:
             account_id = _account_id(db, account)
@@ -233,7 +231,7 @@ def accounts_balance_show(
     envelope = build_envelope(
         data=result, display_currency=balances_display_currency(result)
     )
-    render_or_json(envelope, output, cli_actor="accounts_balance_show")
+    render_or_json(envelope, output)
     if output == OutputFormat.JSON:
         return
     _emit_observations(
@@ -256,10 +254,7 @@ def accounts_balance_history(
     no_pager: bool = no_pager_option,
 ) -> None:
     """Per-account balance history (daily series)."""
-    with handle_cli_errors(
-        cli_actor="accounts_balance_history",
-        payload_type=BalanceObservationListPayload,
-    ):
+    with handle_cli_errors(payload_type=BalanceObservationListPayload):
         from_d, to_d = parse_date_range(from_date, to_date)
         with get_database(read_only=True) as db:
             result = BalanceService(db).history(
@@ -272,7 +267,7 @@ def accounts_balance_history(
     envelope = build_envelope(
         data=result, display_currency=balances_display_currency(result)
     )
-    render_or_json(envelope, output, cli_actor="accounts_balance_history")
+    render_or_json(envelope, output)
     if output == OutputFormat.JSON:
         return
     _emit_observations(
@@ -391,17 +386,11 @@ def accounts_balance_list(
     no_pager: bool = no_pager_option,
 ) -> None:
     """List balance assertions, optionally filtered by account."""
-    with handle_cli_errors(
-        cli_actor="accounts_balance_list", payload_type=BalanceAssertionListPayload
-    ):
+    with handle_cli_errors(payload_type=BalanceAssertionListPayload):
         with get_database(read_only=True) as db:
             result = BalanceService(db).list_assertions(_account_id(db, account))
             names = fetch_account_names(db, (a.account_id for a in result.assertions))
-    render_or_json(
-        build_envelope(data=result),
-        output,
-        cli_actor="accounts_balance_list",
-    )
+    render_or_json(build_envelope(data=result), output)
     if output == OutputFormat.JSON:
         return
     policy = get_terminal_policy(no_pager=no_pager)
@@ -518,10 +507,7 @@ def accounts_balance_reconcile(
     no_pager: bool = no_pager_option,
 ) -> None:
     """Show observed balance days with non-zero reconciliation delta."""
-    with handle_cli_errors(
-        cli_actor="accounts_balance_reconcile",
-        payload_type=BalanceObservationListPayload,
-    ):
+    with handle_cli_errors(payload_type=BalanceObservationListPayload):
         parsed_threshold = parse_cli_decimal(threshold, "--threshold")
         with get_database(read_only=True) as db:
             account_id = _account_id(db, account)
@@ -533,7 +519,6 @@ def accounts_balance_reconcile(
     render_or_json(
         build_envelope(data=result, display_currency=balances_display_currency(result)),
         output,
-        cli_actor="accounts_balance_reconcile",
     )
     if output == OutputFormat.JSON:
         return

@@ -274,11 +274,7 @@ def profile_list(
     svc = ProfileService()
     profiles = svc.list()
 
-    render_or_json(
-        build_envelope(data=profiles, sensitivity="low"),
-        output,
-        cli_actor="profile_list",
-    )
+    render_or_json(build_envelope(data=profiles, sensitivity="low"), output)
     if output == OutputFormat.JSON:
         return
 
@@ -480,14 +476,10 @@ def profile_show(
     # turns that into the keychain guidance — a raw traceback on
     # the command a user reaches for when the database is unhealthy is the worst
     # possible moment for one.
-    with handle_cli_errors(cli_actor="profile_show"):
+    with handle_cli_errors():
         info = svc.show(name)
         info["settings"] = _read_managed_settings(svc, info)
-        render_or_json(
-            build_envelope(data=info, sensitivity="low"),
-            output,
-            cli_actor="profile_show",
-        )
+        render_or_json(build_envelope(data=info, sensitivity="low"), output)
         if output == OutputFormat.JSON:
             return
         marker = " (active)" if info["active"] else ""

@@ -60,7 +60,7 @@ def mappings_remove(
     """
     from moneybin.services.categorization import CategorizationService
 
-    with handle_cli_errors(cli_actor="categories_mappings_remove"):
+    with handle_cli_errors():
         with get_database(read_only=False) as db:
             mapping = CategorizationService(db).remove_source_term(
                 source_type=source_type,
@@ -83,11 +83,7 @@ def mappings_remove(
     if output == OutputFormat.JSON:
         from moneybin.cli.output import render_or_json
 
-        render_or_json(
-            build_envelope(data=payload, sensitivity="low"),
-            output,
-            cli_actor="categories_mappings_remove",
-        )
+        render_or_json(build_envelope(data=payload, sensitivity="low"), output)
         return
     receipt = [
         ("Source type", payload.source_type),

@@ -467,7 +467,6 @@ def render_report_result(
     result: CatalogReportResult,
     output: OutputFormat,
     *,
-    cli_actor: str,
     money: Mapping[str, Money] | None = None,
     numeric: Sequence[str] | None = None,
     grouped: Sequence[str] | None = None,
@@ -529,10 +528,7 @@ def render_report_result(
     visible = list(result.columns if columns is None else columns)
 
     render_or_json(
-        result.to_envelope(),
-        output,
-        cli_actor=cli_actor,
-        classes_returned=result.classes_returned,
+        result.to_envelope(), output, classes_returned=result.classes_returned
     )
     if output == OutputFormat.JSON:
         return
@@ -610,8 +606,7 @@ def build_cli_command(spec: ReportSpec) -> Callable[..., None]:
         # Popped before `kwargs` becomes `parameters`: display conversion is the
         # framework's, not the runner's, so a runner would reject it as unknown.
         display_currency: str | None = kwargs.pop("display_currency", None)
-        cli_actor = f"reports_{spec.name}"
-        with handle_cli_errors(cli_actor=cli_actor):
+        with handle_cli_errors():
             # Runner enum/validation errors raise bare ValueError; let it
             # propagate to handle_cli_errors, which classifies ValueError →
             # INFRA_INVALID_INPUT and emits the JSON error envelope under
@@ -655,7 +650,6 @@ def build_cli_command(spec: ReportSpec) -> Callable[..., None]:
             render_report_result(
                 result,
                 output,
-                cli_actor=cli_actor,
                 reporting_timezone=reporting_timezone,
                 money=money_columns(spec),
                 numeric=numeric_columns(spec),

@@ -451,7 +451,7 @@ def sync_link(
     with `sync link-status --session-id <session-id>` before running `sync pull`.
     """
     try:
-        with handle_cli_errors(cli_actor="sync_link"):
+        with handle_cli_errors():
             with _build_sync_service() as service:
                 if institution is None and provider is None and connection_id is None:
                     connections = service.list_connections()
@@ -478,8 +478,7 @@ def sync_link(
                                         "Re-authentication selection is required",
                                         code=error_codes.MUTATION_CONFIRMATION_REQUIRED,
                                         hint=message,
-                                    ),
-                                    cli_actor="sync_link",
+                                    )
                                 )
                             else:
                                 typer.echo(message, err=True)
@@ -511,8 +510,7 @@ def sync_link(
                                     "Re-authentication selection is required",
                                     code=error_codes.MUTATION_CONFIRMATION_REQUIRED,
                                     hint=message,
-                                ),
-                                cli_actor="sync_link",
+                                )
                             )
                         else:
                             typer.echo(message, err=True)
@@ -544,7 +542,6 @@ def sync_link(
                             ],
                         ),
                         output,
-                        cli_actor="sync_link",
                     )
                     return
 
@@ -579,8 +576,7 @@ def sync_link(
                     code=error_codes.SYNC_ERROR,
                     hint="Run 'moneybin sync status' to inspect connection state.",
                     details=details,
-                ),
-                cli_actor="sync_link",
+                )
             )
         else:
             state = (
@@ -673,7 +669,7 @@ def sync_link_status(
 
     Check the session once. In MCP, use `sync_status(session_id=...)`.
     """
-    with handle_cli_errors(cli_actor="sync_link_status"):
+    with handle_cli_errors():
         client = _build_sync_client()
         result = client.get_link_status(session_id)
 
@@ -687,7 +683,6 @@ def sync_link_status(
             actions=sync_link_status_actions(result, cli=True),
         ),
         output,
-        cli_actor="sync_link_status",
     )
     if output == OutputFormat.JSON:
         return
@@ -774,8 +769,7 @@ def sync_disconnect(
                     "institution, provider_item_id, and connection_id are mutually exclusive",
                     code=error_codes.MUTATION_INVALID_INPUT,
                     hint=message,
-                ),
-                cli_actor="sync_disconnect",
+                )
             )
         else:
             typer.echo(message, err=True)
@@ -788,8 +782,7 @@ def sync_disconnect(
                     "institution, provider_item_id, or connection_id is required",
                     code=error_codes.SYNC_INSTITUTION_REQUIRED,
                     hint=message,
-                ),
-                cli_actor="sync_disconnect",
+                )
             )
         else:
             typer.echo(message, err=True)
@@ -804,8 +797,7 @@ def sync_disconnect(
                     "Disconnect confirmation is required",
                     code=error_codes.MUTATION_CONFIRMATION_REQUIRED,
                     hint=message,
-                ),
-                cli_actor="sync_disconnect",
+                )
             )
         else:
             typer.echo(message, err=True)
@@ -900,7 +892,6 @@ def sync_disconnect(
                 actions=revocation_actions,
             ),
             output,
-            cli_actor="sync_disconnect",
         )
     else:
         _emit_sync_receipt(
@@ -1027,7 +1018,6 @@ def _sync_disconnect_purge(
                 actions=actions,
             ),
             output,
-            cli_actor="sync_disconnect",
         )
     else:
         _emit_sync_receipt(
@@ -1252,8 +1242,7 @@ def sync_pull(
                     code=error_codes.SYNC_ERROR,
                     hint="Run 'moneybin sync status' to inspect connection state.",
                     details={"saved_scope": "unknown", "outcome": "cancelled"},
-                ),
-                cli_actor="sync_pull",
+                )
             )
         raise typer.Exit(130) from None
 
@@ -1282,7 +1271,6 @@ def sync_pull(
                 ],
             ),
             output,
-            cli_actor="sync_pull",
         )
         # Fall through to the shared exit-code check so JSON-mode agents
         # gating on process status see the same signal as text-mode users.
@@ -1368,7 +1356,6 @@ def sync_status(
         ),
         output,
         json_fields=json_fields,
-        cli_actor="sync_status",
     )
     if output == OutputFormat.JSON:
         return

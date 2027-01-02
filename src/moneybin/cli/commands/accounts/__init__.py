@@ -127,7 +127,7 @@ def accounts_list(
     Any command that takes an account accepts its name or its handle.
     ``--wide`` adds the account_id.
     """
-    with handle_cli_errors(cli_actor="accounts_list", payload_type=AccountListPayload):
+    with handle_cli_errors(payload_type=AccountListPayload):
         with get_database(read_only=True) as db:
             result = AccountService(db).list_accounts(
                 include_archived=include_archived, type_filter=type_filter
@@ -138,11 +138,7 @@ def accounts_list(
     # No explicit sensitivity: AccountSummary carries ACCOUNT_IDENTIFIER
     # (CRITICAL); render_or_json derives the real tier. A literal "medium"
     # understates it at the call site.
-    render_or_json(
-        build_envelope(data=result),
-        output,
-        cli_actor="accounts_list",
-    )
+    render_or_json(build_envelope(data=result), output)
     if output == OutputFormat.JSON:
         return
 
@@ -170,9 +166,7 @@ def accounts_summary(
     no_pager: bool = no_pager_option,
 ) -> None:
     """Summarize account counts, lifecycle state, and recent activity."""
-    with handle_cli_errors(
-        cli_actor="accounts_summary", payload_type=AccountSummaryStats
-    ):
+    with handle_cli_errors(payload_type=AccountSummaryStats):
         with get_database(read_only=True) as db:
             result = AccountService(db).summary()
 
@@ -200,12 +194,7 @@ def accounts_summary(
             no_pager=no_pager,
         )
 
-    render_or_json(
-        build_envelope(data=result),
-        output,
-        render_fn=_render_text,
-        cli_actor="accounts_summary",
-    )
+    render_or_json(build_envelope(data=result), output, render_fn=_render_text)
 
 
 @app.command("get")
@@ -216,7 +205,7 @@ def accounts_get(
     no_pager: bool = no_pager_option,
 ) -> None:
     """Show one account's identity and lifecycle summary."""
-    with handle_cli_errors(cli_actor="accounts_get", payload_type=AccountDetail):
+    with handle_cli_errors(payload_type=AccountDetail):
         with get_database(read_only=True) as db:
             accounts = AccountService(db)
             record = accounts.get_account(accounts.resolve_account(account))
@@ -227,15 +216,10 @@ def accounts_get(
             ),
             output=output,
             exit_code=1,
-            cli_actor="accounts_get",
             payload_type=AccountDetail,
         )
     # AccountDetail carries CRITICAL fields; render_or_json derives the tier.
-    render_or_json(
-        build_envelope(data=record),
-        output,
-        cli_actor="accounts_get",
-    )
+    render_or_json(build_envelope(data=record), output)
     if output == OutputFormat.JSON:
         return
     pairs = [
@@ -574,9 +558,7 @@ def accounts_resolve(
     when you only remember roughly what it is called. ``--wide`` adds the
     account_id.
     """
-    with handle_cli_errors(
-        cli_actor="accounts_resolve", payload_type=AccountResolvePayload
-    ):
+    with handle_cli_errors(payload_type=AccountResolvePayload):
         with get_database(read_only=True) as db:
             ranked = AccountService(db).resolve(query=query).matches
     payload = AccountResolvePayload(matches=ranked[:limit])
@@ -590,7 +572,6 @@ def accounts_resolve(
             data=payload, total_count=len(ranked), returned_count=len(payload.matches)
         ),
         output,
-        cli_actor="accounts_resolve",
     )
     if output == OutputFormat.JSON:
         return

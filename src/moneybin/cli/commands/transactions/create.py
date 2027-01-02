@@ -119,7 +119,7 @@ def transactions_create(
                 if tags:
                     applied_tags = svc.add_tags(transaction_id, tags, actor="cli")
     except ValueError as e:
-        abort_cli_error(e, output=output, exit_code=1, cli_actor="transactions_create")
+        abort_cli_error(e, output=output, exit_code=1)
 
     payload = {
         "transaction_id": transaction_id,
@@ -129,11 +129,7 @@ def transactions_create(
         "tags": applied_tags,
     }
     if output == OutputFormat.JSON:
-        render_or_json(
-            build_envelope(data=payload, sensitivity="low"),
-            output,
-            cli_actor="transactions_create",
-        )
+        render_or_json(build_envelope(data=payload, sensitivity="low"), output)
         return
 
     receipt = [

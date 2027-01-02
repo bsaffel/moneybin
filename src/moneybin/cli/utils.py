@@ -149,7 +149,6 @@ def _error_audit_classification(payload_type: type | None) -> tuple[str, list[st
 def emit_json_failure(
     user_error: UserError,
     *,
-    cli_actor: str | None = None,
     payload_type: type | None = None,
 ) -> None:
     """Emit and audit one JSON error through the CLI's shared failure seam."""
@@ -157,7 +156,7 @@ def emit_json_failure(
     from moneybin.privacy.log import build_tool_call_event, write_privacy_event
 
     sensitivity, classes_returned = _error_audit_classification(payload_type)
-    actor = cli_actor or derive_cli_actor() or "unknown"
+    actor = derive_cli_actor() or "unknown"
     write_privacy_event(
         build_tool_call_event(
             actor=f"cli.{actor}",
@@ -186,7 +185,6 @@ def abort_cli_error(
     *,
     output: OutputFormat,
     exit_code: int,
-    cli_actor: str | None = None,
     payload_type: type | None = None,
     message: str | None = None,
 ) -> Never:
@@ -199,9 +197,7 @@ def abort_cli_error(
         user_error.args = (message,)
     with operation():
         if output == OutputFormat.JSON:
-            emit_json_failure(
-                user_error, cli_actor=cli_actor, payload_type=payload_type
-            )
+            emit_json_failure(user_error, payload_type=payload_type)
         else:
             report_user_error(user_error)
     raise typer.Exit(exit_code) from error
@@ -209,7 +205,7 @@ def abort_cli_error(
 
 @contextmanager
 def handle_cli_errors(
-    *, cli_actor: str | None = None, payload_type: type | None = None
+    *, payload_type: type | None = None
 ) -> Generator[None, None, None]:
     """Cross-cutting CLI error handler.
 
@@ -225,11 +221,8 @@ def handle_cli_errors(
     invocations in the same audit trail. The row's actor is the command the
     user invoked, read off the click context by ``derive_cli_actor`` — so a
     failure and a success from one command name themselves the same way.
-    ``cli_actor`` overrides that, and every remaining call site passing it
-    does so because its shipped actor string predates the derivation and
-    renaming it would falsify the audit trail. ``"unknown"`` survives for the
-    one case with nothing to name: a direct call with no click context, from a
-    unit test or library code. ``payload_type`` is the command's success-path payload
+    ``"unknown"`` survives for the one case with nothing to name: a direct call
+    with no click context, from a unit test or library code. ``payload_type`` is the command's success-path payload
     type; when supplied the audit row's sensitivity + classes are derived
     from it, otherwise the row defaults to the conservative ``"high"`` tier so
     a CRITICAL command's failure is never under-reported (see
@@ -259,9 +252,7 @@ def handle_cli_errors(
                 # JSON-mode errors bypass logger.error intentionally: stdout
                 # stays machine-readable for agents and the structured envelope
                 # carries the full error context.
-                emit_json_failure(
-                    user_error, cli_actor=cli_actor, payload_type=payload_type
-                )
+                emit_json_failure(user_error, payload_type=payload_type)
             else:
                 report_user_error(user_error)
             raise typer.Exit(1) from e
@@ -430,33 +421,27 @@ def warn_match_decisions_committed(partial: MatchResult) -> None:
     )
 
 
-def abort_mistyped_value(
-    flag: str, expected: str, value: str, *, cli_actor: str | None = None
-) -> Never:
+def abort_mistyped_value(flag: str, expected: str, value: str) -> Never:
     """Refuse one argument as a usage error, in the invocation's output format."""
     abort_cli_error(
         ValueError(f"{flag} must be {expected}, got {value!r}"),
         output=_flags.output,
         exit_code=2,
-        cli_actor=cli_actor,
     )
 
 
-def parse_cli_date(value: str, flag: str, *, cli_actor: str | None = None) -> date:
+def parse_cli_date(value: str, flag: str) -> date:
     """Parse an ISO date, exiting 2 on a usage error rather than raising.
 
     ``flag`` names the argument in the message, so one helper can speak for a
-    positional (``PRICE_DATE``) and an option (``--from``) alike. ``cli_actor`` is
-    for a command whose audit actor predates ``derive_cli_actor``.
+    positional (``PRICE_DATE``) and an option (``--from``) alike.
     """
     try:
         return datetime.strptime(
             value, "%Y-%m-%d"
         ).date()  # a calendar date, not an instant
     except ValueError:
-        abort_mistyped_value(
-            flag, "an ISO date (YYYY-MM-DD)", value, cli_actor=cli_actor
-        )
+        abort_mistyped_value(flag, "an ISO date (YYYY-MM-DD)", value)
 
 
 def parse_cli_timestamp(value: str, flag: str) -> datetime:
@@ -476,9 +461,7 @@ def parse_cli_timestamp(value: str, flag: str) -> datetime:
 _MAX_CLI_DECIMAL = Decimal("9999999999999999.99")
 
 
-def parse_cli_decimal(
-    value: str, flag: str, *, cli_actor: str | None = None
-) -> Decimal:
+def parse_cli_decimal(value: str, flag: str) -> Decimal:
     """Parse a number as an exact, finite Decimal — never through float.
 
     The finite check is not belt-and-braces: ``Decimal`` parses ``"NaN"`` and
@@ -490,15 +473,12 @@ def parse_cli_decimal(
     try:
         parsed = Decimal(value)
     except InvalidOperation:
-        abort_mistyped_value(flag, "a decimal number", value, cli_actor=cli_actor)
+        abort_mistyped_value(flag, "a decimal number", value)
     if not parsed.is_finite():
-        abort_mistyped_value(flag, "a finite number", value, cli_actor=cli_actor)
+        abort_mistyped_value(flag, "a finite number", value)
     if abs(parsed) > _MAX_CLI_DECIMAL:
         abort_mistyped_value(
-            flag,
-            "a number with at most 16 digits before the decimal point",
-            value,
-            cli_actor=cli_actor,
+            flag, "a number with at most 16 digits before the decimal point", value
         )
     return parsed
 

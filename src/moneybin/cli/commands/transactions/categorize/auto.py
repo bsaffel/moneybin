@@ -44,15 +44,11 @@ def stats(
     """Show auto-rule health: active rules, pending proposals, transactions categorized."""
     from moneybin.services.auto_rule_service import AutoRuleService
 
-    with handle_cli_errors(cli_actor="categorize_auto_stats"):
+    with handle_cli_errors():
         with get_database(read_only=True) as db:
             result = AutoRuleService(db).stats()
 
-    render_or_json(
-        build_envelope(data=result),
-        output,
-        cli_actor="categorize_auto_stats",
-    )
+    render_or_json(build_envelope(data=result), output)
     if output == OutputFormat.JSON:
         return
 
@@ -86,7 +82,7 @@ def rules(
     """List active auto-rules (rules with created_by='auto_rule')."""
     from moneybin.services.auto_rule_service import AutoRuleService
 
-    with handle_cli_errors(cli_actor="categorize_auto_rules"):
+    with handle_cli_errors():
         with get_database(read_only=True) as db:
             svc = AutoRuleService(db)
             active_rules = svc.list_active_rules(limit=limit)
@@ -113,7 +109,6 @@ def rules(
             returned_count=len(active_rules),
         ),
         output,
-        cli_actor="categorize_auto_rules",
     )
     if output == OutputFormat.JSON:
         return

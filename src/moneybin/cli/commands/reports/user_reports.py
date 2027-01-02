@@ -88,7 +88,7 @@ def reports_list(
             "tier must be builtin, extension, or user", param_hint="--tier"
         )
 
-    with handle_cli_errors(cli_actor="reports_list"):
+    with handle_cli_errors():
         # Widen-and-mark, the same shape as `accounts list --include-archived`:
         # one answer to "show me the hidden ones" across the CLI rather than one
         # per command group. The catalog always spans archived rows so they stay
@@ -191,7 +191,6 @@ def reports_list(
         ),
         output,
         render_fn=_render_text,
-        cli_actor="reports_list",
         # A bare-list payload carries no annotations, so the audit event would
         # record no classes at all for a response holding user-authored names.
         classes_returned=catalog_classes_returned(sensitivity),
@@ -229,7 +228,7 @@ def reports_run(
         render_report_result,
     )
 
-    with handle_cli_errors(cli_actor="reports_run"):
+    with handle_cli_errors():
         with get_database(read_only=True) as db:
             catalog = get_report_catalog(db)
             parameters = parse_report_parameters(catalog, handle, param)
@@ -282,7 +281,6 @@ def reports_run(
     render_report_result(
         result,
         output,
-        cli_actor="reports_run",
         reporting_timezone=reporting_timezone,
         money=money,
         numeric=numeric,
@@ -316,7 +314,7 @@ def reports_explain(
     from moneybin.reports._framework.catalog import get_report_catalog
     from moneybin.reports._framework.explain import explain_spec
 
-    with handle_cli_errors(cli_actor="reports_explain"):
+    with handle_cli_errors():
         with get_database(read_only=True) as db:
             # Resolved here and handed to `explain_spec` rather than calling
             # `explain_report`, which would build the catalog a second time —
@@ -435,7 +433,6 @@ def reports_explain(
         ),
         output,
         render_fn=_render_text,
-        cli_actor="reports_explain",
         # The name, description, and verbatim SQL of a *saved* report are
         # user-authored text; a bare-dict payload declares nothing on its own.
         classes_returned=_explanation_classes(explanation.sensitivity),
@@ -473,7 +470,7 @@ def reports_create(
     # Reading the file and parsing the declarations both sit *inside* the handler:
     # each raises for a reason the user caused, and outside it that reaches them as
     # a bare traceback or a usage error with no JSON envelope.
-    with handle_cli_errors(cli_actor="reports_create"):
+    with handle_cli_errors():
         query_sql = _query_sql(sql, sql_file)
         params = [parse_parameter_declaration(raw) for raw in param or []]
         with get_database(read_only=False) as db:
@@ -485,7 +482,7 @@ def reports_create(
                 actor="cli",
             )
 
-    _render_save(outcome, output, cli_actor="reports_create", verb="Saved")
+    _render_save(outcome, output, verb="Saved")
 
 
 def reports_set(
@@ -536,7 +533,7 @@ def reports_set(
     # a failure the user caused reaches them as a message — or a JSON envelope —
     # rather than a traceback or a usage error. The two flag conflicts above stay
     # outside it: those really are usage errors, and exit 2 is theirs.
-    with handle_cli_errors(cli_actor="reports_set"):
+    with handle_cli_errors():
         # `is not None`, not truthiness: `--sql ""` must reach the service and be
         # refused as an invalid query, not be silently dropped from the update.
         query_sql = (
@@ -562,7 +559,7 @@ def reports_set(
         with get_database(read_only=False) as db:
             outcome = UserReportsService(db).update(handle, actor="cli", **fields)
 
-    _render_save(outcome, output, cli_actor="reports_set", verb="Updated")
+    _render_save(outcome, output, verb="Updated")
 
 
 def reports_delete(
@@ -580,7 +577,7 @@ def reports_delete(
     """
     from moneybin.services.user_reports_service import UserReportsService
 
-    with handle_cli_errors(cli_actor="reports_delete"):
+    with handle_cli_errors():
         # Resolve on a read-only connection and prompt with it closed. A write
         # connection holds the exclusive DuckDB writer lock for its whole
         # lifetime, so confirming inside one blocks every other writer for an
@@ -622,7 +619,6 @@ def reports_delete(
         ),
         output,
         render_fn=_render_text,
-        cli_actor="reports_delete",
         # `report_id` is an opaque minted id; the report's name reaches the text
         # render, and a bare-dict payload declares neither on its own.
         classes_returned=_LIFECYCLE_CLASSES,
@@ -682,9 +678,7 @@ def _query_sql(sql: str | None, sql_file: Path | None) -> str:
     return sql_file.read_text()
 
 
-def _render_save(
-    outcome: Any, output: OutputFormat, *, cli_actor: str, verb: str
-) -> None:
+def _render_save(outcome: Any, output: OutputFormat, *, verb: str) -> None:
     """Render one save outcome."""
 
     def _render_text(_: ResponseEnvelope[Any]) -> None:
@@ -727,6 +721,5 @@ def _render_save(
         ),
         output,
         render_fn=_render_text,
-        cli_actor=cli_actor,
         classes_returned=_LIFECYCLE_CLASSES,
     )

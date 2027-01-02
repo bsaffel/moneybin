@@ -79,9 +79,7 @@ def privacy_grant(
     # Resolve + validate before prompting so the user confirms consent for the
     # backend that will actually be recorded — never a placeholder that then
     # errors out after they've already agreed.
-    with handle_cli_errors(
-        cli_actor="privacy_grant", payload_type=ConsentMutationPayload
-    ):
+    with handle_cli_errors(payload_type=ConsentMutationPayload):
         ConsentService.validate_category(category)
         resolved_backend = ConsentService.resolve_backend(backend)
         confirmed = require_confirmation(
@@ -112,7 +110,7 @@ def privacy_grant(
         action="granted" if result.created else "noop",
     )
     if output == OutputFormat.JSON:
-        render_or_json(build_envelope(data=payload), output, cli_actor="privacy_grant")
+        render_or_json(build_envelope(data=payload), output)
         return
     pairs = [
         ("Category", grant.feature_category),
@@ -174,9 +172,7 @@ def _grant_recipient(
     if not typer.confirm("Remember this consent?", default=False, err=True):
         emit_receipt("Consent grant cancelled", [("Outcome", "No consent was granted")])
         raise typer.Exit(0)
-    with handle_cli_errors(
-        cli_actor="privacy_grant", payload_type=ConsentMutationPayload
-    ):
+    with handle_cli_errors(payload_type=ConsentMutationPayload):
         with get_database(read_only=False) as db:
             grant, created = ConsentService(db).grant_host_consent(
                 host=host,

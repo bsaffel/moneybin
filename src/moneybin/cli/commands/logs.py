@@ -289,7 +289,7 @@ def _do_prune(
     try:
         delta = parse_duration(older_than)
     except ValueError as e:
-        abort_cli_error(e, output=output, exit_code=2, cli_actor="logs")
+        abort_cli_error(e, output=output, exit_code=2)
 
     cutoff = datetime.now() - delta
     if not log_dir.exists():
@@ -347,7 +347,6 @@ def _do_view(
             ),
             output=output,
             exit_code=2,
-            cli_actor="logs",
         )
 
     since_dt: datetime | None = None
@@ -355,14 +354,14 @@ def _do_view(
         try:
             since_dt = _parse_time_bound(since)
         except ValueError as e:
-            abort_cli_error(e, output=output, exit_code=2, cli_actor="logs")
+            abort_cli_error(e, output=output, exit_code=2)
 
     until_dt: datetime | None = None
     if until:
         try:
             until_dt = _parse_time_bound(until)
         except ValueError as e:
-            abort_cli_error(e, output=output, exit_code=2, cli_actor="logs")
+            abort_cli_error(e, output=output, exit_code=2)
 
     grep_pattern: re.Pattern[str] | None = None
     if grep:
@@ -373,7 +372,6 @@ def _do_view(
                 ValueError(str(e)),
                 output=output,
                 exit_code=2,
-                cli_actor="logs",
                 message=f"Invalid regex pattern: {e}",
             )
 

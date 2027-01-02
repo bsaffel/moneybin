@@ -193,7 +193,6 @@ def _run_generate(
     skip_transform: bool,
     *,
     terminal: TerminalPolicy,
-    cli_actor: str = "synthetic_generate",
 ) -> _GenerationReceipt:
     """Generate one isolated persona, preserving the caller's runtime profile."""
     from moneybin.cli.progress import operation_progress
@@ -218,7 +217,7 @@ def _run_generate(
     set_current_profile(profile)
 
     try:
-        with handle_cli_errors(cli_actor=cli_actor):
+        with handle_cli_errors():
             _require_profile_database(profile)
             with get_database(read_only=False) as db:
                 try:
@@ -370,7 +369,7 @@ def synthetic_reset(
 
     reset_started = False
     try:
-        with handle_cli_errors(cli_actor="synthetic_reset"):
+        with handle_cli_errors():
             if not yes and not terminal.interactive:
                 raise UserError(
                     "Synthetic reset requires --yes outside an interactive terminal.",
@@ -402,7 +401,6 @@ def synthetic_reset(
             seed=seed,
             skip_transform=skip_transform,
             terminal=terminal,
-            cli_actor="synthetic_reset",
         )
         _render_generation_receipt(receipt, terminal=terminal)
         if receipt.partial:

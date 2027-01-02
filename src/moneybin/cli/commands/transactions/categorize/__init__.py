@@ -104,20 +104,17 @@ def categorize_pending(
     from moneybin.services.account_service import AccountService
     from moneybin.services.categorization import CategorizationService
 
-    lowest, highest = parse_amount_range(
-        min_amount, max_amount, cli_actor="categorize_pending"
-    )
+    lowest, highest = parse_amount_range(min_amount, max_amount)
 
     if sort not in {"date", "impact"}:
         abort_cli_error(
             ValueError("--sort must be 'date' or 'impact'."),
             output=output,
             exit_code=2,
-            cli_actor="categorize_pending",
             payload_type=CatPendingPayload,
         )
 
-    with handle_cli_errors(cli_actor="categorize_pending"):
+    with handle_cli_errors():
         with get_database(read_only=True) as db:
             account_id: str | None = None
             if account is not None:
@@ -357,9 +354,7 @@ def categorize_pending(
             no_pager=no_pager,
         )
 
-    render_or_json(
-        envelope, output, render_fn=_render_table, cli_actor="categorize_pending"
-    )
+    render_or_json(envelope, output, render_fn=_render_table)
 
 
 @app.command("commit")
@@ -423,28 +418,18 @@ def categorize_commit(
             raw = json.load(sys.stdin)
     except FileNotFoundError as e:
         abort_cli_error(
-            e,
-            output=output,
-            exit_code=2,
-            cli_actor="categorize_commit",
-            message=f"File not found: {input_path}",
+            e, output=output, exit_code=2, message=f"File not found: {input_path}"
         )
     except json.JSONDecodeError as e:
-        abort_cli_error(
-            e,
-            output=output,
-            exit_code=1,
-            cli_actor="categorize_commit",
-            message=f"Invalid JSON: {e}",
-        )
+        abort_cli_error(e, output=output, exit_code=1, message=f"Invalid JSON: {e}")
 
     try:
         items, parse_errors = validate_items(raw)
     except ValueError as e:
-        abort_cli_error(e, output=output, exit_code=1, cli_actor="categorize_commit")
+        abort_cli_error(e, output=output, exit_code=1)
 
     if items:
-        with handle_cli_errors(cli_actor="categorize_commit"):
+        with handle_cli_errors():
             with get_database(read_only=False) as db:
                 result = CategorizationService(db).orchestrator.categorize_items(items)
     else:
@@ -499,9 +484,7 @@ def categorize_commit(
                 code=error_codes.TRANSACTION_CATEGORIZATION_ERRORS,
             )
         )
-    render_or_json(
-        envelope, output, render_fn=_render_table, cli_actor="categorize_commit"
-    )
+    render_or_json(envelope, output, render_fn=_render_table)
 
     if result.errors > 0 or result.skipped > 0:
         raise typer.Exit(1)
@@ -549,10 +532,9 @@ def categorize_run(
             ),
             output=output,
             exit_code=2,
-            cli_actor="categorize_run",
         )
 
-    with handle_cli_errors(cli_actor="categorize_run"):
+    with handle_cli_errors():
         with get_database(read_only=False) as db:
             data = CategorizationService(db).categorize_run(methods=typed_methods)
 
@@ -579,9 +561,7 @@ def categorize_run(
             receipt=True,
         )
 
-    render_or_json(
-        envelope, output, render_fn=_render_table, cli_actor="categorize_run"
-    )
+    render_or_json(envelope, output, render_fn=_render_table)
 
 
 @app.command("improve-ai")
@@ -602,7 +582,7 @@ def categorize_improve_ai(output: OutputFormat = output_option) -> None:
     from moneybin.protocol.envelope import build_envelope
     from moneybin.services.categorization import CategorizationService
 
-    with handle_cli_errors(cli_actor="categorize_improve_ai"):
+    with handle_cli_errors():
         with get_database(read_only=False) as db:
             count = CategorizationService(db).orchestrator.improve_ai_categories()
 
@@ -625,9 +605,7 @@ def categorize_improve_ai(output: OutputFormat = output_option) -> None:
             receipt=True,
         )
 
-    render_or_json(
-        envelope, output, render_fn=_render_table, cli_actor="categorize_improve_ai"
-    )
+    render_or_json(envelope, output, render_fn=_render_table)
 
 
 @app.command("assist")
@@ -658,9 +636,9 @@ def categorize_assist(
     from moneybin.services.account_service import AccountService
     from moneybin.services.categorization import CategorizationService
 
-    start, end = parse_date_range(date_from, date_to, cli_actor="categorize_assist")
+    start, end = parse_date_range(date_from, date_to)
 
-    with handle_cli_errors(cli_actor="categorize_assist"):
+    with handle_cli_errors():
         with get_database(read_only=True) as db:
             resolver = AccountService(db)
             account_ids = [resolver.resolve_account(a) for a in accounts] or None
@@ -719,9 +697,7 @@ def categorize_assist(
             no_pager=no_pager,
         )
 
-    render_or_json(
-        envelope, output, render_fn=_render_table, cli_actor="categorize_assist"
-    )
+    render_or_json(envelope, output, render_fn=_render_table)
 
 
 @app.command("stats")
@@ -734,18 +710,14 @@ def stats(
     from moneybin.protocol.envelope import build_envelope
     from moneybin.services.categorization import CategorizationService
 
-    with handle_cli_errors(cli_actor="categorize_stats"):
+    with handle_cli_errors():
         with get_database(read_only=True) as db:
             # `stats()` rather than `categorization_stats()`: the typed result
             # already knows how to become the payload the MCP tool returns for
             # the same numbers, so both surfaces report one shape.
             coverage = CategorizationService(db).queries.stats()
 
-    render_or_json(
-        build_envelope(data=coverage.to_payload()),
-        output,
-        cli_actor="categorize_stats",
-    )
+    render_or_json(build_envelope(data=coverage.to_payload()), output)
     if output == OutputFormat.JSON:
         return
 

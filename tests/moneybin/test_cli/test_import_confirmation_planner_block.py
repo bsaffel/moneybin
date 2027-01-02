@@ -101,7 +101,6 @@ def test_confirmation_preserves_committed_planner_block(
 
     with pytest.raises(typer.Exit) as failure:
         _complete_import_confirmation(
-            cli_actor="import_files_command",
             file_path=pending_file,
             request=ImportRequest(confirm=True, save_format=False),
             output=output,

@@ -100,7 +100,7 @@ def fx_rate(
     requested = (
         parse_cli_date(rate_date, "RATE_DATE") if rate_date else None
     )  # a calendar date, not an instant
-    with handle_cli_errors(cli_actor="fx_rate", payload_type=FxRatePayload):
+    with handle_cli_errors(payload_type=FxRatePayload):
         # polars is not cold-start cheap
         from moneybin.services.currency_service import (
             RateUnavailableError,
@@ -148,7 +148,7 @@ def fx_rate(
                 raise
 
     payload = FxRatePayload.from_resolved(resolved)
-    render_or_json(build_envelope(data=payload), output, cli_actor="fx_rate")
+    render_or_json(build_envelope(data=payload), output)
     if output == OutputFormat.JSON:
         return
     emit_human_result(
@@ -180,7 +180,7 @@ def fx_list(
     'override' where your own correction won.
     """
     start, end = parse_date_range(from_date, to_date)
-    with handle_cli_errors(cli_actor="fx_list", payload_type=FxRatesPayload):
+    with handle_cli_errors(payload_type=FxRatesPayload):
         # polars is not cold-start cheap
         from moneybin.services.currency_service import (
             build_currency_service,
@@ -201,7 +201,7 @@ def fx_list(
             for row in resolved
         ],
     )
-    render_or_json(build_envelope(data=payload), output, cli_actor="fx_list")
+    render_or_json(build_envelope(data=payload), output)
     if output == OutputFormat.JSON:
         return
     policy = get_terminal_policy(no_pager=no_pager)
@@ -298,7 +298,7 @@ def fx_set(
     """
     parsed_date = parse_cli_date(rate_date, "RATE_DATE")
     parsed_rate = parse_cli_decimal(rate, "RATE")
-    with handle_cli_errors(cli_actor="fx_set", payload_type=FxOverridePayload):
+    with handle_cli_errors(payload_type=FxOverridePayload):
         # polars is not cold-start cheap
         from moneybin.services.currency_service import (
             build_currency_service,
@@ -321,7 +321,7 @@ def fx_set(
         removed=False,
     )
     if output == OutputFormat.JSON:
-        render_or_json(build_envelope(data=payload), output, cli_actor="fx_set")
+        render_or_json(build_envelope(data=payload), output)
         return
     emit_human_result(
         compose_human_result([
@@ -364,7 +364,7 @@ def fx_delete(
     re-running anything.
     """
     parsed_date = parse_cli_date(rate_date, "RATE_DATE")
-    with handle_cli_errors(cli_actor="fx_delete", payload_type=FxOverridePayload):
+    with handle_cli_errors(payload_type=FxOverridePayload):
         # polars is not cold-start cheap
         from moneybin.services.currency_service import (
             build_currency_service,
@@ -383,7 +383,7 @@ def fx_delete(
         removed=removed,
     )
     if output == OutputFormat.JSON:
-        render_or_json(build_envelope(data=payload), output, cli_actor="fx_delete")
+        render_or_json(build_envelope(data=payload), output)
         return
     pair = f"{payload.from_currency}/{payload.to_currency}"
     policy = get_terminal_policy()

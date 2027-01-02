@@ -13,6 +13,7 @@ import pytest
 from typer.testing import CliRunner
 
 from moneybin.cli.commands.import_cmd import app as import_app
+from moneybin.cli.main import app
 from moneybin.cli.terminal import TerminalPolicy, TerminalSymbols
 from moneybin.privacy.classification import classify
 from moneybin.privacy.payloads.imports import (
@@ -470,7 +471,7 @@ class TestErrorPathsAuditLikeTheirSuccessPaths:
         _mock_get_database(mocker, [])
 
         result = runner.invoke(
-            import_app, ["formats", "show", "no_such_format", "--output", "json"]
+            app, ["import", "formats", "show", "no_such_format", "--output", "json"]
         )
 
         assert result.exit_code == 1
@@ -495,7 +496,7 @@ class TestErrorPathsAuditLikeTheirSuccessPaths:
             lambda: settings,
         )
 
-        result = runner.invoke(import_app, ["status", "--output", "json"])
+        result = runner.invoke(app, ["import", "status", "--output", "json"])
 
         assert result.exit_code == 1
         expected = classify(ImportRawSummaryPayload)

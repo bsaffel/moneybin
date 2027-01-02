@@ -534,7 +534,7 @@ def import_files_command(
     next_steps: list[str] = []
     try:
         with (
-            handle_cli_errors(cli_actor="import_files_command"),
+            handle_cli_errors(),
             repeating_no_file_text(),
         ):
             # Single-file invocations keep fast-fail on missing paths (typo
@@ -795,11 +795,7 @@ def import_files_command(
                     sensitivity="medium",
                     actions=_confirmation_actions(outcome, file_path_str, request),
                 )
-                render_or_json(
-                    confirm_envelope,
-                    OutputFormat.JSON,
-                    cli_actor="import_files_command",
-                )
+                render_or_json(confirm_envelope, OutputFormat.JSON)
                 raise typer.Exit(1) from _exc
             # Text remains text under redirection. This receipt does not prompt;
             # it records the required confirmation and exits nonzero.
@@ -817,9 +813,8 @@ def import_files_command(
                     outcome, overrides, reviewed_omissions
                 )
                 if reviewed_mapping is not None:
-                    with handle_cli_errors(cli_actor="import_files_command"):
+                    with handle_cli_errors():
                         _complete_import_confirmation(
-                            cli_actor="import_files_command",
                             file_path=file_paths[0],
                             request=replace(
                                 request,
@@ -930,12 +925,7 @@ def import_files_command(
     # checking .status proceeds as though the data landed.
     envelope = mark_total_failure(envelope, batch_result)
     if output == OutputFormat.JSON:
-        render_or_json(
-            envelope,
-            output,
-            cli_actor="import_files_command",
-            classes_returned=classes_returned,
-        )
+        render_or_json(envelope, output, classes_returned=classes_returned)
     else:
         # A receipt is the requested result, not optional chatter.  In
         # particular, --quiet cannot hide a saved file, a failed requested
@@ -2557,11 +2547,10 @@ def import_confirm_command(
     from moneybin.services.import_service import confirm_outcome_errors
 
     with (
-        handle_cli_errors(cli_actor="import_confirm_command"),
+        handle_cli_errors(),
         confirm_outcome_errors(),
     ):
         _complete_import_confirmation(
-            cli_actor="import_confirm_command",
             file_path=file_path,
             request=ImportRequest(
                 format_name=format_name,
@@ -2602,7 +2591,6 @@ def _outcome_fact(fields: dict[str, Any]) -> tuple[str, str]:
 
 def _complete_import_confirmation(
     *,
-    cli_actor: str,
     file_path: Path,
     request: ImportRequest,
     output: OutputFormat,
@@ -3004,7 +2992,7 @@ def _complete_import_confirmation(
                     outcome, str(file_path), request, bridge_response=bridge_response
                 ),
             )
-            render_or_json(envelope, OutputFormat.JSON, cli_actor=cli_actor)
+            render_or_json(envelope, OutputFormat.JSON)
             # JSON confirm is a proposal/confirmation loop: exit 0 delivers the
             # next action. Unlike import files, it has not promised ingestion.
             # Keep this asymmetry; explicit text uses the refusal receipt below.
@@ -3032,7 +3020,7 @@ def _complete_import_confirmation(
             }
             envelope = build_envelope(data=data, sensitivity="medium", actions=[])
             if output == OutputFormat.JSON:
-                render_or_json(envelope, output, cli_actor=cli_actor)
+                render_or_json(envelope, output)
             else:
                 _confirm_receipt(
                     f"{get_terminal_policy().symbols.failure} Import failed",
@@ -3169,7 +3157,6 @@ def _complete_import_confirmation(
                 recovery_actions=recovery_actions or None,
             ),
             output,
-            cli_actor=cli_actor,
         )
         if refresh_failed or transform_blocked:
             raise typer.Exit(1)
@@ -3326,7 +3313,6 @@ def import_history(
             ],
         ),
         output,
-        cli_actor="import_history",
     )
     if output == OutputFormat.JSON:
         return
@@ -3618,7 +3604,6 @@ def _preview_pdf(
                     actions=steps,
                 ),
                 output,
-                cli_actor="import_preview",
             )
             if output == OutputFormat.JSON:
                 return
@@ -3652,7 +3637,6 @@ def _preview_pdf(
             },
         ),
         output,
-        cli_actor="import_preview",
     )
     if output == OutputFormat.JSON:
         return
@@ -3709,7 +3693,7 @@ def import_diagnose(
     from moneybin.protocol.envelope import build_envelope
     from moneybin.services.import_service import check_file, outcome_phrase
 
-    with handle_cli_errors(cli_actor="import_diagnose"):
+    with handle_cli_errors():
         # The lazy resolver runs first-run setup, which creates a profile.
         register_profile_resolver(None)
         resolve_profile(read_only=True)
@@ -3731,7 +3715,6 @@ def import_diagnose(
             },
         ),
         output,
-        cli_actor="import_diagnose",
     )
     if output == OutputFormat.TEXT:
         name = terminal_safe_line(row.path)
@@ -4163,7 +4146,6 @@ def _emit_tabular_preview(
             )
         ),
         output,
-        cli_actor="import_preview",
     )
 
 
@@ -4253,11 +4235,7 @@ def formats_list(
         )
     if show_pdf:
         rows.extend(pdf_format_row(pf) for pf in pdf_formats)
-    render_or_json(
-        build_envelope(data=ImportFormatsPayload(formats=rows)),
-        output,
-        cli_actor="import_formats_list",
-    )
+    render_or_json(build_envelope(data=ImportFormatsPayload(formats=rows)), output)
     if output == OutputFormat.JSON:
         return
 
@@ -4369,9 +4347,7 @@ def formats_show(
         # `ImportPdfFormatDetail` of the two payloads this command can return:
         # it is the stricter tier, so a not-found row that names neither
         # over-declares rather than under-.
-        with handle_cli_errors(
-            cli_actor="import_formats_show", payload_type=ImportPdfFormatDetail
-        ):
+        with handle_cli_errors(payload_type=ImportPdfFormatDetail):
             raise UserError(
                 f"Format not found: {name!r}",
                 code=error_codes.IMPORT_SAVED_FORMAT_NOT_FOUND,
@@ -4394,7 +4370,6 @@ def formats_show(
             # signature's columns — 9, 8 and 11 for the shipped formats.
             build_envelope(data=tabular_format_detail(fmt), returned_count=1),
             output,
-            cli_actor="import_formats_show",
         )
         if output == OutputFormat.JSON:
             return
@@ -4453,7 +4428,6 @@ def formats_show(
         # happens to agree, and a field added later must not change it.
         build_envelope(data=pdf_format_detail(pdf_fmt), returned_count=1),
         output,
-        cli_actor="import_formats_show",
     )
     if output == OutputFormat.JSON:
         return
@@ -4593,9 +4567,7 @@ def import_status(
         # so the two cannot drift and the JSON failure gets the audit row every
         # other one gets. Both modes still exit non-zero, which is how a script
         # detects uninitialized state.
-        with handle_cli_errors(
-            cli_actor="import_status", payload_type=ImportRawSummaryPayload
-        ):
+        with handle_cli_errors(payload_type=ImportRawSummaryPayload):
             raise UserError(
                 f"No MoneyBin database at {db_path}.",
                 code=error_codes.INFRA_DATABASE_NOT_INITIALIZED,
@@ -4628,7 +4600,6 @@ def import_status(
             ),
         ),
         output,
-        cli_actor="import_status",
     )
     if output == OutputFormat.JSON:
         return

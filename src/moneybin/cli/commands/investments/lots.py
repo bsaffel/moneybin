@@ -169,9 +169,7 @@ def investments_lots_list(
     ``--output json`` it rides ``summary.degraded_reason``, the same code the
     holdings read uses.
     """
-    with handle_cli_errors(
-        cli_actor="investments_lots_list", payload_type=InvestmentLotsPayload
-    ):
+    with handle_cli_errors(payload_type=InvestmentLotsPayload):
         with get_database(read_only=True) as db:
             result = InvestmentService(db).lots(
                 account_ref=account, security_ref=security, open_only=open_only
@@ -186,7 +184,6 @@ def investments_lots_list(
             degraded_reason=result.degraded_reason,
         ),
         output,
-        cli_actor="investments_lots_list",
     )
     if output == OutputFormat.JSON:
         return
@@ -299,9 +296,7 @@ def investments_lots_select(
         typer.echo("error: pass --lot LOT_ID:QTY (repeatable) or --clear", err=True)
         raise typer.Exit(2)
 
-    with handle_cli_errors(
-        cli_actor="investments_lots_select", payload_type=InvestmentLotsSelectPayload
-    ):
+    with handle_cli_errors(payload_type=InvestmentLotsSelectPayload):
         selections = [] if clear else [_parse_lot_selection(entry) for entry in lot]
         with get_database(read_only=False) as db:
             try:
@@ -355,7 +350,6 @@ def investments_lots_select(
                 degraded_reason=result.degraded_reason,
             ),
             output,
-            cli_actor="investments_lots_select",
         )
         return
     if clear:

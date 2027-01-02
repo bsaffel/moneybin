@@ -150,7 +150,7 @@ def system_audit_list(
         total_count=total,
         returned_count=len(events),
     )
-    render_or_json(envelope, output, cli_actor="system_audit_list")
+    render_or_json(envelope, output)
     if output == OutputFormat.JSON:
         return
     scope = _filter_scope(
@@ -220,7 +220,7 @@ def system_audit_show(
         data=[e.to_dict() for e in events],
         sensitivity="high",
     )
-    render_or_json(envelope, output, cli_actor="system_audit_show")
+    render_or_json(envelope, output)
     if output == OutputFormat.JSON:
         return
     emit_human_result(
@@ -250,7 +250,7 @@ def system_audit_undo(
     """
     from moneybin.services.undo_service import UndoService
 
-    with handle_cli_errors(cli_actor="system_audit_undo"):
+    with handle_cli_errors():
         with get_database(read_only=True) as db:
             detail = UndoService(db).get(operation_id)
         expected_audit_ids = tuple(event.audit_id for event in detail.events)
@@ -331,7 +331,6 @@ def system_audit_undo(
         build_envelope(data=dataclasses.asdict(result), sensitivity="low"),
         output,
         render_fn=_render_text,
-        cli_actor="system_audit_undo",
     )
 
 
@@ -383,7 +382,7 @@ def system_audit_history(
         total_count=total,
         returned_count=len(operations),
     )
-    render_or_json(envelope, output, cli_actor="system_audit_history")
+    render_or_json(envelope, output)
     if output == OutputFormat.JSON:
         return
     scope = _filter_scope(domain=domain, from_ts=from_ts, to_ts=to_ts, actor=actor)
@@ -454,7 +453,7 @@ def system_audit_get(
         },
         sensitivity="high",
     )
-    render_or_json(envelope, output, cli_actor="system_audit_get")
+    render_or_json(envelope, output)
     if output == OutputFormat.JSON:
         return
     state = "Undoable" if detail.can_undo else "Not undoable"
