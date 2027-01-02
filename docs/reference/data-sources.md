@@ -55,7 +55,8 @@ The canonical rule in `core.fct_transactions` is **negative = expense, positive 
 
 | Source | Source-side convention | Where the canonical sign is enforced |
 |---|---|---|
-| `tiller`, `mint` | `negative_is_expense` (already canonical) | No flip; pass-through in `prep.stg_tabular__transactions` |
+| `tiller` | `negative_is_expense` (already canonical) | No flip; pass-through in `prep.stg_tabular__transactions` |
+| `mint` | `sign_from_type` (unsigned `Amount`; `Transaction Type` says `debit` or `credit`) | Signed in tabular transforms (`src/moneybin/extractors/tabular/transforms.py`) |
 | `ynab` | `split_debit_credit` (separate Outflow + Inflow columns) | Merged into one signed `amount` in tabular transforms (`src/moneybin/extractors/tabular/transforms.py`) |
 | OFX | `negative_is_expense` (OFX native) | No flip |
 | PDF | Derived per document: `negative_is_expense` (bank statements) or `negative_is_income` (credit-card charges post positive, payments negative) | Detected during recipe derivation. A `negative_is_income` recipe requires human ratification before it writes, never applied silently; see [PDF sign convention](#pdf-sign-convention) |
@@ -204,7 +205,7 @@ Every other layout, including Maybe / Sure, goes through the column-mapper fallb
   | `Category` | `category` |
   | `Account Name` | account name |
 - **Fields dropped:** `Labels`, `Notes` — Mint's user-applied labels and the Notes column are read but not persisted on this profile. To preserve them, post-import use `moneybin transactions tags add` / `transactions notes add`.
-- **Notes:** Date `%m/%d/%Y`, US number format, sign `negative_is_expense`. Multi-account. Format is preserved by every Mint-successor tool that offered a "bring your history" path.
+- **Notes:** Date `%m/%d/%Y`, US number format, sign `sign_from_type`: debit rows land negative, credit rows positive, and a row with any other type is rejected. Multi-account. Format is preserved by every Mint-successor tool that offered a "bring your history" path.
 
 #### `ynab`
 
@@ -215,13 +216,14 @@ Every other layout, including Maybe / Sure, goes through the column-mapper fallb
   |---|---|
   | `Date` | `transaction_date` |
   | `Payee` | `description` |
+  | `Account` | account name |
   | `Category Group/Category` | `category` |
   | `Outflow` | debit side (merged via `split_debit_credit`) |
   | `Inflow` | credit side |
   | `Memo` | `memo` |
   | `Cleared` | `status` |
 - **Fields dropped:** `Flag`, `Category Group`, `Category` (the un-prefixed columns are dropped in favor of the combined `Category Group/Category` field).
-- **Notes:** Date `%m/%d/%Y`, sign `split_debit_credit`. YNAB envelope state — budgeted-but-unspent, Age of Money, scheduled transactions — does NOT survive; only posted-transaction history lands. Export path: Budget → Export budget data → unzip → `Register.csv`.
+- **Notes:** Date `%m/%d/%Y`, sign `split_debit_credit`. Multi-account. YNAB envelope state — budgeted-but-unspent, Age of Money, scheduled transactions — does NOT survive; only posted-transaction history lands. Export path: Budget → Export budget data → unzip → `Register.csv`.
 
 ### Per-file overrides
 

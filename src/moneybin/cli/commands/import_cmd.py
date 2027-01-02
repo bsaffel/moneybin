@@ -2066,6 +2066,7 @@ _SIGN_LABELS = {
     "negative_is_expense": "Negative amounts are money out",
     "negative_is_income": "Negative amounts are money in",
     "split_debit_credit": "Separate columns for money out and money in",
+    "sign_from_type": "Debits are money out, credits are money in",
 }
 
 

@@ -32,6 +32,10 @@ _BUILTIN_FORMATS_DIR = (
 SignConventionType = Literal[
     "negative_is_expense", "negative_is_income", "split_debit_credit"
 ]
+#: What a stored format or plan can carry. ``sign_from_type`` reads the sign from
+#: a debit/credit column beside an unsigned amount; only a built-in format names
+#: it, so ``--sign`` and the MCP tools do not offer it.
+FormatSignConventionType = SignConventionType | Literal["sign_from_type"]
 NumberFormatType = Literal["us", "european", "swiss_french", "zero_decimal"]
 ConfidenceType = Literal["high", "medium", "low"]
 
@@ -82,7 +86,7 @@ class TabularFormat(BaseModel, frozen=True):
     field_mapping: dict[str, str]
     """Destination field → source column name mapping."""
 
-    sign_convention: SignConventionType
+    sign_convention: FormatSignConventionType
     """How amounts are represented in the source."""
 
     date_format: str

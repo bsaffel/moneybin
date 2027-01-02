@@ -170,7 +170,7 @@ MoneyBin preserves the source columns each format profile knows about. Everythin
 |--------|------------|---------------|---------------|--------|-----------|---------------|
 | **Tiller** | 🟡 (text kept; map it to a category) | ✅ (Full Description) | ❌ No | ❌ source-side; rebuild via `transactions splits` | 🟡 detected post-load via matching | ✅ multi-account in one file |
 | **Mint** | 🟡 (text kept; map it to a category) | ✅ (Original Description) | ❌ (Labels column dropped) | ❌ No | 🟡 detected post-load | ✅ multi-account in one file |
-| **YNAB** | 🟡 (Category Group/Category text kept; map it to a category) | ✅ (Memo) | ❌ (Flag dropped) | ❌ source-side; rebuild via `transactions splits` | 🟡 detected post-load | ✅ Yes |
+| **YNAB** | 🟡 (Category Group/Category text kept; map it to a category) | ✅ (Memo) | ❌ (Flag dropped) | ❌ source-side; rebuild via `transactions splits` | 🟡 detected post-load | ✅ multi-account in one file |
 | **Generic CSV** (Maybe / Sure, Lunch Money, Monarch, Copilot) | 🟡 if a category column is detected (text kept; map it to a category) | ✅ if a memo/notes column is detected | ❌ No | ❌ No | 🟡 detected post-load | ✅ if column present, else use `--new-account` |
 | **OFX / QFX / QBO** | ❌ (format carries none) | ✅ (`<MEMO>`) | ❌ No | ❌ No | 🟡 detected post-load | ✅ Yes |
 | **Plaid sync** | 🟡 (Plaid's PFC taxonomy, separate from MoneyBin categories) | 🟡 (`memo` is always NULL; Plaid's raw text lands in the separate `original_description` column) | ❌ No | ❌ No | 🟡 detected post-load | ✅ Yes |
@@ -510,6 +510,8 @@ MoneyBin stores expenses as negative and income as positive. Institutions encode
 | `negative_is_expense` | Negative = expense (most common) | Chase, Wells Fargo |
 | `negative_is_income` | Negative = income (inverted) | Some credit cards |
 | `split_debit_credit` | Separate debit and credit columns | Citi, many European banks |
+
+The built-in `mint` profile uses `sign_from_type` instead, which `--sign` does not accept: Mint amounts carry no sign, so the Transaction Type column decides.
 
 **An inferred inversion stops for a person.** On first contact with a tabular format, inferring `negative_is_income` blocks the import instead of silently flipping every amount. MoneyBin asks a person to confirm this really is a credit-card-shaped ledger. Answer in one of two ways:
 
@@ -1132,7 +1134,7 @@ Tabular formats: 4
 ┃ name              ┃ institution ┃ sign convention     ┃ date format ┃ source  ┃
 ┡━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━╇━━━━━━━━━┩
 │ everyday-checking │ unknown     │ split_debit_credit  │ %Y-%m-%d    │ user    │
-│ mint              │ Mint        │ negative_is_expense │ %m/%d/%Y    │ builtin │
+│ mint              │ Mint        │ sign_from_type      │ %m/%d/%Y    │ builtin │
 │ tiller            │ Tiller      │ negative_is_expense │ %m/%d/%Y    │ builtin │
 │ ynab              │ YNAB        │ split_debit_credit  │ %m/%d/%Y    │ builtin │
 └───────────────────┴─────────────┴─────────────────────┴─────────────┴─────────┘
