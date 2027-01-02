@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+import yaml
 from typer.testing import CliRunner
 
 from moneybin.cli.main import app
@@ -164,10 +165,20 @@ def test_opener_keeps_authority_out_of_argv_and_output(
     assert options["stdout"] == options["stderr"] == subprocess.DEVNULL
 
 
-def test_live_requires_an_enabled_profile(tmp_path: Path, launch: AsyncMock) -> None:
+@pytest.mark.parametrize("reason", ["disabled", "no_client"])
+def test_live_requires_an_enabled_profile(
+    tmp_path: Path, launch: AsyncMock, reason: str
+) -> None:
     from tests.moneybin.test_services.test_remote_launch_gate import saved_profile
 
-    profile, _, _, database = saved_profile(tmp_path, tmp_path / "state", enabled=False)
+    profile, _, _, database = saved_profile(
+        tmp_path, tmp_path / "state", enabled=reason != "disabled"
+    )
+    if reason == "no_client":
+        path = tmp_path / "profiles" / profile / "config.yaml"
+        config = yaml.safe_load(path.read_text())
+        del config["mcp"]["remote"]["upstream_client_id"]
+        path.write_text(yaml.safe_dump(config))
     result = CliRunner().invoke(app, [*SETUP, "--live", "-p", profile])
     assert result.exit_code == 1, result.output
     assert "already enabled" in result.stderr
@@ -248,6 +259,7 @@ async def test_live_adapter_binds_review_and_activity_to_the_paired_worker(
     from moneybin.privacy.authorization import VerifiedConnection
     from moneybin.services.assistant_setup.connection import (
         ConnectionAttempt,
+        GuidedStepError,
         ObservedConnection,
     )
     from moneybin.services.remote_access.control_client import RemoteOperatorClient
@@ -262,6 +274,11 @@ async def test_live_adapter_binds_review_and_activity_to_the_paired_worker(
     setup = live_setup(profile)
     binding = ConnectionAttempt(profile, "chatgpt", "cli")
     await setup.inspect(binding)
+    with setup.ownership(binding):
+        with pytest.raises(GuidedStepError):
+            await setup.prepare(binding)
+        with pytest.raises(GuidedStepError):
+            await setup.publish(binding, deployment.resource_url)
     generation = "a" * 32
     expires_at = datetime.now(UTC) + timedelta(minutes=1)
     await setup.from_pairing(

@@ -20,44 +20,9 @@ if TYPE_CHECKING:
 
 def live_setup(profile: str) -> "GuidedSetup":
     """Connect only to the selected profile's already enabled deployment."""
-    from moneybin.mcp.remote.guided_setup import GuidedSetupAdapter
-    from moneybin.mcp.remote.native_session import native_request
-    from moneybin.services.assistant_setup.connection import (
-        ConnectionPhase,
-        Readiness,
-        StalePreflightError,
-    )
-    from moneybin.services.profile_service import ProfileService
-    from moneybin.services.remote_access.control_client import RemoteOperatorClient
-    from moneybin.services.remote_access.models import ProfileDeployment
+    from moneybin.services.assistant_setup.guided_setup import configured_setup
 
-    class ConfiguredReadiness(Readiness):
-        def phase(self) -> ConnectionPhase:
-            # Reconnection has no enrollment steps. The adapter checks worker
-            # readiness and pairing verifies sign-in, not a saved passkey flag.
-            return "waiting_for_runtime"
-
-    async def configured(deployment: ProfileDeployment) -> Readiness:
-        if not ProfileService().is_registered(deployment.profile_id):
-            raise StalePreflightError
-        return ConfiguredReadiness(
-            address=deployment.resource_url,
-            profile="pass",
-            helpers="unknown",
-            storage="unknown",
-            owner="unknown",
-            communication="unknown",
-            identity=True,
-            passkey=False,
-            published=True,
-        )
-
-    return GuidedSetupAdapter(
-        native_request(profile).spec.deployment,
-        readiness=configured,
-        activity=RemoteOperatorClient.client_activity,
-        financial_changes=True,
-    )
+    return configured_setup(profile)
 
 
 def open_browser(url: str) -> bool:

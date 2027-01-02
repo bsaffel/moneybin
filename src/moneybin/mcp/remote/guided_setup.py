@@ -1,15 +1,10 @@
-"""Explicit bridge from one guided setup launch to its private deployment."""
+"""Add private node preparation and publication to the shared setup flow."""
 
-from collections.abc import Awaitable, Callable, Generator
-from contextlib import contextmanager
-from datetime import datetime
-from hashlib import sha256
-from typing import Protocol
+from collections.abc import Awaitable, Callable
 
 from moneybin.config import MoneyBinSettings
 from moneybin.mcp.remote.private_setup import PrivateSetup
 from moneybin.mcp.remote.setup_ingress import NodeSession
-from moneybin.privacy.authorization import VerifiedConnection
 from moneybin.secrets import (
     REMOTE_MCP_ENROLLMENT,
     SecretNotFoundError,
@@ -17,55 +12,20 @@ from moneybin.secrets import (
     SecretUnavailableError,
 )
 from moneybin.services.assistant_setup.connection import (
-    ClientProbe,
     ConnectionAttempt,
-    ConnectionEvidence,
     GuidedStepError,
-    ObservedConnection,
-    Preflight,
     Readiness,
     StalePreflightError,
 )
-from moneybin.services.profile_config import read_profile_config
-from moneybin.services.remote_access.control import LocalControlError
-from moneybin.services.remote_access.control_client import RemoteOperatorClient
-from moneybin.services.remote_access.launch_gate import persisted_disabled
-from moneybin.services.remote_access.models import GrantApproval, ProfileDeployment
-from moneybin.services.remote_access.review import (
-    ConnectionReview,
-    ReviewUnavailableError,
+from moneybin.services.assistant_setup.guided_setup import (
+    ActivityReader,
+    DeploymentSetup,
 )
-from moneybin.temporal import parse_utc
+from moneybin.services.remote_access.models import ProfileDeployment
 
 
-class _ClientActivity(Protocol):
-    """Fresh readback from the deployment-bound control client."""
-
-    @property
-    def observed_at(self) -> datetime: ...
-
-    @property
-    def approval(self) -> GrantApproval: ...
-
-    @property
-    def standing_consent(self) -> bool: ...
-
-
-class _ActivityReader(Protocol):
-    """The operator's unbound activity method, supplied explicitly by the launcher."""
-
-    async def __call__(
-        self,
-        client: RemoteOperatorClient,
-        connection: VerifiedConnection,
-        /,
-        *,
-        expected_generation: str,
-    ) -> _ClientActivity | None: ...
-
-
-class GuidedSetupAdapter:
-    """One trusted launcher supplies the node session and independent observations."""
+class GuidedSetupAdapter(DeploymentSetup):
+    """Bind private setup to its node session when provisioning is requested."""
 
     def __init__(
         self,
@@ -73,7 +33,7 @@ class GuidedSetupAdapter:
         *,
         node: NodeSession | None = None,
         readiness: Callable[[ProfileDeployment], Awaitable[Readiness]],
-        activity: _ActivityReader,
+        activity: ActivityReader,
         financial_changes: bool = False,
     ) -> None:
         """Bind every control operation to the reviewed deployment."""
@@ -81,76 +41,28 @@ class GuidedSetupAdapter:
             if node is None:
                 raise ValueError("Private preparation requires a node session.")
             self._private = (intent, node)
-            self._deployment = intent.bootstrap.finalize(
+            deployment = intent.bootstrap.finalize(
                 owner_subject=intent.owner_spec.owner_id
             )
         else:
             self._private = None
-            self._deployment = intent
-        self._readiness = readiness
-        self._activity = activity
-        # Only a launcher that displays persistent changes may request these terms.
-        self._financial_changes = financial_changes
-        self._operator = RemoteOperatorClient(self._deployment)
-        self._binding: ConnectionAttempt | None = None
-        self._owned = False
-        self.begin_pairing = self._operator.begin_pairing
-        self.cancel_pairing = self._operator.cancel_pairing
-        self.resume = self._operator.resume
-        self.unlock = self._operator.unlock
+            deployment = intent
+        super().__init__(
+            deployment,
+            readiness=readiness,
+            activity=activity,
+            financial_changes=financial_changes,
+        )
 
-    async def inspect(self, binding: ConnectionAttempt) -> Preflight:
-        """Pin the reviewed profile, effective settings and independent checks."""
-        deployment = self._deployment
-        if binding.profile != deployment.profile_id or self._binding not in (
-            None,
-            binding,
-        ):
-            raise StalePreflightError
-        self._binding = binding
-        readiness = await self._readiness(deployment)
-        settings = MoneyBinSettings(profile=binding.profile)
-        config = settings.mcp.remote
-        document = read_profile_config(settings.profile_dir)
+    def _check_configuration(self, settings: MoneyBinSettings) -> None:
         if self._private is None:
-            if not config.enabled:
-                raise StalePreflightError
-        else:
-            intent, _ = self._private
-            if settings.profile_dir.resolve() != intent.directory or (
-                config.enabled and config.upstream_client_id != intent.client_id
-            ):
-                raise StalePreflightError
-        if (
-            readiness.address != deployment.resource_url
-            or readiness.published != config.enabled
-            or (
-                config.enabled
-                and (
-                    persisted_disabled(document)
-                    or config.resource_url != deployment.resource_url
-                    or config.identity_issuer != deployment.identity_issuer
-                    or config.owner_subject != deployment.owner_subject
-                    or config.state_dir != deployment.state_dir
-                )
-            )
+            return super()._check_configuration(settings)
+        intent, _ = self._private
+        config = settings.mcp.remote
+        if settings.profile_dir.resolve() != intent.directory or (
+            config.enabled and config.upstream_client_id != intent.client_id
         ):
             raise StalePreflightError
-        revision = sha256(
-            repr((document, config, settings.database.path)).encode()
-        ).hexdigest()
-        return Preflight(binding, revision, readiness, config.unlock_lease_seconds)
-
-    @contextmanager
-    def ownership(self, binding: ConnectionAttempt) -> Generator[None]:
-        """Serialize this launch. PrivateSetup takes the non-nestable profile locks."""
-        if binding != self._binding or self._owned:
-            raise GuidedStepError
-        self._owned = True
-        try:
-            yield
-        finally:
-            self._owned = False
 
     async def prepare(self, binding: ConnectionAttempt) -> None:
         """Resume a saved enrollment through the journal without repeating node setup."""
@@ -171,92 +83,3 @@ class GuidedSetupAdapter:
             raise GuidedStepError
         intent, node = self._private
         await intent.publish(node, profile=binding.profile, address=address)
-
-    async def runtime(self, binding: ConnectionAttempt) -> ConnectionEvidence:
-        """Bracket the paged catalog with status checks on the same worker."""
-        if binding != self._binding:
-            raise StalePreflightError
-        unavailable = ConnectionEvidence(binding, None, False, None)
-        try:
-            status = await self._operator.status()
-        except LocalControlError:
-            return unavailable
-        generation = status.get("generation")
-        locked = status.get("locked")
-        expiry = status.get("expires_at")
-        if (
-            status.get("available") is not True
-            or status.get("ready") is not True
-            or status.get("profile") != binding.profile
-            or status.get("resource") != self._deployment.resource_url
-            or status.get("issuer") != self._deployment.identity_issuer
-            or not isinstance(generation, str)
-            or not generation
-            or not isinstance(locked, bool)
-            or (expiry is not None and not isinstance(expiry, str))
-        ):
-            return unavailable
-        rows: list[ObservedConnection] = []
-        cursor = None
-        while True:
-            page = await self._operator.connections(after=cursor)
-            for row in page.items:
-                if row.verified_host != binding.expected_host:
-                    continue
-                rows.append(
-                    ObservedConnection(
-                        binding,
-                        generation,
-                        row.connection.connection_id,
-                        approved=row.approval is not None
-                        and row.grant_id is not None
-                        and not row.revoked
-                        and not row.expired,
-                        revoked=row.revoked,
-                        expired=row.expired,
-                        recipient=row.connection,
-                    )
-                )
-            if page.next_cursor is None:
-                break
-            if cursor is not None and page.next_cursor <= cursor:
-                raise ReviewUnavailableError
-            cursor = page.next_cursor
-        if await self._operator.status() != status:
-            return unavailable
-        return ConnectionEvidence(
-            binding,
-            generation,
-            True,
-            locked,
-            tuple(rows),
-            self._deployment.resource_url,
-            None if expiry is None else parse_utc(expiry),
-            session_bound=status.get("session_bound") is True,
-        )
-
-    async def from_pairing(
-        self, *, attempt: str, generation: str, expected_host: str, expires_at: datetime
-    ) -> ConnectionReview | None:
-        """Only the worker's one-use receipt selects a recipient for approval."""
-        return await ConnectionReview.from_pairing(
-            deployment=self._deployment,
-            attempt=attempt,
-            generation=generation,
-            expected_host=expected_host,
-            financial_changes=self._financial_changes,
-            expires_at=expires_at,
-        )
-
-    async def verify(self, current: ObservedConnection) -> ClientProbe | None:
-        """Ask for authenticated activity, never issue a financial query."""
-        if current.binding != self._binding or current.recipient is None:
-            raise ReviewUnavailableError
-        activity = await self._activity(
-            self._operator, current.recipient, expected_generation=current.generation
-        )
-        if activity is None:
-            return None
-        return ClientProbe(
-            current, activity.observed_at, activity.approval, activity.standing_consent
-        )
