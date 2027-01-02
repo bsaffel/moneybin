@@ -23,6 +23,7 @@ from moneybin.mcp.decorator import mcp_tool
 from moneybin.mcp.direct_input import require_no_pending_input
 from moneybin.mcp.filters import LimitFilter
 from moneybin.mcp.remote.context import confirmation_context
+from moneybin.mcp.sharing_consent import require_remembered_write_consent
 from moneybin.privacy.metadata import (
     classified_value,
     mapping_value,
@@ -363,6 +364,7 @@ def _apply_taxonomy_targets(
 ) -> list[TaxonomyStateResult]:
     """Revalidate and apply taxonomy targets on one write connection."""
     with get_database(read_only=False) as db:
+        require_remembered_write_consent(db)
         service = CategorizationService(db)
 
         def verify(plan: TaxonomyTargetPlan) -> None:

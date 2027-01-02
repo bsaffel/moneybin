@@ -19,6 +19,9 @@ from moneybin.privacy.disclosure import remote_host_for_recipient_name
 from moneybin.privacy.taxonomy import DataClass
 from moneybin.services.assistant_setup.models import Assistant, LaunchContext
 from moneybin.services.remote_access.models import (
+    FINANCIAL_CLASSES,
+    FINANCIAL_OPERATIONS,
+    FINANCIAL_PURPOSE,
     REPORT_CLASSES,
     REPORT_OPERATIONS,
     GrantApproval,
@@ -373,12 +376,20 @@ class ConnectionSession:
             host = remote_host_for_recipient_name(expected)
             now = datetime.now(UTC)
             decline_end = terms.decline_expires_at or terms.expires_at
+            reports = terms.operations == REPORT_OPERATIONS and (
+                terms.expires_at is not None or terms.classes == REPORT_CLASSES
+            )
+            financial = (
+                terms.operations == FINANCIAL_OPERATIONS
+                and terms.classes == FINANCIAL_CLASSES
+                and terms.purpose == FINANCIAL_PURPOSE
+                and terms.expires_at is None
+            )
             if (
                 host is None
                 or terms.recipient != host.display_name
                 or terms.profile != self.binding.profile
-                or terms.operations != REPORT_OPERATIONS
-                or (terms.expires_at is None and terms.classes != REPORT_CLASSES)
+                or not (reports or financial)
                 or (terms.expires_at is not None and now >= terms.expires_at)
                 or decline_end is None
                 or now >= min(terms.review_expires_at, decline_end)
@@ -587,6 +598,7 @@ class ConnectionSession:
             or not self.active_connection
             or not self.unlocked_at
             or not self.terms
+            or self.choice not in ("allow", "decline")
         ):
             raise GuidedStepError
         probe = await setup.verify(self.active_connection)
@@ -606,7 +618,8 @@ class ConnectionSession:
             or probe.observed_at.tzinfo is None
             or not self.unlocked_at <= probe.observed_at <= now
             or not probe.approval
-            or probe.approval.operations != frozenset(self.terms.operations)
+            or probe.approval.operations
+            != frozenset(self.terms.operations_for(self.choice))
             or probe.approval.expires_at != self.approval_expires_at
             or probe.approval.remembered is not (self.approval_expires_at is None)
             or (self.choice == "allow" and not probe.standing_consent)
@@ -621,7 +634,7 @@ class ConnectionSession:
             authorize_disclosure(
                 current.recipient,
                 classes,
-                self.terms.purpose,
+                self.terms.purpose_for(self.choice),
                 now,
                 approval=probe.approval,
             )

@@ -30,8 +30,12 @@ from moneybin.services.remote_access.control import (
 from moneybin.services.remote_access.control_client import RemoteOperatorClient
 from moneybin.services.remote_access.launch_gate import persisted_disabled
 from moneybin.services.remote_access.models import (
+    FINANCIAL_CLASSES,
+    FINANCIAL_OPERATIONS,
+    FINANCIAL_PURPOSE,
     REPORT_CLASSES,
     REPORT_OPERATIONS,
+    REPORT_PURPOSE,
     ConnectionSummary,
     GrantApproval,
     ProfileDeployment,
@@ -74,6 +78,14 @@ class ReviewTerms:
     review_expires_at: datetime
     decline_expires_at: datetime | None = None
 
+    def operations_for(self, choice: str) -> tuple[str, ...]:
+        """Decline never inherits the write operations shown for Allow."""
+        return self.operations if choice == "allow" else REPORT_OPERATIONS
+
+    def purpose_for(self, choice: str) -> str:
+        """Bind disclosure to the purpose actually authorized."""
+        return self.purpose if choice == "allow" else REPORT_PURPOSE
+
 
 class ConnectionReview:
     """Keep one server-side instance per correlated OAuth result, never per POST."""
@@ -87,6 +99,7 @@ class ConnectionReview:
         generation: str,
         expected_host: str,
         expires_at: datetime,
+        financial_changes: bool = False,
     ) -> Self | None:
         """Consume the launcher's one-use receipt. Only a pending login returns None."""
         if (
@@ -113,6 +126,7 @@ class ConnectionReview:
             expected_host=expected_host,
             expires_at=expires_at,
             connection=connection,
+            financial_changes=financial_changes,
         )
 
     def __init__(
@@ -124,6 +138,7 @@ class ConnectionReview:
         connection: VerifiedConnection,
         expected_host: str,
         expires_at: datetime,
+        financial_changes: bool = False,
     ) -> None:
         """Accept only the launcher's trusted attempt and OAuth identity."""
         if (
@@ -138,6 +153,7 @@ class ConnectionReview:
         ):
             raise ReviewUnavailableError
         self._deployment = deployment
+        self._financial_changes = financial_changes is True
         self._attempt = attempt
         self._generation = generation
         self._connection = connection
@@ -315,9 +331,15 @@ class ConnectionReview:
                 revision=secrets.token_urlsafe(32),
                 recipient=host.display_name,
                 profile=self._deployment.profile_id,
-                purpose="Read financial reports",
-                operations=REPORT_OPERATIONS,
-                classes=REPORT_CLASSES,
+                purpose=FINANCIAL_PURPOSE
+                if self._financial_changes
+                else REPORT_PURPOSE,
+                operations=FINANCIAL_OPERATIONS
+                if self._financial_changes
+                else REPORT_OPERATIONS,
+                classes=FINANCIAL_CLASSES
+                if self._financial_changes
+                else REPORT_CLASSES,
                 disclosure=ConsentService.host_statement(host, SHARING_CATEGORY),
                 standing_consent=self._standing is not None,
                 expires_at=None,
@@ -376,11 +398,11 @@ class ConnectionReview:
                     raise ReviewUnavailableError
                 approval = GrantApproval(
                     connection=self._connection,
-                    operations=frozenset(terms.operations),
+                    operations=frozenset(terms.operations_for(choice)),
                     classes=frozenset(
                         terms.classes if choice == "allow" else (DataClass.AGGREGATE,)
                     ),
-                    purpose=terms.purpose,
+                    purpose=terms.purpose_for(choice),
                     expires_at=expires_at,
                     remembered=expires_at is None,
                     policy_version=DISCLOSURE_POLICY_VERSION,

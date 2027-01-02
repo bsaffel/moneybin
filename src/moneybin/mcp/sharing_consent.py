@@ -305,6 +305,18 @@ def sharing_gate_scope(gate: SharingGate | None) -> Generator[None]:
         _active_gate.reset(token)
 
 
+def require_remembered_write_consent(db: Database) -> None:
+    """Check the owner's separate sharing record even for a Low write receipt."""
+    remote = current_remote_context()
+    if remote is None or not remote.request.grant.approval.remembered:
+        return
+    gate = _active_gate.get()
+    if gate is None:
+        raise SharingGate(host=None).refusal_error()
+    if not gate.granted(db):
+        raise gate.refusal_error()
+
+
 def require_consent_for_query(db: Database, sql: str) -> None:
     """Refuse a gated query, before it runs, on the tier of every column it reads.
 

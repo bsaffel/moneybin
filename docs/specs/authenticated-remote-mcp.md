@@ -23,10 +23,15 @@ and uses Auth0. This spec defines the self-hosted runtime and the authorization
 contract a hosted runtime must preserve; it does not select hosted compute or
 database custody. Local stdio remains the default transport.
 
-**Implementation boundary.** The current browser Allow grants report reads.
-The remote worker can execute selected category changes under synthetic grants.
-A supported owner path to authorize those changes and real client acceptance
-are still required. Existing report approvals never acquire writes automatically.
+**Implementation boundary.** Guided setup defaults to report reads. A trusted
+launcher that displays the broader terms can offer one decision covering
+reports and persistent category creation or reactivation. This excludes
+merchant browsing, deactivation, deletion and SQL. A remembered category
+change requires current sharing consent on the write connection even when
+the receipt is Low. Decline permits only
+time-limited Low aggregate reports. Existing report approvals never acquire
+writes automatically. Production wizard activation and real client acceptance
+are still required.
 
 ## Scope and ownership
 
