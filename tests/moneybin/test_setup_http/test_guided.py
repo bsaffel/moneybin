@@ -81,7 +81,7 @@ class OfflineSetup:
         self.pending = 1
         self.pending_probes = 1
         self.grant_seconds = 3600
-        self.remember = False
+        self.remember = self.financial = False
         self.standing = False
         self.approval: GrantApproval | None = None
         self.recipient = VerifiedConnection(
@@ -187,11 +187,11 @@ class OfflineSetup:
         self.standing = choice == "allow" or terms.standing_consent
         self.approval = GrantApproval(
             connection=self.recipient,
-            operations=frozenset(terms.operations),
+            operations=frozenset(terms.operations_for(choice)),
             classes=frozenset(
                 terms.classes if choice == "allow" else [DataClass.AGGREGATE]
             ),
-            purpose=terms.purpose,
+            purpose=terms.purpose_for(choice),
             expires_at=terms.decline_expires_at
             if choice == "decline" and self.remember
             else terms.expires_at,
@@ -253,6 +253,19 @@ class OfflineSetup:
             expires_at=datetime.now(UTC) + timedelta(seconds=self.grant_seconds),
             review_expires_at=expires_at,
         )
+        if self.financial:
+            from moneybin.services.remote_access.models import (
+                FINANCIAL_CLASSES,
+                FINANCIAL_OPERATIONS,
+                FINANCIAL_PURPOSE,
+            )
+
+            self.review.review.return_value = replace(
+                self.review.review.return_value,
+                purpose=FINANCIAL_PURPOSE,
+                operations=FINANCIAL_OPERATIONS,
+                classes=FINANCIAL_CLASSES,
+            )
         if self.remember:
             self.review.review.return_value = replace(
                 self.review.review.return_value,
@@ -1445,3 +1458,45 @@ async def test_lost_pairing_reply_abandons_attempt(
         assert setup.binding and setup.cancelled == [
             (setup.binding.attempt, GENERATION)
         ]
+
+
+async def test_configured_review_never_verifies_old_report_permission() -> None:
+    from moneybin.services.remote_access.models import (
+        REPORT_CLASSES,
+        REPORT_OPERATIONS,
+        REPORT_PURPOSE,
+    )
+
+    setup = OfflineSetup()
+    setup.financial = setup.remember = True
+    setup.pending_probes = 0
+    routes = app.setup_routes(
+        profile="example", launch_context="cli", guided_setup=setup, configured=True
+    )
+    spec = app.guided_openapi(configured=True)
+    async with open_tab(routes) as tab:
+        path = await unlocked(tab, setup)
+        for action in ("preparations", "publication-requests"):
+            assert ROOT + "/{id}/" + action not in spec["paths"]
+            result = await tab.client.post(
+                path + "/" + action, headers=headers(6, action)
+            )
+            assert result.status_code == 404
+        assert (
+            setup.approval and "taxonomy.category.present" in setup.approval.operations
+        )
+        setup.approval = setup.approval.model_copy(
+            update={
+                "operations": frozenset(REPORT_OPERATIONS),
+                "classes": frozenset(REPORT_CLASSES),
+                "purpose": REPORT_PURPOSE,
+            }
+        )
+        result = await tab.client.post(
+            path + "/verifications", headers=headers(6, "old")
+        )
+        assert result.json()["phase"] == "verification_pending"
+        assert (
+            await tab.client.post(path + "/finish", headers=headers(7, "finish"))
+        ).is_error
+        assert setup.review.decide.await_count == 1

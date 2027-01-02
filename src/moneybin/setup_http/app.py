@@ -32,17 +32,11 @@ from moneybin.setup_http.schemas import (
 from moneybin.setup_http.sessions import Sessions
 
 _RESOURCE = ROOT + "/{id}"
-_GUIDED = tuple(
+_PAIRING = tuple(
     _RESOURCE + "/" + suffix
-    for suffix in (
-        "preparations",
-        "publication-requests",
-        "pairings",
-        "decisions",
-        "unlocks",
-        "verifications",
-    )
+    for suffix in ("pairings", "decisions", "unlocks", "verifications")
 )
+_GUIDED = (*_PAIRING, _RESOURCE + "/preparations", _RESOURCE + "/publication-requests")
 _ROUTES = {
     ROOT: ("POST",),
     _RESOURCE: ("GET", "DELETE"),
@@ -63,6 +57,7 @@ def setup_routes(
     launch_context: LaunchContext,
     connection_check: ConnectionCheck | None = None,
     guided_setup: GuidedSetup | None = None,
+    configured: bool = False,
 ) -> list[Route]:
     """Build the local workflow routes for one trusted invocation."""
     sessions = Sessions(profile, launch_context, connection_check, guided_setup)
@@ -73,6 +68,7 @@ def setup_routes(
         return JSONResponse({
             "profile": sessions.profile,
             "launch_context": sessions.context,
+            **({"configured": True} if configured else {}),
             **({"guided": True} if guided_setup is not None else {}),
         })
 
@@ -82,7 +78,8 @@ def setup_routes(
     ]
     if guided_setup is not None:
         routes.extend(
-            Route(path, sessions.handle, methods=["POST"]) for path in _GUIDED
+            Route(path, sessions.handle, methods=["POST"])
+            for path in (_PAIRING if configured else _GUIDED)
         )
     if connection_check is not None or guided_setup is not None:
         routes.extend(
@@ -294,19 +291,20 @@ def connection_openapi() -> dict[str, Any]:
     return spec
 
 
-def guided_openapi() -> dict[str, Any]:
-    """Describe the extra operations available only with offline guidance."""
+def guided_openapi(*, configured: bool = False) -> dict[str, Any]:
+    """Describe the configured launcher or the full offline workflow."""
     spec = connection_openapi()
     spec["info"].update(
-        title="MoneyBin offline guided setup",
+        title="MoneyBin live connection setup"
+        if configured
+        else "MoneyBin offline guided setup",
         description=(
-            "Test dependencies only. Require the launch cookie and tab proof. "
-            "Creation, publication, decisions and unlocks accept JSON. Only connections "
-            "accepts query parameters. Pairings, decisions, unlocks and verifications "
-            "are single use. "
+            "Require the launch cookie and tab proof. "
+            "Only connections accepts query parameters. Pairings, decisions, "
+            "unlocks and verifications are single use. "
             "Replaying a successful POST to one of these endpoints returns 409. "
             "Verification requires fresh client evidence. Finish rechecks that evidence "
-            "and closes only a completed simulation. No live access is granted."
+            "before closing setup. Closing setup preserves access decisions."
         ),
     )
     _, definitions = models_json_schema(
@@ -321,7 +319,7 @@ def guided_openapi() -> dict[str, Any]:
     spec["components"]["schemas"].update(definitions["$defs"])
     finish = spec["paths"][_RESOURCE + "/finish"]["post"]["responses"]
     finish["200"].update(_content("SessionStatus", "ConnectionSessionStatus"))
-    for path in _GUIDED:
+    for path in _PAIRING if configured else _GUIDED:
         operation = _operation(path, "POST", injected=True)
         responses = operation["responses"]
         responses["503"] = {"$ref": "#/components/responses/Error503"}

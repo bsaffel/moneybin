@@ -4,7 +4,7 @@ import asyncio
 import re
 import subprocess  # noqa: S404  # fixed macOS system opener
 import sys
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 import typer
 
@@ -13,6 +13,16 @@ from moneybin.cli.utils import get_verbose_flag, resolve_profile, stash_cli_flag
 from moneybin.config import get_current_profile, register_profile_resolver
 from moneybin.errors import UserError
 from moneybin.utils.user_config import normalize_profile_name
+
+if TYPE_CHECKING:
+    from moneybin.services.assistant_setup.connection import GuidedSetup
+
+
+def live_setup(profile: str) -> "GuidedSetup":
+    """Connect only to the selected profile's already enabled deployment."""
+    from moneybin.services.assistant_setup.guided_setup import configured_setup
+
+    return configured_setup(profile)
 
 
 def open_browser(url: str) -> bool:
@@ -42,10 +52,17 @@ def remote_setup(
     profile: Annotated[
         str | None, typer.Option("--profile", "-p", help="Existing MoneyBin profile.")
     ] = None,
+    live: Annotated[
+        bool,
+        typer.Option(
+            "--live", help="Offer live pairing for an already enabled remote profile."
+        ),
+    ] = False,
 ) -> None:
-    """Review desktop setup or a redacted report export on this Mac.
+    """Review assistant setup on this Mac.
 
-    Opens one temporary local page. No installation, export or live access.
+    The temporary page offers desktop and export guidance by default.
+    --live adds a connection review. It cannot start or publish the service.
     """
     from moneybin.services.profile_service import ProfileService
     from moneybin.setup_http import launch_setup
@@ -87,9 +104,28 @@ def remote_setup(
         )
         raise typer.Exit(1)
 
+    try:
+        guided = live_setup(selected) if live else None
+    except (RuntimeError, ValueError, OSError, ImportError):
+        render_note(
+            "Live setup requires an already enabled remote profile and the Mac runtime. "
+            "Retry without --live for desktop or export guidance.",
+            warn=True,
+        )
+        raise typer.Exit(1) from None
+
     render_note(f"Opening local setup for profile {selected}. Press Ctrl+C to stop.")
-    routes = setup_routes(profile=selected, launch_context="cli")
+    routes = setup_routes(
+        profile=selected, launch_context="cli", guided_setup=guided, configured=live
+    )
     outcome = asyncio.run(launch_setup(routes, open_browser=open_browser))
+    if live:
+        render_note(
+            f"Setup {outcome}. Closing setup keeps approvals and any active unlock. "
+            "Use the same --home option, if supplied, to check access.\n"
+            f"moneybin --profile {selected} mcp remote status",
+            warn=outcome in ("blocked", "expired"),
+        )
     if outcome in ("blocked", "expired"):
         render_note(
             f"Browser setup {outcome}. Rerun setup or review in this terminal.\n"
@@ -101,4 +137,5 @@ def remote_setup(
             warn=True,
         )
         raise typer.Exit(1)
-    render_note(f"Setup review {outcome}. Nothing installed, exported or shared.")
+    if not live:
+        render_note(f"Setup review {outcome}. Nothing installed, exported or shared.")

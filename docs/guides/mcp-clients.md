@@ -3,13 +3,15 @@
 
 Connect MoneyBin to your AI client with one `moneybin mcp install` command, a restart if your client needs one, and a check. This guide covers the eight clients we test against. After setup and troubleshooting, it covers where your data goes, lock contention, approval prompts, and transport.
 
-The server runs over stdio today and connects to any MCP-spec-compliant client. The [MCP server guide](mcp-server.md) has the protocol details: envelope shape, tool catalog, and sensitivity tiers.
+Local installs use stdio and connect to any MCP-spec-compliant client. The [MCP server guide](mcp-server.md) has the protocol details: envelope shape, tool catalog, and sensitivity tiers.
 
 ## Review assistant setup on a Mac
 
 Choose Claude or ChatGPT and review either desktop installation or a redacted
-report export. Live access is disabled. The wizard grants no access and
-never installs, exports or uploads anything.
+report export. By default, setup grants no access. It never installs,
+exports or uploads anything. [Check the prerequisites](#before-you-begin),
+including provider data sharing. From a source checkout, prefix commands
+with `uv run`.
 
 1. Start setup in your local terminal with a registered profile. Replace
    `example` with its name.
@@ -34,6 +36,52 @@ never installs, exports or uploads anything.
 loses access. If the command is still running, press Ctrl+C before starting
 setup again. Start again after 60 seconds without opening the page,
 10 minutes without a successful workflow change, or 30 minutes total.
+
+### Pair an assistant with an enabled remote profile
+
+Use this option only on a Mac where you already enabled remote access.
+The wizard cannot enroll a passkey, publish an address or start the service.
+Real client compatibility and dashboard refresh remain unverified.
+
+1. Open setup with live pairing available.
+
+   ```bash
+   moneybin mcp remote setup --profile example --live
+   ```
+
+   The local page still defaults to desktop guidance.
+
+2. Choose Claude or ChatGPT, then **Live access** and **Check profile**.
+   If setup is waiting, check `moneybin --profile example mcp remote status`
+   in another terminal. Reopen the desktop client that runs the service or
+   restart your [foreground service](../reference/cli/mcp.md#moneybin-mcp-remote-serve).
+   Choose **Check runtime**.
+3. Choose **Pair browser**. Keep the page open. Paste the MCP URL into
+   your assistant’s remote connector URL field. Sign in with your passkey
+   in the same browser.
+4. Choose **Check progress**. Verify the assistant and profile before deciding.
+   **Allow** shares financial reports and lets the assistant create or
+   reactivate categories. Those changes survive disconnection. Chat and AI Data
+   share this connection. **Decline** limits it to temporary aggregate reports
+   without writes and preserves existing sharing permission.
+
+   If the profile is already unlocked, access can begin immediately.
+   Cancelling after this decision keeps that access.
+
+5. Choose **Resume for this Mac session** or set a shorter timer.
+   This unlocks the whole service for the profile, including other approved connections.
+6. Ask the assistant for a fresh check. Try “List the available MoneyBin
+   tools without calling any of them or reading financial data.”
+   Choose **Verify connection**, then **Finish** once MoneyBin observes the request.
+
+Closing setup keeps approvals and any active unlock. In the same terminal,
+check access with `moneybin --profile example mcp remote status`.
+Use `lock` to pause access or `connections` followed by `revoke --grant ID`
+to withdraw one approval. Use `disable` to stop remote access across restarts.
+
+If several connections match, cancel setup and inspect `connections`.
+Disconnect unused connectors in the assistant before retrying. Restarting
+setup alone keeps previous connections.
 
 ### Continue without a browser
 
@@ -348,7 +396,7 @@ You can also add the server through that UI by hand: Add server → choose **STD
 
 ## Verifying the connection
 
-After installing, and restarting the client if it needs it, ask the client in its chat to call one low-risk MoneyBin tool. For example: "Call MoneyBin's `system_status` tool with `sections=["overview"]`." Approve the call if the client asks. Either of these tools works:
+For a local install, restart the client if needed and ask it to call one low-risk MoneyBin tool. For example: "Call MoneyBin's `system_status` tool with `sections=["overview"]`." Approve the call if the client asks. Either of these tools works:
 
 - `system_status(sections=["overview"])` — data inventory and freshness snapshot. This overview-only call is low sensitivity and contains no PII.
 - `accounts` — lists configured accounts.
@@ -571,7 +619,8 @@ Once a profile is active, the bare `make claude-mcp` resolves it on its own.
 
 ## Where data goes
 
-The MCP transport is local-only and MoneyBin has no ambient telemetry or background egress, but the **client** you connect to is usually cloud-hosted. Explicit connector calls are the exception to the local default.
+Desktop installs use local stdio. Live pairing uses the enabled profile’s public HTTPS address.
+MoneyBin has no ambient telemetry or background egress, but the **client** you connect to is usually cloud-hosted. Explicit connector calls are the exception to the local default.
 
 **Treat anything you ask the agent as if you sent it directly to the model provider.**
 
@@ -721,14 +770,16 @@ Today MoneyBin's MCP server speaks **stdio only** for the install paths above. T
 
 ### Network transports
 
-Keep the client and the data on one host. The network transports (`sse`, `streamable-http`) exist in the underlying FastMCP runtime, but MoneyBin ships **no HTTP authentication**.
+Keep the local `moneybin mcp serve` client and data on one host.
+Its FastMCP network transports (`sse`, `streamable-http`) have **no HTTP authentication**.
 
 > [!WARNING]
-> An HTTP listener lets anyone who can reach the port change your data. MoneyBin answers it with Low-sensitivity data only. Never expose the `--insecure` listener to an untrusted network.
+> The `--insecure` listener lets anyone who can reach the port change your data. MoneyBin answers it with Low-sensitivity data only. Never expose the `--insecure` listener to an untrusted network.
 
 `moneybin mcp serve` therefore refuses to start any non-stdio transport unless you pass `--insecure`. Even then it is only a localhost-only escape hatch, for example for ChatGPT Desktop builds that accept no stdio connector. It prints a loud startup warning.
 
-A fully-supported HTTP transport is planned alongside the web UI, with real authentication, tunneling, and a remote-client story.
+[Live pairing](#pair-an-assistant-with-an-enabled-remote-profile) requires the separate authenticated remote service.
+Never use `--insecure` for it.
 
 ### Headless and daemon use
 
@@ -739,7 +790,7 @@ What works today on a headless box:
 - **Headless MCP clients on the same host.** Codex CLI, Gemini CLI, and Claude Code (via `make claude-mcp`) run without a GUI. In tmux on a NAS / homelab box, they spawn MoneyBin per invocation against the local DuckDB profile.
 - **Desktop client on a workstation, data on the same workstation.** Standard install path; no networking involved.
 
-"MoneyBin as a long-running daemon with remote clients connecting in" isn't a supported deployment shape yet. You cannot run `moneybin mcp serve` as a systemd unit or Docker container and connect a Claude Desktop on a separate laptop. The `--insecure` HTTP transport is unauthenticated and localhost-only, so safe remote access waits on the planned authenticated HTTP transport.
+"MoneyBin as a long-running daemon with remote clients connecting in" isn't a supported deployment shape yet. You cannot run `moneybin mcp serve` as a systemd unit or Docker container and connect a Claude Desktop on a separate laptop. The `--insecure` HTTP transport is unauthenticated and localhost-only.
 
 ## Next steps
 

@@ -24,7 +24,7 @@
       <div class="overline">Assistant setup &nbsp; / &nbsp; <span id="step"></span></div>
       <section id="assistant" hidden>
         <h1 id="choose" tabindex="-1">Choose an assistant</h1>
-        <p>Review the next steps for this profile. You decide what to run in your terminal.</p>
+        <p>Review the next steps for this profile. Choose what to connect.</p>
         <fieldset aria-labelledby="choose">
           <label><input type="radio" name="assistant" value="claude" checked><span>Claude</span></label>
           <label><input type="radio" name="assistant" value="chatgpt"><span>ChatGPT</span></label>
@@ -35,7 +35,7 @@
         <fieldset aria-labelledby="purpose">
           <label><input type="radio" name="goal" value="local" checked><span>Local assistant<small>Review a desktop installation on this Mac.</small></span></label>
           <label><input type="radio" name="goal" value="snapshot"><span>Snapshot export<small>Review one redacted report. No upload or live refresh.</small></span></label>
-          <label><input type="radio" name="goal" id="live" value="live" disabled><span>Live access<small id="availability">Unavailable. This wizard cannot publish a server or grant access.</small></span></label>
+          <label><input type="radio" name="goal" id="live" value="live" disabled><span>Live access<small id="availability">For an already enabled remote profile, restart setup with --live.</small></span></label>
         </fieldset>
         <p>Checking fixes your choices for this launch. To change them afterward, cancel and restart.</p>
       </section>
@@ -52,20 +52,26 @@
         </details>
         <dialog id="consent" aria-labelledby="review-title">
           <button id="cancel-review">Cancel setup <kbd>esc</kbd></button>
-          <div class="overline">Offline simulation</div>
+          <div id="review-mode" class="overline">Offline simulation</div>
           <h2 id="review-title" tabindex="-1" autofocus></h2>
           <p id="verified"></p>
-          <h3>Report connection</h3>
+          <h3>What Allow permits on this connection</h3>
           <p id="operation"></p>
+          <p id="changes" hidden></p>
           <p id="classes"></p>
+          <p id="operations"></p>
           <p><span id="connection-end"></span><br>
             Review expires <time id="review-end"></time></p>
-          <h3>Remembered sharing permission</h3>
+          <h3>Sharing permission for this assistant and profile</h3>
           <p id="standing"></p>
+          <p>The broader sharing terms below do not add data or operations to this connection.
+            Its limits are listed above.</p>
           <p id="disclosure"></p>
           <p>Revoking this permission withdraws all remote access for this profile.</p>
-          <p>Decline limits this connection to Low aggregate reports until <time id="decline-end"></time> if otherwise permitted.
-            It keeps any existing sharing permission. Neither choice unlocks the profile.</p>
+          <p>Decline limits this connection to Low aggregate reports until <time id="decline-end"></time> if otherwise permitted, with no writes.
+            It keeps any existing sharing permission.</p>
+          <p>Neither choice unlocks the profile. If it’s already unlocked, access can begin immediately.
+            Cancelling after this decision keeps that access.</p>
           <nav aria-label="Sharing decision">
             <button id="allow">Allow</button>
             <button id="decline">Decline</button>
@@ -118,7 +124,7 @@
     </div>
     <section id="recovery" hidden aria-labelledby="after-setup">
       <h2 id="after-setup">After closing setup</h2>
-      <p>In this simulation, closing the page keeps configured sign-in, publication,
+      <p>Closing the page keeps configured sign-in, publication,
         approvals and any active unlock. The owner can stop the service.
         A new Mac session requires a local Resume.</p>
       <p>For a configured service, use <code id="operator"></code> in the same terminal
@@ -140,7 +146,7 @@
       <button id="cancel">Cancel setup</button>
     </nav>
   </main>
-  <footer><span>Vault · No data shared by setup</span><span>local only · no telemetry · AGPL</span></footer>
+  <footer><span>Vault · Local setup</span><span>local only · no telemetry · AGPL</span></footer>
   <script src="/bootstrap.js"></script>
 </body>
 </html>

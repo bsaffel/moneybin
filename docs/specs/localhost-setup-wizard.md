@@ -4,6 +4,34 @@
 > Status: in-progress
 > Companions: [First-run setup](mcp-first-run-setup.md), [Capabilities](moneybin-capabilities.md), [Privacy and AI trust](privacy-and-ai-trust.md), [Export](export.md), [Observability](observability.md).
 
+## Pairing with an enabled profile
+
+The [Mac launcher](../guides/mcp-clients.md#pair-an-assistant-with-an-enabled-remote-profile)
+offers live pairing only with `--live`. The flag adds a choice. It cannot
+publish, start the service or grant permission. Desktop and export choices
+never contact the worker. The default launcher retains its original contract.
+
+The trusted launcher binds the configured deployment to the guided adapter.
+It checks the selected profile and current worker before pairing. Configuration
+does not prove enrollment. A fresh sign-in must verify the owner and the
+paired exchange must verify the selected assistant. The browser never selects
+a deployment or requests a broader permission set.
+
+`guided_openapi(configured=True)` describes this surface. It omits preparation
+and publication. The session, pairing, decision, unlock and verification
+requests follow the same rules as the offline workflow below. The server
+supplies the verified review terms for one connection shared by chat and AI Data.
+Allow remembers financial report access and permission to create or reactivate
+categories until revoked. A prior reports-only approval cannot gain these
+operations without a fresh review. Decline provides only time-limited Low
+aggregate reports and no writes. Neither choice unlocks the service.
+An existing unlock can make the new permission usable immediately.
+
+After a separate Resume or timed unlock, the operator checks authenticated
+client activity for that connection and generation. Finish repeats the check
+against current approval and lease evidence. This verifies neither client
+compatibility in the field nor dashboard support.
+
 ## Milestone 1
 
 The first milestone guides local installation and snapshot export review.
@@ -87,7 +115,7 @@ request with the same key only replays the 503.
 
 Tests can inject either an asynchronous `connection_check` or a
 `guided_setup` dependency into `setup_routes`. Only injected routes accept
-`mode: live`. The installed launcher supplies neither dependency. Its
+`mode: live`. The default launcher supplies neither dependency. Its
 [OpenAPI contract](../reference/localhost-setup.openapi.json) stays unchanged.
 `connection_openapi()` describes the checker alone.
 
@@ -146,7 +174,7 @@ a new launch.
 
 This section describes the existing reports-only simulation. The live
 connection design below requires a new review before adding any writes.
-The installed launcher still does not enable live access.
+The default launcher keeps live access disabled.
 
 After pairing, POST to `/checks` to ask the injected deployment for the exact
 exchange through the `ConnectionReview.from_pairing` contract. The server
@@ -190,7 +218,7 @@ Successful decision and unlock requests reject replay with 409.
 
 Only the injected guided workflow accepts POST to `/verifications`.
 Send an empty body with the current ETag in `If-Match` and a new
-`Idempotency-Key`. A successful POST rejects replay with 409. The installed
+`Idempotency-Key`. A successful POST rejects replay with 409. The default
 wizard keeps Live disabled and exposes no verification route.
 
 The simulation checks for an authenticated, nonfinancial client request
@@ -221,9 +249,8 @@ the lease, confirm `revoke --grant ID` to withdraw one grant, or use
 
 ## Proposed workflow
 
-The sections below describe the full design. Live provisioning, publication,
-authorization, unlock and verification are deferred. Future live examples
-describe proposed behavior and confer no authority in the first milestone.
+The sections below describe the full design. Live provisioning and publication
+remain deferred. Pairing with an enabled profile is described above.
 
 ## Outcome and ownership
 

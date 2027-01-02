@@ -35,7 +35,16 @@ def test_setup_refuses_unregistered_profile(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("assistant", ["claude", "chatgpt"])
 @pytest.mark.parametrize(
-    "mode", ["local", "snapshot", "live", "guided", "guided-expiry", "guided-session"]
+    "mode",
+    [
+        "local",
+        "snapshot",
+        "live",
+        "guided",
+        "guided-expiry",
+        "guided-session",
+        "configured",
+    ],
 )
 def test_browser_setup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, assistant: str, mode: str
@@ -68,7 +77,29 @@ def test_browser_setup(
         finished.set_result(result.returncode)
         return result.returncode == 0
 
-    if mode in ("guided", "guided-expiry", "guided-session"):
+    if mode == "configured":
+        setup = OfflineSetup()
+        setup.enrolled = setup.identity = setup.published = setup.running = True
+        setup.financial = setup.remember = True
+
+        def configured(profile: str) -> OfflineSetup:
+            assert profile == "example"
+            return setup
+
+        monkeypatch.setattr("moneybin.cli.commands.mcp_setup.open_browser", browser)
+        monkeypatch.setattr("moneybin.cli.commands.mcp_setup.live_setup", configured)
+        result = CliRunner().invoke(
+            app, ["mcp", "remote", "setup", "--profile", "example", "--live"]
+        )
+        assert result.exit_code == 0, result.output
+        assert "completed" in result.stderr and "Nothing installed" not in result.stderr
+        assert "prepare" not in setup.calls and "publish" not in setup.calls
+        assert setup.approval is not None and setup.running
+        assert ("taxonomy.category.present" in setup.approval.operations) == (
+            assistant == "claude"
+        )
+        setup.resume.assert_awaited_once()
+    elif mode in ("guided", "guided-expiry", "guided-session"):
         setup = OfflineSetup()
         setup.enrolled = setup.running = True
         setup.remember = mode == "guided-session"
