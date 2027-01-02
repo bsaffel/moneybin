@@ -1,0 +1,1 @@
+Mint exports now save debits as spending and credits as income. Mint amounts carry no sign, and MoneyBin stored every one as income; undo an earlier Mint import with `moneybin import revert` before importing the file again.

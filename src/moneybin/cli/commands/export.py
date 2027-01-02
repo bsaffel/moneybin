@@ -146,7 +146,6 @@ def _render_destination_mutation(
     state: typing.Literal["present", "absent"],
     output: OutputFormat,
     text: str,
-    cli_actor: str,
 ) -> None:
     """Render every saved-destination mutation through the MCP-equivalent shape."""
     payload = ExportDestinationSetOutput(
@@ -162,12 +161,7 @@ def _render_destination_mutation(
     def _render_text(_: ResponseEnvelope[Any]) -> None:
         typer.echo(text)
 
-    render_or_json(
-        build_envelope(data=payload),
-        output,
-        render_fn=_render_text,
-        cli_actor=cli_actor,
-    )
+    render_or_json(build_envelope(data=payload), output, render_fn=_render_text)
 
 
 def _removed_destination_kind(event: Any) -> typing.Literal["local", "sheets"]:
@@ -209,8 +203,6 @@ def _run_export(
     from moneybin.exports.models import local_export_publish_error
     from moneybin.exports.service import ExportService
 
-    cli_actor = f"export_{subject_kind}"
-
     def disclose_destination(destination: ExportDestination) -> None:
         if destination.kind == "local":
             typer.echo(
@@ -224,7 +216,7 @@ def _run_export(
                 err=True,
             )
 
-    with handle_cli_errors(cli_actor=cli_actor, payload_type=ExportReceiptOutput):
+    with handle_cli_errors(payload_type=ExportReceiptOutput):
         try:
             receipt = ExportService.run(
                 ExportCommand(
@@ -244,7 +236,7 @@ def _run_export(
             if destination_kind != "local":
                 raise
             raise local_export_publish_error() from exc
-    render_export_receipt(receipt, output, cli_actor=cli_actor)
+    render_export_receipt(receipt, output)
 
 
 @export_app.command("bundle")
@@ -333,10 +325,7 @@ def export_report(
         open_report_catalog,
     )
 
-    with handle_cli_errors(
-        cli_actor="export_report",
-        payload_type=ExportReceiptOutput,
-    ):
+    with handle_cli_errors(payload_type=ExportReceiptOutput):
         # The catalog needs the database to span the user tier, so a saved report
         # is exportable by the same call a built-in is. The export itself opens
         # its own connection; each is short-lived by design. Binding a *built-in*
@@ -371,7 +360,7 @@ def destination_list(
         ExportDestinationsRepo,
     )
 
-    with handle_cli_errors(cli_actor="export_destination_list"):
+    with handle_cli_errors():
         with get_database(read_only=True) as db:
             stored = ExportDestinationsRepo(db).list()
             readiness = ExportService(db).status()
@@ -433,7 +422,6 @@ def destination_list(
         build_envelope(data=payload, total_count=len(rows), returned_count=len(rows)),
         output,
         render_fn=_render_text,
-        cli_actor="export_destination_list",
     )
 
 
@@ -450,10 +438,7 @@ def destination_add_local(
     )
 
     resolved_path = path.expanduser().resolve()
-    with handle_cli_errors(
-        cli_actor="export_destination_add_local",
-        payload_type=ExportDestinationSetOutput,
-    ):
+    with handle_cli_errors(payload_type=ExportDestinationSetOutput):
         with get_database(read_only=False) as db:
             event = ExportDestinationsRepo(db).set_local(
                 name=name,
@@ -467,7 +452,6 @@ def destination_add_local(
         state="present",
         output=output,
         text=f"Saved local destination {name}: {resolved_path}",
-        cli_actor="export_destination_add_local",
     )
 
 
@@ -483,10 +467,7 @@ def destination_add_sheets(
     )
     from moneybin.exports.service import ExportService
 
-    with handle_cli_errors(
-        cli_actor="export_destination_add_sheets",
-        payload_type=ExportDestinationSetOutput,
-    ):
+    with handle_cli_errors(payload_type=ExportDestinationSetOutput):
         spreadsheet_id = _parse_sheets_workbook_id(url)
         event = ExportService.set_sheets_destination(
             name=name,
@@ -502,7 +483,6 @@ def destination_add_sheets(
         state="present",
         output=output,
         text=f"Saved Sheets destination {name}.",
-        cli_actor="export_destination_add_sheets",
     )
 
 
@@ -518,10 +498,7 @@ def destination_remove(
         ExportDestinationsRepo,
     )
 
-    with handle_cli_errors(
-        cli_actor="export_destination_remove",
-        payload_type=ExportDestinationSetOutput,
-    ):
+    with handle_cli_errors(payload_type=ExportDestinationSetOutput):
         if not yes:
             if output == OutputFormat.JSON or not get_terminal_policy().interactive:
                 raise UserError(
@@ -542,5 +519,4 @@ def destination_remove(
         state="absent",
         output=output,
         text=f"Removed destination configuration for {name}.",
-        cli_actor="export_destination_remove",
     )

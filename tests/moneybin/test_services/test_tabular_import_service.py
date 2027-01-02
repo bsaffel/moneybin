@@ -84,7 +84,7 @@ def test_reviewed_worksheet_roundtrip_applies_exact_data(
         reviewed_plan=plan,
         refresh=False,
     )
-    assert result.rows_loaded == 1
+    assert result.row_count == 1
     assert db.conn.execute(
         "SELECT description FROM raw.tabular_transactions"
     ).fetchall() == [("Default row" if legacy else "Selected row",)]
@@ -1099,7 +1099,7 @@ class TestTabularConfirmationFlow:
             refresh=False,
         )
 
-        assert result.rows_loaded == 2
+        assert result.row_count == 2
 
     def test_data_rows_before_an_auto_detected_header_surface_not_silently_drop(
         self, db: Database, tmp_path: Path
@@ -1165,7 +1165,7 @@ class TestTabularConfirmationFlow:
             ImportRequest(new_account="test2", confirm=True, save_format=False),
             refresh=False,
         )
-        assert result.rows_loaded == 1
+        assert result.row_count == 1
 
     def test_matched_format_header_position_ambiguous_is_dismissible(
         self, db: Database, tmp_path: Path
@@ -1252,7 +1252,7 @@ class TestTabularConfirmationFlow:
             ),
             refresh=False,
         )
-        assert result.rows_loaded == 1
+        assert result.row_count == 1
 
     def test_reviewed_plan_header_position_ambiguous_ratifies_without_confirm(
         self, db: Database, tmp_path: Path, caplog: LogCaptureFixture
@@ -1299,7 +1299,7 @@ class TestTabularConfirmationFlow:
                 refresh=False,
             )
 
-        assert result.rows_loaded == 1
+        assert result.row_count == 1
 
         warnings = [r.message for r in caplog.records if r.levelno == logging.WARNING]
         assert any("also reads as a" in msg for msg in warnings)
@@ -1354,7 +1354,7 @@ class TestTabularConfirmationFlow:
             ),
             refresh=False,
         )
-        assert result.rows_loaded == 2
+        assert result.row_count == 2
 
     def test_unrelated_mapping_override_does_not_ratify_header_position(
         self, db: Database, tmp_path: Path
@@ -1435,7 +1435,7 @@ class TestTabularConfirmationFlow:
             ),
             refresh=False,
         )
-        assert result.rows_loaded == 1
+        assert result.row_count == 1
 
     def test_paginated_export_with_repeated_header_imports_without_confirmation(
         self, db: Database, tmp_path: Path
@@ -1472,7 +1472,7 @@ class TestTabularConfirmationFlow:
 
         # 4 real transactions; the repeated header row is dropped by
         # _remove_repeated_headers, not counted as a transaction.
-        assert result.rows_loaded == 4
+        assert result.row_count == 4
 
     def test_headered_xlsx_with_native_date_cells_imports_completely(
         self, db: Database, tmp_path: Path
@@ -1511,7 +1511,7 @@ class TestTabularConfirmationFlow:
             refresh=False,
         )
 
-        assert result.rows_loaded == 2
+        assert result.row_count == 2
 
     def test_matched_format_native_date_override_reformats_and_imports(
         self, db: Database, tmp_path: Path
@@ -1580,7 +1580,7 @@ class TestTabularConfirmationFlow:
             refresh=False,
         )
 
-        assert result.rows_loaded == 2
+        assert result.row_count == 2
         transaction_dates = [
             row[0]
             for row in db.execute(
@@ -1665,7 +1665,7 @@ class TestTabularConfirmationFlow:
             refresh=False,
         )
 
-        assert result.rows_loaded == 2
+        assert result.row_count == 2
         post_dates = [
             row[0]
             for row in db.execute(
@@ -1723,7 +1723,7 @@ class TestTabularConfirmationFlow:
             refresh=False,
         )
 
-        assert result.rows_loaded == 2
+        assert result.row_count == 2
         post_dates = [
             row[0]
             for row in db.execute(
@@ -1773,7 +1773,7 @@ class TestTabularConfirmationFlow:
             refresh=False,
         )
 
-        assert result.rows_loaded == 2
+        assert result.row_count == 2
         post_dates = [
             row[0]
             for row in db.execute(
@@ -1813,7 +1813,7 @@ class TestTabularConfirmationFlow:
             refresh=False,
         )
 
-        assert result.rows_loaded == 2
+        assert result.row_count == 2
         post_dates = [
             row[0]
             for row in db.execute(
@@ -1859,7 +1859,7 @@ class TestTabularConfirmationFlow:
             refresh=False,
         )
 
-        assert result.rows_loaded == 2
+        assert result.row_count == 2
         transaction_dates = [
             row[0]
             for row in db.execute(
@@ -1912,7 +1912,7 @@ class TestTabularConfirmationFlow:
             refresh=False,
         )
 
-        assert result.rows_loaded == 2
+        assert result.row_count == 2
 
     def test_bare_date_format_override_keeps_normalizing_native_date_xlsx(
         self, db: Database, tmp_path: Path
@@ -1950,7 +1950,7 @@ class TestTabularConfirmationFlow:
             refresh=False,
         )
 
-        assert result.rows_loaded == 2
+        assert result.row_count == 2
 
     def test_implicitly_matched_saved_format_time_bearing_date_still_imports(
         self, db: Database, tmp_path: Path
@@ -2007,7 +2007,7 @@ class TestTabularConfirmationFlow:
             refresh=False,
         )
 
-        assert result.rows_loaded == 2
+        assert result.row_count == 2
 
     def test_implicitly_matched_saved_format_date_only_still_imports_native_date_xlsx(
         self, db: Database, tmp_path: Path
@@ -2068,7 +2068,7 @@ class TestTabularConfirmationFlow:
             refresh=False,
         )
 
-        assert result.rows_loaded == 2
+        assert result.row_count == 2
 
     def test_a_saved_format_cannot_commit_a_consumed_header_row(
         self, db: Database, tmp_path: Path
@@ -2147,7 +2147,7 @@ class TestTabularConfirmationFlow:
             ImportRequest(new_account="test", confirm=True, save_format=False),
             refresh=False,
         )
-        assert result.rows_loaded == 2
+        assert result.row_count == 2
 
         with pytest.raises(UserError) as exc_info:
             service.import_file(
@@ -2209,7 +2209,7 @@ class TestTabularConfirmationFlow:
             refresh=False,
         )
 
-        assert result.rows_loaded == 2
+        assert result.row_count == 2
 
     def test_an_override_cannot_resolve_an_unreadable_date_column(
         self, db: Database
@@ -2325,7 +2325,7 @@ class TestTabularConfirmationFlow:
             refresh=False,
         )
 
-        assert result.rows_loaded == 3
+        assert result.row_count == 3
 
     def test_declared_date_format_still_resolves_a_mixed_native_and_text_column(
         self, db: Database, tmp_path: Path
@@ -2366,7 +2366,7 @@ class TestTabularConfirmationFlow:
             refresh=False,
         )
 
-        assert result.rows_loaded == 3
+        assert result.row_count == 3
 
     def test_headerless_csv_declared_date_format_keeps_first_row(
         self, db: Database, tmp_path: Path
@@ -2400,7 +2400,7 @@ class TestTabularConfirmationFlow:
             refresh=False,
         )
 
-        assert result.rows_loaded == 3
+        assert result.row_count == 3
 
     def test_headerless_excel_declared_date_format_keeps_first_row(
         self, db: Database, tmp_path: Path
@@ -2437,7 +2437,7 @@ class TestTabularConfirmationFlow:
             refresh=False,
         )
 
-        assert result.rows_loaded == 3
+        assert result.row_count == 3
 
     def test_a_dirty_prefix_does_not_refuse_a_file_the_format_reads(
         self, db: Database, tmp_path: Path
@@ -3023,7 +3023,7 @@ class TestTabularConfirmationFlow:
                 refresh=False,
             )
 
-        assert result.rows_loaded == 1
+        assert result.row_count == 1
         log_row = db.execute(
             "SELECT status, rows_imported, rows_rejected FROM app.import_log "
             "WHERE import_id = ?",

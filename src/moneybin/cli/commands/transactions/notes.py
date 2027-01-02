@@ -53,16 +53,10 @@ def transactions_notes_add(
                     transaction_id, text, actor="cli"
                 )
     except ValueError as e:
-        abort_cli_error(
-            e, output=output, exit_code=1, cli_actor="transactions_notes_add"
-        )
+        abort_cli_error(e, output=output, exit_code=1)
 
     if output == OutputFormat.JSON:
-        render_or_json(
-            build_envelope(data=note, sensitivity="low"),
-            output,
-            cli_actor="transactions_notes_add",
-        )
+        render_or_json(build_envelope(data=note, sensitivity="low"), output)
         return
     emit_human_result(
         compose_human_result([
@@ -94,11 +88,7 @@ def transactions_notes_list(
 
             reporting_timezone = ProfileSettingsRepo(db).get_reporting_timezone()
 
-    render_or_json(
-        build_envelope(data=NotesListPayload(notes=notes)),
-        output,
-        cli_actor="transactions_notes_list",
-    )
+    render_or_json(build_envelope(data=NotesListPayload(notes=notes)), output)
     if output == OutputFormat.JSON:
         return
 
@@ -147,20 +137,12 @@ def transactions_notes_edit(
             with get_database(read_only=False) as db:
                 note = TransactionService(db).edit_note(note_id, text, actor="cli")
     except LookupError as e:
-        abort_cli_error(
-            e, output=output, exit_code=1, cli_actor="transactions_notes_edit"
-        )
+        abort_cli_error(e, output=output, exit_code=1)
     except ValueError as e:
-        abort_cli_error(
-            e, output=output, exit_code=1, cli_actor="transactions_notes_edit"
-        )
+        abort_cli_error(e, output=output, exit_code=1)
 
     if output == OutputFormat.JSON:
-        render_or_json(
-            build_envelope(data=note, sensitivity="low"),
-            output,
-            cli_actor="transactions_notes_edit",
-        )
+        render_or_json(build_envelope(data=note, sensitivity="low"), output)
         return
     emit_human_result(
         compose_human_result([
@@ -194,7 +176,6 @@ def transactions_notes_delete(
                 ),
                 output=output,
                 exit_code=2,
-                cli_actor="transactions_notes_delete",
                 payload_type=NoteDeletePayload,
             )
         if not typer.confirm(f"Delete note {note_id}?"):
@@ -216,15 +197,12 @@ def transactions_notes_delete(
             with get_database(read_only=False) as db:
                 TransactionService(db).delete_note(note_id, actor="cli")
     except LookupError as e:
-        abort_cli_error(
-            e, output=output, exit_code=1, cli_actor="transactions_notes_delete"
-        )
+        abort_cli_error(e, output=output, exit_code=1)
 
     if output == OutputFormat.JSON:
         render_or_json(
             build_envelope(data=NoteDeletePayload(note_id=note_id), sensitivity="low"),
             output,
-            cli_actor="transactions_notes_delete",
         )
         return
     emit_human_result(

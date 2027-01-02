@@ -1,0 +1,1 @@
+YNAB exports now keep each account in the file separate instead of merging them all into one account named YNAB. Undo an earlier YNAB import with `moneybin import revert` before importing the file again.

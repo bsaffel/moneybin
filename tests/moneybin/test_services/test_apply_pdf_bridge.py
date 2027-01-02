@@ -181,7 +181,7 @@ def test_apply_reconciling_response_loads_transactions(
     assert isinstance(result, BridgeApplyResult)
     assert result.outcome == "applied"
     assert result.import_id is not None
-    assert result.rows_loaded == 2
+    assert result.row_count == 2
     assert result.reject_reason is None
 
     loaded = db.conn.execute(
@@ -295,7 +295,7 @@ def test_apply_weak_layout_loads_without_saving_a_format(
 
     result = _apply_bridge(db, _pdf_path(tmp_path), _headerless_response())
 
-    assert (result.outcome, result.rows_loaded) == ("applied", 2)
+    assert (result.outcome, result.row_count) == ("applied", 2)
     assert result.format_name is None
     assert db.conn.execute(
         f"SELECT COUNT(*) FROM {PDF_FORMATS.full_name}"  # noqa: S608  # TableRef constant, not user input
@@ -398,7 +398,7 @@ def test_apply_inverted_recipe_loads_after_human_confirmation(
     )
 
     assert result.outcome == "applied"
-    assert result.rows_loaded == 2
+    assert result.row_count == 2
     assert result.format_name is not None
 
     import json as _json
@@ -466,7 +466,7 @@ def test_apply_non_reconciling_response_rejected(
     assert result.outcome == "invalid"
     assert result.reject_reason == "reconciliation_failed"
     assert result.import_id is None
-    assert result.rows_loaded == 0
+    assert result.row_count == 0
 
     loaded = db.conn.execute(
         f"SELECT COUNT(*) FROM {TABULAR_TRANSACTIONS.full_name} "  # noqa: S608  # TableRef constant, not user input
@@ -520,7 +520,7 @@ def test_apply_row_count_divergence_reported_but_still_loads(
     assert result.expected_row_count == 3
     assert result.actual_row_count == 2
     # Loaded the re-executed (actual) rows, NOT the agent's claimed 3.
-    assert result.rows_loaded == 2
+    assert result.row_count == 2
 
 
 # ---------------------------------------------------------------------------
@@ -619,7 +619,7 @@ def test_apply_bumps_version_when_format_preexists(
     # increments.
     first = _apply_bridge(db, _pdf_path(tmp_path), _bridge_response())
     assert first.format_name is not None
-    assert first.rows_loaded == 2  # happy-path load works (not silently failing)
+    assert first.row_count == 2  # happy-path load works (not silently failing)
 
     second = _apply_bridge(
         db, _pdf_path(tmp_path), _bridge_response(), request=ImportRequest(force=True)
@@ -690,7 +690,7 @@ def test_apply_format_name_none_when_save_fails(
         result = _apply_bridge(db, _pdf_path(tmp_path), _bridge_response())
 
     assert result.outcome == "applied"
-    assert result.rows_loaded == 2
+    assert result.row_count == 2
     assert result.format_name is None
 
 
@@ -830,7 +830,7 @@ def test_a_repeated_bridge_response_is_a_no_op_until_forced(
     assert first.import_id is not None
 
     repeat = _apply_bridge(db, _pdf_path(tmp_path), _bridge_response())
-    assert (repeat.outcome, repeat.rows_loaded) == ("already_imported", 0)
+    assert (repeat.outcome, repeat.row_count) == ("already_imported", 0)
     assert repeat.import_id == first.import_id
 
     forced = _apply_bridge(

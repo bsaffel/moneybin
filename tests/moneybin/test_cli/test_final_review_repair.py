@@ -175,7 +175,9 @@ def test_pending_parse_error_is_audited_json_error() -> None:
     assert payload["status"] == "error"
     assert payload["error"]["code"] == "infra_invalid_input"
     assert result.stderr == ""
-    assert write_event.call_args.args[0]["actor"] == "cli.categorize_pending"
+    assert (
+        write_event.call_args.args[0]["actor"] == "cli.transactions_categorize_pending"
+    )
 
 
 @pytest.mark.unit
@@ -271,14 +273,12 @@ def test_logs_invalid_regex_preserves_text_guidance(
 @pytest.mark.unit
 def test_logs_invalid_regex_is_audited_json_error(tmp_path: Path) -> None:
     """A known regex parse failure keeps the shared JSON/audit contract."""
-    from moneybin.cli.commands.logs import logs_command_app
-
     with patch("moneybin.cli.commands.logs.get_settings") as get_settings:
         get_settings.return_value.logging.log_file_path = tmp_path / "moneybin.log"
         with patch("moneybin.privacy.log.write_privacy_event") as write_event:
             result = runner.invoke(
-                logs_command_app,
-                ["cli", "--grep", "[invalid", "--output", "json"],
+                app,
+                ["logs", "cli", "--grep", "[invalid", "--output", "json"],
             )
 
     assert result.exit_code == 2, result.output

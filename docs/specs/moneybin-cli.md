@@ -128,9 +128,9 @@ moneybin [--profile NAME] [--verbose] <command> [--output text|json] [--quiet] [
 |   |     [--sheet NAME]             Excel sheet selection
 |   |     [--refresh/--no-refresh]   Run post-load pipeline (default on)
 |   |     [--yes]                    Do not ask; accepts no mapping or account match
-|   |     [--output text|json]       JSON emits the full ResponseEnvelope (incl. confirmation_required)
+|   |     [--output text|json]       JSON emits the full ResponseEnvelope (incl. needs_decision)
 |   |   On TTY with an unknown layout: interactive confirmation prompt.
-|   |   Non-TTY / --yes / --output json: returns confirmation_required envelope + exit 1.
+|   |   Non-TTY / --yes / --output json: returns needs_decision envelope + exit 1.
 |   +-- confirm <file>             -- Terminal step of the propose→review→confirm workflow
 |   |     --accept                   Accept the detected mapping as-is
 |   |     [--mapping field=column]   Partial-merge override (repeatable)

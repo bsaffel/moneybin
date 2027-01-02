@@ -40,21 +40,14 @@ def investments_securities_list(
     no_pager: bool = no_pager_option,
 ) -> None:
     """List the securities catalog."""
-    with handle_cli_errors(
-        cli_actor="investments_securities_list",
-        payload_type=InvestmentSecuritiesPayload,
-    ):
+    with handle_cli_errors(payload_type=InvestmentSecuritiesPayload):
         with get_database(read_only=True) as db:
             result = InvestmentService(db).list_securities(security_type=type_)
     # No explicit sensitivity: render_or_json derives the tier from the
     # typed payload's Annotated metadata (resolves to "low" — reference
     # data only) instead of a hardcoded literal that bypasses the
     # audit-trail classes_returned walk (cli.md).
-    render_or_json(
-        build_envelope(data=result),
-        output,
-        cli_actor="investments_securities_list",
-    )
+    render_or_json(build_envelope(data=result), output)
     if output == OutputFormat.JSON:
         return
     policy = get_terminal_policy(no_pager=no_pager)
@@ -127,10 +120,7 @@ def investments_securities_add(
     output: OutputFormat = output_option,
 ) -> None:
     """Add one security to the catalog."""
-    with handle_cli_errors(
-        cli_actor="investments_securities_add",
-        payload_type=InvestmentSecuritySetPayload,
-    ):
+    with handle_cli_errors(payload_type=InvestmentSecuritySetPayload):
         with get_database(read_only=False) as db:
             security_id = InvestmentService(db).upsert_security(
                 security_id=None,
@@ -153,7 +143,6 @@ def investments_securities_add(
         render_or_json(
             build_envelope(data=InvestmentSecuritySetPayload(security_id=security_id)),
             output,
-            cli_actor="investments_securities_add",
         )
         return
     _emit_receipt("Security added", [("Security", security_id)])
@@ -213,10 +202,7 @@ def investments_securities_set(
         typer.echo("error: at least one --field flag is required", err=True)
         raise typer.Exit(2)
 
-    with handle_cli_errors(
-        cli_actor="investments_securities_set",
-        payload_type=InvestmentSecuritySetPayload,
-    ):
+    with handle_cli_errors(payload_type=InvestmentSecuritySetPayload):
         with get_database(read_only=False) as db:
             InvestmentService(db).set_security(
                 security_id,
@@ -237,7 +223,6 @@ def investments_securities_set(
         render_or_json(
             build_envelope(data=InvestmentSecuritySetPayload(security_id=security_id)),
             output,
-            cli_actor="investments_securities_set",
         )
         return
     _emit_receipt("Security updated", [("Security", security_id)])

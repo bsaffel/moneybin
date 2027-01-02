@@ -325,7 +325,7 @@ def inbox_default(
     from moneybin.database import get_database
 
     try:
-        with handle_cli_errors(cli_actor="inbox_default"):
+        with handle_cli_errors():
             with get_database(read_only=False) as db:
                 service = InboxService(db=db, settings=get_settings())
                 result = service.sync()
@@ -340,8 +340,7 @@ def inbox_default(
                     code=error_codes.IMPORT_INTERRUPTED,
                     hint="Run 'moneybin import inbox list' to inspect remaining files.",
                     details={"outcome": "cancelled", "saved_scope": "unknown"},
-                ),
-                cli_actor="inbox_default",
+                )
             )
         else:
             from moneybin.cli.utils import get_terminal_policy
@@ -450,7 +449,6 @@ def inbox_default(
                 or None,
             ),
             output,
-            cli_actor="inbox_default",
             classes_returned=classes_returned,
         )
         if _drain_needs_attention(result):
@@ -503,16 +501,14 @@ def inbox_list(
     """Show what a sync would do, without moving anything."""
     from moneybin.cli.utils import handle_cli_errors
 
-    with handle_cli_errors(cli_actor="inbox_list"):
+    with handle_cli_errors():
         result = InboxService.for_active_profile_no_db().enumerate()
 
     from moneybin.cli.output import render_or_json
     from moneybin.protocol.envelope import build_envelope
 
     render_or_json(
-        build_envelope(data=dataclasses.asdict(result), sensitivity="low"),
-        output,
-        cli_actor="inbox_list",
+        build_envelope(data=dataclasses.asdict(result), sensitivity="low"), output
     )
     if output == OutputFormat.JSON:
         return
@@ -570,7 +566,7 @@ def inbox_path(
     """Print the active profile's inbox parent directory."""
     from moneybin.cli.utils import handle_cli_errors
 
-    with handle_cli_errors(cli_actor="inbox_path"):
+    with handle_cli_errors():
         service = InboxService.for_active_profile_no_db()
         # Materialize the layout so users can immediately copy files into
         # `$(moneybin import inbox path)/inbox/...` on a fresh profile.
@@ -585,7 +581,6 @@ def inbox_path(
             sensitivity="low",
         ),
         output,
-        cli_actor="inbox_path",
     )
     if output == OutputFormat.JSON:
         return

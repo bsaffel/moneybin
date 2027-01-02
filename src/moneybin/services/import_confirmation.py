@@ -157,6 +157,7 @@ _SIGN_CONVENTION_EFFECT = {
     "negative_is_expense": "records amounts exactly as printed",
     "negative_is_income": "records charges as expenses and payments as credits",
     "split_debit_credit": "reads debit and credit columns separately",
+    "sign_from_type": "records debits as expenses and credits as income",
 }
 
 

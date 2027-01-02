@@ -2032,7 +2032,9 @@ class TestImportFilesConfirmFlow:
             "SQLMesh transforms failed",
             transfers_retired=0,
             result=_make_import_result(
-                transactions=3, transforms_error="SQLMesh transforms failed"
+                transactions=3,
+                row_count=3,
+                transforms_error="SQLMesh transforms failed",
             ),
         )
         mock_import_file.side_effect = [
@@ -2325,13 +2327,13 @@ class TestImportFilesConfirmFlow:
                 per_file=[
                     PerFileResult(
                         path=str(saved),
-                        status="imported",
+                        outcome="imported",
                         source_type="tabular",
-                        rows_loaded=2,
+                        row_count=2,
                     ),
                     PerFileResult(
                         path=str(pending),
-                        status="confirmation_required",
+                        outcome="needs_decision",
                         source_type=None,
                         confirmation_payload={
                             "channel": confirmation.channel,
@@ -2350,10 +2352,12 @@ class TestImportFilesConfirmFlow:
 
         assert result.exit_code == 1
         payload = json.loads(result.stdout)
-        assert payload["data"]["imported_count"] == 1
-        assert payload["data"]["confirmation_required_count"] == 1
+        assert payload["data"]["outcome_counts"] == {
+            "imported": 1,
+            "needs_decision": 1,
+        }
         pending_row = payload["data"]["files"][1]
-        assert pending_row["status"] == "confirmation_required"
+        assert pending_row["outcome"] == "needs_decision"
         assert pending_row["confirmation_payload"]["reason"] == "unknown_layout"
 
     @pytest.mark.parametrize("output", ["text", "json"])
@@ -2371,7 +2375,7 @@ class TestImportFilesConfirmFlow:
                 per_file=[
                     PerFileResult(
                         path=str(path),
-                        status="confirmation_required",
+                        outcome="needs_decision",
                         source_type=None,
                         confirmation_payload=confirmation_payload_dict(stop)
                         | {"files_waiting": 3},
@@ -2716,7 +2720,7 @@ class TestImportFilesConfirmFlow:
         assert result.exit_code == 1
         payload = json.loads(result.output)
         data = payload["data"]
-        assert data["status"] == "confirmation_required"
+        assert data["outcome"] == "needs_decision"
         assert data["reason"] == "account_confirmation"
         # Local CLI JSON is unredacted; the sensitivity stamp stays.
         assert data["account_proposals"][0]["source_account_key"] == "checking"
@@ -3728,7 +3732,7 @@ class TestImportFilesConfirmFlow:
         assert "summary" in payload
         assert "data" in payload
         assert "actions" in payload
-        assert payload["data"]["status"] == "confirmation_required"
+        assert payload["data"]["outcome"] == "needs_decision"
         assert payload["data"]["channel"] == "tabular"
         assert "proposed_mapping" in payload["data"]
         assert "samples" in payload["data"]
@@ -3891,7 +3895,7 @@ class TestImportFilesConfirmFlow:
         assert "data" in payload
         assert "actions" in payload
         data = payload["data"]
-        assert data["status"] == "confirmation_required"
+        assert data["outcome"] == "needs_decision"
         assert (
             "amount" in data["missing_required"] or "date" in data["missing_required"]
         )
@@ -4486,7 +4490,7 @@ class TestImportConfirmCommand:
                 per_file=[
                     PerFileResult(
                         path=hostile,
-                        status="confirmation_required",
+                        outcome="needs_decision",
                         source_type=None,
                         confirmation_payload=confirmation_payload_dict(stop),
                         stop=stop,
@@ -4622,13 +4626,16 @@ class TestImportConfirmCommand:
             return_value=BridgeApplyResult(
                 outcome="applied",
                 import_id="bridge123",
-                rows_loaded=2,
+                row_count=2,
                 format_name="chase_abc123",
                 expected_row_count=2,
                 actual_row_count=2,
                 rows_diverged=False,
                 import_result=_make_import_result(
-                    import_id="bridge123", transactions=2, core_tables_rebuilt=True
+                    import_id="bridge123",
+                    transactions=2,
+                    row_count=2,
+                    core_tables_rebuilt=True,
                 ),
             ),
         )
@@ -4655,7 +4662,7 @@ class TestImportConfirmCommand:
             "recipe": {},
             "rows": [],
         }
-        assert json.loads(result.output)["data"]["status"] == "applied"
+        assert json.loads(result.output)["data"]["outcome"] == "imported"
 
     def test_confirm_redirected_text_confirmation_stays_text(
         self,
@@ -4687,7 +4694,7 @@ class TestImportConfirmCommand:
         csv_file = tmp_path / "statement.csv"
         csv_file.write_text("Date,Amount,Memo\n")
         mock_import_file.return_value = _make_import_result(
-            import_id="quiet123", transactions=7
+            import_id="quiet123", transactions=7, row_count=7
         )
         result = runner.invoke(app, ["confirm", str(csv_file), "--accept", "--quiet"])
         assert result.exit_code == 0
@@ -4789,7 +4796,7 @@ class TestImportConfirmCommand:
             return_value=BridgeApplyResult(
                 outcome="applied",
                 import_id="bridge123",
-                rows_loaded=2,
+                row_count=2,
                 format_name=None,
                 expected_row_count=2,
                 actual_row_count=2,
@@ -4798,6 +4805,7 @@ class TestImportConfirmCommand:
                     import_id="bridge123",
                     file_type="pdf",
                     transactions=2,
+                    row_count=2,
                     details={"transactions_extracted": 2},
                 ),
             ),
@@ -4836,13 +4844,16 @@ class TestImportConfirmCommand:
             return_value=BridgeApplyResult(
                 outcome="applied",
                 import_id="bridge123",
-                rows_loaded=2,
+                row_count=2,
                 format_name=None,
                 expected_row_count=2,
                 actual_row_count=2,
                 rows_diverged=False,
                 import_result=_make_import_result(
-                    import_id="bridge123", transactions=2, core_tables_rebuilt=True
+                    import_id="bridge123",
+                    transactions=2,
+                    row_count=2,
+                    core_tables_rebuilt=True,
                 ),
             ),
         )
@@ -4879,7 +4890,7 @@ class TestImportConfirmCommand:
             return_value=BridgeApplyResult(
                 outcome="invalid",
                 import_id=None,
-                rows_loaded=0,
+                row_count=0,
                 format_name=None,
                 expected_row_count=3,
                 actual_row_count=2,
@@ -4927,13 +4938,16 @@ class TestImportConfirmCommand:
             return_value=BridgeApplyResult(
                 outcome="applied",
                 import_id="bridge123",
-                rows_loaded=2,
+                row_count=2,
                 format_name="chase_abc123",
                 expected_row_count=2,
                 actual_row_count=2,
                 rows_diverged=False,
                 import_result=_make_import_result(
-                    import_id="bridge123", transactions=2, core_tables_rebuilt=True
+                    import_id="bridge123",
+                    transactions=2,
+                    row_count=2,
+                    core_tables_rebuilt=True,
                 ),
             ),
         )
@@ -5361,12 +5375,12 @@ class TestImportConfirmCommand:
         assert "data" in payload
         assert "actions" in payload
         data = payload["data"]
-        assert "rows_loaded" in data
+        assert "row_count" in data
         assert "import_id" in data
-        # Success branch MUST carry the same `data.status` discriminant the
-        # confirmation_required branch uses; scripted propose→review→confirm
-        # loops branch on `data.status`, not on exit code.
-        assert data["status"] == "imported"
+        # Success branch MUST carry the same `data.outcome` discriminant the
+        # needs_decision branch uses; scripted propose→review→confirm
+        # loops branch on `data.outcome`, not on exit code.
+        assert data["outcome"] == "imported"
 
     def test_confirm_accept_and_mapping_together(
         self,
@@ -5526,7 +5540,7 @@ class TestImportConfirmCommand:
 
         payload = json.loads(result.output)
         data = payload["data"]
-        assert data["status"] == "confirmation_required"
+        assert data["outcome"] == "needs_decision"
         assert data["reason"] == "account_confirmation"
         assert data["account_proposals"][0]["source_account_key"] == "wf-checking"
         assert any("--account-binding" in a for a in payload["actions"])
@@ -5718,7 +5732,7 @@ class TestAnsweringOneFileRetriesTheRest:
         assert result.exit_code == 0, result.output
         data = json.loads(result.stdout)["data"]
         assert [
-            (f["filename"], f["status"], f["row_count"], f["moved_to"])
+            (f["filename"], f["outcome"], f["row_count"], f["moved_to"])
             for f in data["retried_files"]
         ] == [
             (f"{name}.pdf", "imported", 6, f"processed/2026-05/{name}.pdf")
@@ -6065,7 +6079,7 @@ class TestAnsweringOneFileRetriesTheRest:
         assert result.exit_code == 0, result.output
         data = json.loads(result.stdout)["data"]
         rows = {f["filename"]: f for f in data["retried_files"]}
-        assert rows["b.pdf"]["status"] == "imported"
+        assert rows["b.pdf"]["outcome"] == "imported"
         assert statement_account(db, "b.pdf") == statement_account(db, "a.pdf")
         [created] = data["files"][0]["accounts_created"]
         bound = rows["b.pdf"]["bound_account"]
@@ -6141,7 +6155,7 @@ class TestAnsweringOneFileRetriesTheRest:
         assert result.exit_code == 0, result.output
         envelope = json.loads(result.stdout)
         assert [
-            (f["filename"], f["status"]) for f in envelope["data"]["retried_files"]
+            (f["filename"], f["outcome"]) for f in envelope["data"]["retried_files"]
         ] == [("b.pdf", "imported"), ("c.pdf", "imported")]
         assert envelope["summary"]["sensitivity"] == "medium"
         refresh_runs.assert_called_once()
@@ -6210,12 +6224,12 @@ class TestAnsweringOneFileRetriesTheRest:
         if output == "json":
             envelope = json.loads(result.stdout)
             rows = envelope["data"]["retried_files"]
-            assert [r["status"] for r in rows] == [
+            assert [r["outcome"] for r in rows] == [
                 "imported",
-                "confirmation_required",
-                "failed",
-                "waiting",
-                "waiting",
+                "needs_decision",
+                "needs_help",
+                "needs_decision",
+                "needs_decision",
             ]
             assert rows[0]["accounts_created"][0]["account_name"] == "WF Checking"
             assert rows[1]["reason"] == "account_confirmation"

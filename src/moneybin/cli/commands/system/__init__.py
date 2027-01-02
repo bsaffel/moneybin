@@ -59,9 +59,7 @@ def system_status(
 
     # Text prints neither connections nor sheets, so it skips both lookups.
     as_json = output == OutputFormat.JSON
-    with handle_cli_errors(
-        cli_actor="system_status", payload_type=SystemStatusCoarsePayload
-    ):
+    with handle_cli_errors(payload_type=SystemStatusCoarsePayload):
         # Snapshot connections before opening, as the MCP tool does, so this
         # command's own read never appears in the list.
         db_connections = status_adapters.database_connections_info(
@@ -93,12 +91,7 @@ def system_status(
         total_count=len(sections),
         returned_count=len(sections),
     )
-    render_or_json(
-        envelope,
-        output,
-        cli_actor="system_status",
-        classes_returned=envelope.classes_returned,
-    )
+    render_or_json(envelope, output, classes_returned=envelope.classes_returned)
     if as_json:
         return
 

@@ -156,10 +156,7 @@ def investments_prices_pull(
         refresh_steps_fields,
     )
 
-    with handle_cli_errors(
-        cli_actor="investments_prices_pull",
-        payload_type=InvestmentPricePullPayload,
-    ):
+    with handle_cli_errors(payload_type=InvestmentPricePullPayload):
         # Deferred: the adapters pull in httpx, which every CLI invocation would
         # otherwise pay for at import time (cli.md cold-start hygiene).
         from moneybin.orchestration import refresh as refresh_module
@@ -213,7 +210,6 @@ def investments_prices_pull(
                 recovery_actions=recovery_actions or None,
             ),
             output,
-            cli_actor="investments_prices_pull",
         )
         _report_refresh_failure(payload.refresh_error, steps)
         return
@@ -325,10 +321,7 @@ def investments_prices_set(
     """
     parsed_date = parse_cli_date(price_date, "PRICE_DATE")
     parsed_price = parse_cli_decimal(price, "PRICE")
-    with handle_cli_errors(
-        cli_actor="investments_prices_set",
-        payload_type=InvestmentPriceMarkPayload,
-    ):
+    with handle_cli_errors(payload_type=InvestmentPriceMarkPayload):
         from moneybin.services.price_service import build_price_service
 
         with get_database(read_only=False) as db:
@@ -351,9 +344,7 @@ def investments_prices_set(
         removed=False,
     )
     if output == OutputFormat.JSON:
-        render_or_json(
-            build_envelope(data=payload), output, cli_actor="investments_prices_set"
-        )
+        render_or_json(build_envelope(data=payload), output)
         return
     _emit_receipt(
         "Price mark saved",
@@ -395,10 +386,7 @@ def investments_prices_delete(
     in the same command.
     """
     parsed_date = parse_cli_date(price_date, "PRICE_DATE")
-    with handle_cli_errors(
-        cli_actor="investments_prices_delete",
-        payload_type=InvestmentPriceMarkPayload,
-    ):
+    with handle_cli_errors(payload_type=InvestmentPriceMarkPayload):
         from moneybin.services.price_service import build_price_service
 
         with get_database(read_only=False) as db:
@@ -417,9 +405,7 @@ def investments_prices_delete(
         removed=removed,
     )
     if output == OutputFormat.JSON:
-        render_or_json(
-            build_envelope(data=payload), output, cli_actor="investments_prices_delete"
-        )
+        render_or_json(build_envelope(data=payload), output)
         return
     if removed:
         _emit_receipt(
@@ -457,10 +443,7 @@ def investments_prices_list(
     it, so 'source' names which feed or mark actually supplied each close.
     """
     start, end = parse_date_range(from_date, to_date)
-    with handle_cli_errors(
-        cli_actor="investments_prices_list",
-        payload_type=InvestmentPricesPayload,
-    ):
+    with handle_cli_errors(payload_type=InvestmentPricesPayload):
         from moneybin.services.price_service import build_price_service
 
         with get_database(read_only=True) as db:
@@ -475,11 +458,7 @@ def investments_prices_list(
                 source_type=source.value if source is not None else None,
             )
 
-    render_or_json(
-        build_envelope(data=result),
-        output,
-        cli_actor="investments_prices_list",
-    )
+    render_or_json(build_envelope(data=result), output)
     if output == OutputFormat.JSON:
         return
     policy = get_terminal_policy(no_pager=no_pager)
@@ -535,7 +514,7 @@ def investments_prices_token(
     if not value.strip():
         typer.echo("error: token must not be empty", err=True)
         raise typer.Exit(2)
-    with handle_cli_errors(cli_actor="investments_prices_token"):
+    with handle_cli_errors():
         from moneybin.secrets import (  # keyring import is not cold-start cheap
             TIINGO_API_TOKEN_KEY,
             SecretStore,

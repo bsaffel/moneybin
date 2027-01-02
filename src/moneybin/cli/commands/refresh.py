@@ -232,7 +232,7 @@ def refresh_command(
     terminal = get_terminal_policy()
     try:
         with (
-            handle_cli_errors(cli_actor="refresh_command"),
+            handle_cli_errors(),
             get_database(read_only=False, operation_type="transform_apply") as db,
         ):
             with operation_progress(terminal, quiet=quiet) as report:
@@ -245,8 +245,7 @@ def refresh_command(
                     code=error_codes.REFRESH_MODEL_FAILED,
                     hint="Run 'moneybin transform status' to inspect derived data.",
                     details={"saved_scope": "unknown", "outcome": "cancelled"},
-                ),
-                cli_actor="refresh_command",
+                )
             )
         else:
             emit_human_result(
@@ -300,11 +299,7 @@ def refresh_command(
     has_step_error = steps_outcome.has_failure
 
     if output == OutputFormat.JSON:
-        render_or_json(
-            refresh_envelope(result, requested=requested),
-            output,
-            cli_actor="refresh_command",
-        )
+        render_or_json(refresh_envelope(result, requested=requested), output)
         if result.error is not None or has_step_error:
             raise typer.Exit(1)
         return

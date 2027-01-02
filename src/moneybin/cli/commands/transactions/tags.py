@@ -49,9 +49,7 @@ def transactions_tags_add(
                     transaction_id, tags, actor="cli"
                 )
     except ValueError as e:
-        abort_cli_error(
-            e, output=output, exit_code=1, cli_actor="transactions_tags_add"
-        )
+        abort_cli_error(e, output=output, exit_code=1)
 
     if output == OutputFormat.JSON:
         render_or_json(
@@ -60,7 +58,6 @@ def transactions_tags_add(
                 sensitivity="low",
             ),
             output,
-            cli_actor="transactions_tags_add",
         )
         return
     emit_human_result(
@@ -104,7 +101,6 @@ def transactions_tags_remove(
                 sensitivity="low",
             ),
             output,
-            cli_actor="transactions_tags_remove",
         )
         return
     emit_human_result(
@@ -154,7 +150,7 @@ def transactions_tags_list(
                     sensitivity="low",
                 )
 
-    render_or_json(envelope, output, cli_actor="transactions_tags_list")
+    render_or_json(envelope, output)
     if output == OutputFormat.JSON:
         return
     policy = get_terminal_policy(no_pager=no_pager)
@@ -208,9 +204,7 @@ def transactions_tags_rename(
             with get_database(read_only=False) as db:
                 result = TransactionService(db).rename_tag(old, new, actor="cli")
     except ValueError as e:
-        abort_cli_error(
-            e, output=output, exit_code=1, cli_actor="transactions_tags_rename"
-        )
+        abort_cli_error(e, output=output, exit_code=1)
 
     if output == OutputFormat.JSON:
         render_or_json(
@@ -224,7 +218,6 @@ def transactions_tags_rename(
                 sensitivity="low",
             ),
             output,
-            cli_actor="transactions_tags_rename",
         )
         return
     emit_human_result(

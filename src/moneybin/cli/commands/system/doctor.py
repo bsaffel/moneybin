@@ -126,7 +126,7 @@ def doctor_command(
     recent protected app.* mutation has a paired audit row. Exits 0 when all
     invariants pass or warn; exits 1 when any fail.
     """
-    with handle_cli_errors(cli_actor="doctor_command"):
+    with handle_cli_errors():
         with get_database(read_only=True) as db:
             report = DoctorService(db).run_all(verbose=verbose, full=full)
             unbuilt = unbuilt_error(db)
@@ -188,7 +188,7 @@ def doctor_command(
         envelope = dataclasses.replace(envelope, data=data, summary=base.summary)
     else:
         envelope = base
-    render_or_json(envelope, output, cli_actor="doctor_command")
+    render_or_json(envelope, output)
     if output == OutputFormat.JSON:
         if failing > 0:
             raise typer.Exit(1)

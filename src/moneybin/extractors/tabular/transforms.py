@@ -23,8 +23,8 @@ from moneybin.extractors.account_identity import IncomingTransaction
 from moneybin.extractors.raw_money import RAW_MONEY
 from moneybin.extractors.tabular.date_detection import parse_amount_str
 from moneybin.extractors.tabular.formats import (
+    FormatSignConventionType,
     NumberFormatType,
-    SignConventionType,
 )
 
 logger = logging.getLogger(__name__)
@@ -67,7 +67,7 @@ def _col_as_strings(df: pl.DataFrame, col: str | None, n: int) -> list[str]:
 def original_source_strings(
     df: pl.DataFrame,
     field_mapping: dict[str, str],
-    sign_convention: SignConventionType,
+    sign_convention: FormatSignConventionType,
 ) -> tuple[list[str], list[str], list[str]]:
     """The date, amount and description strings stored verbatim for each row.
 
@@ -125,7 +125,7 @@ def transform_dataframe(
     df: pl.DataFrame,
     field_mapping: dict[str, str],
     date_format: str,
-    sign_convention: SignConventionType,
+    sign_convention: FormatSignConventionType,
     number_format: NumberFormatType,
     account_id: str | list[str],
     source_file: str,
@@ -141,7 +141,7 @@ def transform_dataframe(
         df: Source DataFrame with original column names.
         field_mapping: Destination field → source column mapping from Stage 3.
         date_format: strptime format string for parsing dates.
-        sign_convention: One of SignConventionType literal values.
+        sign_convention: One of FormatSignConventionType literal values.
         number_format: One of NumberFormatType literal values.
         account_id: Account identifier — single string (broadcast to all rows)
             or list of per-row IDs (for multi-account files).
@@ -373,17 +373,17 @@ def _extract_amounts(
     *,
     df: pl.DataFrame,
     field_mapping: dict[str, str],
-    sign_convention: SignConventionType,
+    sign_convention: FormatSignConventionType,
     number_format: NumberFormatType,
 ) -> tuple[list[Decimal | None], dict[int, str]]:
     """Extract and normalize amounts from the DataFrame.
 
-    Handles both single-amount and split debit/credit columns.
+    Handles single-amount, debit/credit type, and split debit/credit columns.
 
     Args:
         df: Source DataFrame.
         field_mapping: Destination field → source column mapping.
-        sign_convention: One of SignConventionType literal values.
+        sign_convention: One of FormatSignConventionType literal values.
         number_format: One of NumberFormatType literal values.
 
     Returns:
@@ -421,12 +421,22 @@ def _extract_amounts(
             return [None] * n, dict.fromkeys(range(n), "Missing amount column")
 
         amount_strs = _col_as_strings(df, amount_col, n)
+        type_strs = _col_as_strings(df, field_mapping.get("transaction_type"), n)
 
         for idx, s in enumerate(amount_strs):
             val = parse_amount_str(s, number_format)
             if val is None:
                 parsed.append(None)
                 rejections[idx] = f"Unparseable amount: {s!r}"
+            elif sign_convention == "sign_from_type":
+                match type_strs[idx].strip().lower():
+                    case "debit":
+                        parsed.append(-abs(val))
+                    case "credit":
+                        parsed.append(abs(val))
+                    case _:
+                        parsed.append(None)
+                        rejections[idx] = "Transaction type is not debit or credit"
             elif sign_convention == "negative_is_income":
                 # Source convention is inverted: flip the sign
                 parsed.append(-val)
@@ -442,7 +452,7 @@ def incoming_tabular_transactions(
     df: pl.DataFrame,
     field_mapping: dict[str, str],
     date_format: str,
-    sign_convention: SignConventionType,
+    sign_convention: FormatSignConventionType,
     number_format: NumberFormatType,
     account_ids: str | list[str],
 ) -> dict[str, tuple[IncomingTransaction, ...]]:

@@ -315,7 +315,7 @@ Showing last 2 of 2 events (all actors)
 
 2026-12-24T20:23:14.837048+00:00
 Action:      tool_call
-Actor:       cli.categorize_assist
+Actor:       cli.transactions_categorize_assist
 Sensitivity: medium
 Classes:     description, record_id, txn_type
 Rows:        2

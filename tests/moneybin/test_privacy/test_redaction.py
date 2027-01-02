@@ -537,8 +537,6 @@ def test_import_files_preserves_bridge_input_but_masks_explicit_account_keys() -
     from moneybin.privacy.taxonomy import Tier
 
     payload = ImportFilesPayload(
-        imported_count=0,
-        failed_count=0,
         total_count=1,
         transforms_applied=False,
         transforms_duration_seconds=None,
@@ -546,9 +544,9 @@ def test_import_files_preserves_bridge_input_but_masks_explicit_account_keys() -
         files=[
             ImportPerFileRow(
                 path="statement.pdf",
-                status="confirmation_required",
+                outcome="needs_decision",
                 source_type=None,
-                rows_loaded=0,
+                row_count=0,
                 import_id=None,
                 error=None,
                 confirmation_payload={

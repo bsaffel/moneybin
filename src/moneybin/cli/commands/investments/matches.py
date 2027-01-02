@@ -24,12 +24,12 @@ def investments_matches_run(
     from moneybin.adapters.refresh_adapters import refresh_envelope
     from moneybin.orchestration.refresh import refresh
 
-    with handle_cli_errors(cli_actor="investments_matches_run"):
+    with handle_cli_errors():
         with get_database(read_only=False) as db:
             result = refresh(db, steps=["investment_match"], actor="cli")
     envelope = refresh_envelope(result, requested=frozenset({"investment_match"}))
     if output == OutputFormat.JSON:
-        render_or_json(envelope, output, cli_actor="investments_matches_run")
+        render_or_json(envelope, output)
         return
     stage = result.stage("investment_match")
     if stage is not None and stage.error:

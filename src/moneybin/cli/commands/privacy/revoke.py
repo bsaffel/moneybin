@@ -72,9 +72,7 @@ def privacy_revoke(
         recipient_key = host.recipient_key or ""
     # Resolve before prompting so the confirmation names the backend actually
     # being revoked (default-backend resolution happens in the service).
-    with handle_cli_errors(
-        cli_actor="privacy_revoke", payload_type=ConsentMutationPayload
-    ):
+    with handle_cli_errors(payload_type=ConsentMutationPayload):
         ConsentService.validate_category(category)
         resolved_backend = (
             recipient_key
@@ -135,7 +133,7 @@ def privacy_revoke(
         action="revoked" if result.count else "noop",
     )
     if output == OutputFormat.JSON:
-        render_or_json(build_envelope(data=payload), output, cli_actor="privacy_revoke")
+        render_or_json(build_envelope(data=payload), output)
         return
     emit_receipt(
         "Consent revoked" if result.count else "Consent unchanged",

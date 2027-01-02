@@ -1,0 +1,4 @@
+"Account","Flag","Date","Payee","Category Group/Category","Category Group","Category","Memo","Outflow","Inflow","Cleared"
+"Everyday Checking","","01/05/2026","Corner Grocery","Food: Groceries","Food","Groceries","","$82.40","$0.00","Cleared"
+"Everyday Checking","","01/06/2026","Employer","Inflow: Ready to Assign","Inflow","Ready to Assign","","$0.00","$2500.00","Cleared"
+"Travel Card","","01/07/2026","Coffee Bar","Food: Coffee","Food","Coffee","","$4.75","$0.00","Uncleared"

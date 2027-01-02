@@ -29,7 +29,7 @@ def _fake_db_ctx(*_args: object, **_kwargs: object) -> Generator[object, None, N
     """Stands in for both ``handle_cli_errors`` and ``get_database``.
 
     Accepts any argument because it replaces two functions with different
-    signatures — ``handle_cli_errors(cli_actor=...)`` and
+    signatures — ``handle_cli_errors(payload_type=...)`` and
     ``get_database(read_only=...)``. Matches the doubles in
     ``test_cli_import_inbox.py`` and ``test_transactions_list.py``, which had
     already widened for the same reason.

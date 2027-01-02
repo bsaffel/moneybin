@@ -150,9 +150,7 @@ def investments_add(
     income row sharing one ``event_group_id`` — reports both
     ``investment_transaction_id``s.
     """
-    with handle_cli_errors(
-        cli_actor="investments_add", payload_type=InvestmentRecordPayload
-    ):
+    with handle_cli_errors(payload_type=InvestmentRecordPayload):
         trade_date = parse_cli_date(date_str, "--date")
         parsed_quantity = _optional_decimal(quantity, "--quantity")
         parsed_price = _optional_decimal(price, "--price")
@@ -187,7 +185,6 @@ def investments_add(
                 data=InvestmentRecordPayload(investment_transaction_ids=ids)
             ),
             output,
-            cli_actor="investments_add",
         )
         return
     policy = get_terminal_policy()
@@ -252,9 +249,7 @@ def investments_list(
     when it has none), quantity, and the signed amount with the currency it is
     denominated in. ``--wide`` adds the security's catalog id.
     """
-    with handle_cli_errors(
-        cli_actor="investments_list", payload_type=InvestmentEventsPayload
-    ):
+    with handle_cli_errors(payload_type=InvestmentEventsPayload):
         date_from, date_to = parse_date_range(from_, to)
         with get_database(read_only=True) as db:
             result = InvestmentService(db).list_events(
@@ -267,11 +262,7 @@ def investments_list(
     # No explicit sensitivity: InvestmentEventsPayload carries TXN_AMOUNT
     # (HIGH) fields; render_or_json derives the tier from the typed
     # payload's Annotated metadata — identical to the MCP tool.
-    render_or_json(
-        build_envelope(data=result),
-        output,
-        cli_actor="investments_list",
-    )
+    render_or_json(build_envelope(data=result), output)
     if output == OutputFormat.JSON:
         return
     if result.rows:
@@ -422,9 +413,7 @@ def investments_holdings(
     shares one currency; otherwise it shows the per-currency split, because no
     single total exists across currencies.
     """
-    with handle_cli_errors(
-        cli_actor="investments_holdings", payload_type=InvestmentHoldingsPayload
-    ):
+    with handle_cli_errors(payload_type=InvestmentHoldingsPayload):
         with get_database(read_only=True) as db:
             result = InvestmentService(db).holdings(
                 account_ref=account, security_ref=security
@@ -439,7 +428,6 @@ def investments_holdings(
             degraded_reason=result.degraded_reason,
         ),
         output,
-        cli_actor="investments_holdings",
     )
     if output == OutputFormat.JSON:
         return
@@ -634,9 +622,7 @@ def investments_gains(
     disclosed the same way; under ``--output json`` it rides
     ``summary.degraded_reason``.
     """
-    with handle_cli_errors(
-        cli_actor="investments_gains", payload_type=InvestmentGainsPayload
-    ):
+    with handle_cli_errors(payload_type=InvestmentGainsPayload):
         date_from, date_to = parse_date_range(from_, to)
         with get_database(read_only=True) as db:
             result = InvestmentService(db).gains(
@@ -656,7 +642,6 @@ def investments_gains(
             degraded_reason=result.degraded_reason,
         ),
         output,
-        cli_actor="investments_gains",
     )
     if output == OutputFormat.JSON:
         return

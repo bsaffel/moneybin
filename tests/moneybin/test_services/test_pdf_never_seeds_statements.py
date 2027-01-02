@@ -32,6 +32,7 @@ from moneybin.services.import_confirmation import (
 )
 from moneybin.services.import_diagnosis import BRIDGE_ELIGIBLE_REASONS
 from moneybin.services.import_service import (
+    SUCCESS_OUTCOMES,
     ImportService,
     PDFNeedsExtractionError,
     PDFNoTablesError,
@@ -93,8 +94,8 @@ def surface(
             app, ["files", str(path), "--no-refresh", "-o", "json"]
         )
         [row] = json.loads(result.stdout)["data"]["files"]
-        assert (result.exit_code == 0) == (row["status"] == "imported")
-        return {"ok": row["status"] == "imported", **row}
+        assert (result.exit_code == 0) == (row["outcome"] in SUCCESS_OUTCOMES)
+        return {"ok": row["outcome"] in SUCCESS_OUTCOMES, **row}
 
     async def _mcp(path: Path) -> dict[str, Any]:
         env = await import_files(paths=[str(path)], refresh=False)
@@ -103,7 +104,7 @@ def surface(
         if not files:  # the consent request replaces the per-file rows
             assert body["data"]["status"] == "ai_assistance_required"
             return {"ok": False, "offers_ai_help": True}
-        return {"ok": files[0]["status"] == "imported", **files[0]}
+        return {"ok": files[0]["outcome"] in SUCCESS_OUTCOMES, **files[0]}
 
     async def _inbox(path: Path) -> dict[str, Any]:
         with get_database(read_only=False) as db:

@@ -80,7 +80,7 @@ def rules_list(
     """Display active categorization rules, and switched-off ones on request."""
     from moneybin.services.categorization import CategorizationService
 
-    with handle_cli_errors(cli_actor="rules_list"):
+    with handle_cli_errors():
         with get_database(read_only=True) as db:
             rows = CategorizationService(db).queries.list_rule_snapshots(
                 active=None if include_inactive else True
@@ -99,11 +99,7 @@ def rules_list(
         }
         for row in rows
     ]
-    render_or_json(
-        build_envelope(data=rules, sensitivity="low"),
-        output,
-        cli_actor="rules_list",
-    )
+    render_or_json(build_envelope(data=rules, sensitivity="low"), output)
     if output == OutputFormat.JSON:
         return
 
@@ -290,28 +286,19 @@ def rules_create(
                 loaded = json.load(f)
         except FileNotFoundError as e:
             abort_cli_error(
-                e,
-                output=output,
-                exit_code=2,
-                cli_actor="rules_create",
-                message=f"File not found: {from_file}",
+                e, output=output, exit_code=2, message=f"File not found: {from_file}"
             )
         except json.JSONDecodeError as e:
             abort_cli_error(
                 e,
                 output=output,
                 exit_code=1,
-                cli_actor="rules_create",
                 message=f"Invalid JSON in {from_file}: {e}",
             )
         except OSError as e:
             # PermissionError, IsADirectoryError, broken-mount OSError, etc.
             abort_cli_error(
-                e,
-                output=output,
-                exit_code=2,
-                cli_actor="rules_create",
-                message=f"Cannot read {from_file}: {e}",
+                e, output=output, exit_code=2, message=f"Cannot read {from_file}: {e}"
             )
         if not isinstance(loaded, list):
             raise typer.BadParameter(
@@ -324,9 +311,7 @@ def rules_create(
                 "Single-rule mode requires NAME + --pattern + --category, "
                 "or use --from-file for batch."
             )
-        lowest, highest = parse_amount_range(
-            min_amount, max_amount, cli_actor="rules_create"
-        )
+        lowest, highest = parse_amount_range(min_amount, max_amount)
         rules = [
             {
                 "name": name,
@@ -341,7 +326,7 @@ def rules_create(
             }
         ]
 
-    with handle_cli_errors(cli_actor="rules_create"):
+    with handle_cli_errors():
         validated, parse_errors = validate_rule_items(rules)
         with get_database(read_only=False) as db:
             result = CategorizationService(db).create_rules(
@@ -369,7 +354,6 @@ def rules_create(
                     ],
                 ),
                 output,
-                cli_actor="rules_create",
             )
             return
 
@@ -461,9 +445,7 @@ def rules_set(
     """
     from moneybin.services.categorization import CategorizationService
 
-    with handle_cli_errors(
-        cli_actor="rules_set", payload_type=CategorizationRulesSetPayload
-    ):
+    with handle_cli_errors(payload_type=CategorizationRulesSetPayload):
         with get_database(read_only=False) as db:
             change = CategorizationService(db).set_rule_state(
                 rule_id,
@@ -478,7 +460,6 @@ def rules_set(
         change,
         operation_id,
         output,
-        cli_actor="rules_set",
         title=f"Rule switched {switched}"
         if change.result.changed
         else f"Rule already {switched}",
@@ -509,9 +490,7 @@ def rules_delete(
     """
     from moneybin.services.categorization import CategorizationService
 
-    with handle_cli_errors(
-        cli_actor="rules_delete", payload_type=CategorizationRulesSetPayload
-    ):
+    with handle_cli_errors(payload_type=CategorizationRulesSetPayload):
         # Ask with the database closed: a write connection held through the
         # prompt would block every other writer.
         with get_database(read_only=True) as db:
@@ -536,12 +515,7 @@ def rules_delete(
         operation_id = current_operation_id()
 
     _render_rule_state(
-        change,
-        operation_id,
-        output,
-        cli_actor="rules_delete",
-        title="Rule deleted",
-        status="deleted for good",
+        change, operation_id, output, title="Rule deleted", status="deleted for good"
     )
 
 
@@ -550,7 +524,6 @@ def _render_rule_state(
     operation_id: str,
     output: OutputFormat,
     *,
-    cli_actor: str,
     title: str,
     status: str,
 ) -> None:
@@ -571,7 +544,6 @@ def _render_rule_state(
             actions=undo,
         ),
         output,
-        cli_actor=cli_actor,
     )
     if output == OutputFormat.JSON:
         return

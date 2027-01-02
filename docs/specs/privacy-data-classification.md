@@ -305,9 +305,7 @@ The runtime mechanism that turns the registry into enforcement:
 - **CLI `render_or_json` parity**: the same log writer runs in the CLI,
   for text as well as `--output json`, because an AI host reads either.
   Local CLI output is not redacted. The event log records the originating
-  command as `cli.<command>`, derived from the click command path; the
-  `cli_actor="<command>"` parameter overrides that where a shipped actor
-  string predates the derivation. `handle_cli_errors` writes the same row
+  command as `cli.<command>`, derived from the click command path. `handle_cli_errors` writes the same row
   for a JSON-mode failure, under the same name; a text-mode failure
   returns no data and writes none.
 - **Cross-layer drift test**

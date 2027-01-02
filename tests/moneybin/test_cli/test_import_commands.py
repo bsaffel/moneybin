@@ -23,6 +23,7 @@ from moneybin.services.import_service import (
     BatchImportResult,
     ImportResult,
     PerFileResult,
+    ResultOutcome,
 )
 from tests.import_helpers import sent_options
 
@@ -30,9 +31,9 @@ from tests.import_helpers import sent_options
 def _make_batch_result(
     *,
     path: str = "test.ofx",
-    status: str = "imported",
+    outcome: ResultOutcome = "imported",
     source_type: str | None = "ofx",
-    rows_loaded: int = 15,
+    row_count: int = 15,
     error: str | None = None,
     transforms_applied: bool = True,
 ) -> BatchImportResult:
@@ -41,10 +42,10 @@ def _make_batch_result(
         per_file=[
             PerFileResult(
                 path=path,
-                status=status,  # type: ignore[arg-type]
+                outcome=outcome,
                 source_type=source_type,
-                rows_loaded=rows_loaded,
-                import_id="abc123" if status == "imported" else None,
+                row_count=row_count,
+                import_id="abc123" if outcome == "imported" else None,
                 error=error,
             )
         ],
@@ -79,6 +80,7 @@ class TestImportFilesCommand:
                 file_type="ofx",
                 accounts=2,
                 transactions=15,
+                row_count=15,
             ),
         )
 
@@ -203,9 +205,9 @@ class TestImportFilesCommand:
         payload = json.loads(machine.stdout)
         row = payload["data"]
         if command == ["files"]:
-            assert (row["already_imported_count"], row["imported_count"]) == (1, 0)
+            assert row["outcome_counts"] == {"already_imported": 1}
             [row] = row["files"]
-        assert (row["status"], row["import_id"]) == ("already_imported", "first123")
+        assert (row["outcome"], row["import_id"]) == ("already_imported", "first123")
         assert not any("import revert" in a for a in payload["actions"])
 
     def test_a_file_error_is_a_classified_envelope(
@@ -313,14 +315,14 @@ class TestImportFilesCommand:
             per_file=[
                 PerFileResult(
                     path=str(good),
-                    status="imported",
+                    outcome="imported",
                     source_type="ofx",
-                    rows_loaded=1,
+                    row_count=1,
                     import_id="x",
                 ),
                 PerFileResult(
                     path=str(missing),
-                    status="failed",
+                    outcome="needs_help",
                     source_type=None,
                     error="FileNotFoundError",
                 ),
@@ -356,16 +358,16 @@ class TestImportFilesCommand:
             per_file=[
                 PerFileResult(
                     path=str(a),
-                    status="imported",
+                    outcome="imported",
                     source_type="ofx",
-                    rows_loaded=1,
+                    row_count=1,
                     import_id="x",
                 ),
                 PerFileResult(
                     path=str(b),
-                    status="imported",
+                    outcome="imported",
                     source_type="ofx",
-                    rows_loaded=1,
+                    row_count=1,
                     import_id="y",
                 ),
             ],
@@ -399,16 +401,16 @@ class TestImportFilesCommand:
             per_file=[
                 PerFileResult(
                     path=str(a),
-                    status="imported",
+                    outcome="imported",
                     source_type="ofx",
-                    rows_loaded=1,
+                    row_count=1,
                     import_id="x",
                 ),
                 PerFileResult(
                     path=str(b),
-                    status="imported",
+                    outcome="imported",
                     source_type="ofx",
-                    rows_loaded=1,
+                    row_count=1,
                     import_id="y",
                 ),
             ],
@@ -443,6 +445,7 @@ class TestImportFilesCommand:
             file_type="ofx",
             accounts=2,
             transactions=15,
+            row_count=15,
             sign_override_replayed=True,
         )
         test_file = tmp_path / "test.ofx"
@@ -452,7 +455,7 @@ class TestImportFilesCommand:
         # stdout, not output: the replay note goes to stderr, and parsing here
         # doubles as the proof that it stays out of the JSON document.
         payload = json.loads(result.stdout)
-        assert payload["data"]["imported_count"] == 1
+        assert payload["data"]["outcome_counts"] == {"imported": 1}
         assert payload["data"]["total_count"] == 1
         assert "files" in payload["data"]
         assert payload["summary"]["sensitivity"] == "low"
@@ -484,6 +487,7 @@ class TestImportFilesCommand:
             file_type="ofx",
             accounts=2,
             transactions=15,
+            row_count=15,
             sign_assumed="negative_is_expense",
         )
         test_file = tmp_path / "test.ofx"
@@ -509,6 +513,7 @@ class TestImportFilesCommand:
             file_type="ofx",
             accounts=2,
             transactions=15,
+            row_count=15,
         )
         test_file = tmp_path / "test.ofx"
         test_file.touch()
@@ -542,9 +547,9 @@ class TestImportFilesCommand:
             per_file=[
                 PerFileResult(
                     path=str(a),
-                    status="confirmation_required",
+                    outcome="needs_decision",
                     source_type=None,
-                    rows_loaded=0,
+                    row_count=0,
                     import_id=None,
                     confirmation_payload={
                         "channel": "tabular",
@@ -553,9 +558,9 @@ class TestImportFilesCommand:
                 ),
                 PerFileResult(
                     path=str(b),
-                    status="imported",
+                    outcome="imported",
                     source_type="ofx",
-                    rows_loaded=1,
+                    row_count=1,
                     import_id="x",
                 ),
             ],
@@ -610,9 +615,9 @@ class TestImportFilesCommand:
             per_file=[
                 PerFileResult(
                     path=str(ofx),
-                    status="confirmation_required",
+                    outcome="needs_decision",
                     source_type=None,
-                    rows_loaded=0,
+                    row_count=0,
                     import_id=None,
                     confirmation_payload={
                         "channel": "ofx",
@@ -637,9 +642,9 @@ class TestImportFilesCommand:
                 ),
                 PerFileResult(
                     path=str(other),
-                    status="imported",
+                    outcome="imported",
                     source_type="ofx",
-                    rows_loaded=1,
+                    row_count=1,
                     import_id="x",
                 ),
             ],
@@ -692,7 +697,7 @@ class TestImportFilesCommand:
             per_file=[
                 PerFileResult(
                     path=str(a),
-                    status="failed",
+                    outcome="needs_help",
                     source_type=None,
                     error="Operation not permitted: a.csv",
                     error_code="infra_permission_denied",
@@ -700,9 +705,9 @@ class TestImportFilesCommand:
                 ),
                 PerFileResult(
                     path=str(b),
-                    status="imported",
+                    outcome="imported",
                     source_type="csv",
-                    rows_loaded=3,
+                    row_count=3,
                     import_id="x",
                 ),
             ],
@@ -747,15 +752,15 @@ class TestImportFilesCommand:
             per_file=[
                 PerFileResult(
                     path=str(a),
-                    status="failed",
+                    outcome="needs_help",
                     source_type=None,
                     error="RuntimeError",
                 ),
                 PerFileResult(
                     path=str(b),
-                    status="imported",
+                    outcome="imported",
                     source_type="csv",
-                    rows_loaded=3,
+                    row_count=3,
                     import_id="x",
                 ),
             ],
@@ -792,7 +797,7 @@ class TestImportFilesCommand:
             per_file=[
                 PerFileResult(
                     path=str(a),
-                    status="failed",
+                    outcome="needs_help",
                     source_type=None,
                     error="Operation not permitted: a.csv",
                     error_code="infra_permission_denied",
@@ -800,7 +805,7 @@ class TestImportFilesCommand:
                 ),
                 PerFileResult(
                     path=str(b),
-                    status="failed",
+                    outcome="needs_help",
                     source_type=None,
                     error="Operation not permitted: b.csv",
                     error_code="infra_permission_denied",
@@ -838,8 +843,8 @@ class TestImportFilesCommand:
         b.touch()
         mock_import_files.return_value = BatchImportResult(
             per_file=[
-                PerFileResult(path=str(a), status="failed", source_type=None),
-                PerFileResult(path=str(b), status="failed", source_type=None),
+                PerFileResult(path=str(a), outcome="needs_help", source_type=None),
+                PerFileResult(path=str(b), outcome="needs_help", source_type=None),
             ],
             transforms_applied=False,
             transforms_duration_seconds=None,
@@ -869,14 +874,14 @@ class TestImportFilesCommand:
             per_file=[
                 PerFileResult(
                     path=str(a),
-                    status="failed",
+                    outcome="needs_help",
                     source_type=None,
                     error="Operation not permitted: a.csv",
                     error_code="infra_permission_denied",
                     hint="💡 Grant Full Disk Access, then restart.",
                 ),
                 PerFileResult(
-                    path=str(b), status="imported", source_type="tabular", rows_loaded=3
+                    path=str(b), outcome="imported", source_type="tabular", row_count=3
                 ),
             ],
             transforms_applied=False,
@@ -919,14 +924,14 @@ class TestImportFilesCommand:
             per_file=[
                 PerFileResult(
                     path=str(a),
-                    status="failed",
+                    outcome="needs_help",
                     source_type=None,
                     error="Operation not permitted: a.csv",
                     error_code="infra_permission_denied",
                     hint="💡 Grant Full Disk Access, then restart.",
                 ),
                 PerFileResult(
-                    path=str(a), status="imported", source_type="tabular", rows_loaded=1
+                    path=str(a), outcome="imported", source_type="tabular", row_count=1
                 ),
             ],
             transforms_applied=False,
@@ -967,13 +972,12 @@ class TestImportFilesCommand:
         assert result.exit_code == 1, result.output
         payload = json.loads(result.stdout)
         assert payload["status"] == "error"
-        assert payload["data"]["imported_count"] == 0
-        assert payload["data"]["failed_count"] == 1
+        assert payload["data"]["outcome_counts"] == {"needs_help": 1}
         assert payload["data"]["total_count"] == 1
         files = payload["data"]["files"]
         assert len(files) == 1
         assert files[0]["path"] == str(test_file)
-        assert files[0]["status"] == "failed"
+        assert files[0]["outcome"] == "needs_help"
         assert files[0]["error"] == f"Operation not permitted: {test_file}"
         assert files[0]["error_code"] == "infra_permission_denied"
         # The hint text is platform-specific (Full Disk Access on macOS, chmod
@@ -1062,10 +1066,10 @@ class TestImportFilesCommand:
         assert result.exit_code == 1, result.output
         payload = json.loads(result.stdout)
         assert payload["status"] == "error"
-        assert payload["data"]["failed_count"] == 1
+        assert payload["data"]["outcome_counts"] == {"needs_help": 1}
         assert payload["data"]["total_count"] == 1
         row = payload["data"]["files"][0]
-        assert row["status"] == "failed"
+        assert row["outcome"] == "needs_help"
         assert row["error_code"] == "infra_permission_denied"
         assert row["hint"]
         # The import must never have been attempted — the preflight is the
@@ -1083,7 +1087,7 @@ class TestImportFilesCommand:
 
         The isolating half of the test above: only file-attributable failures
         become a `data.files[]` row. Reporting a locked database as
-        ``failed_count: 1`` would tell a script the file is bad when the file
+        ``needs_help`` would tell a script the file is bad when the file
         was never read — the honest answer is the classified error envelope.
         """
         import json
@@ -1151,7 +1155,7 @@ class TestImportFilesCommand:
         mock_import_files.return_value = BatchImportResult(
             per_file=[
                 PerFileResult(
-                    path=str(a), status="imported", source_type="tabular", rows_loaded=1
+                    path=str(a), outcome="imported", source_type="tabular", row_count=1
                 )
             ],
             transforms_applied=False,
@@ -1181,7 +1185,7 @@ class TestImportFilesCommand:
         a.touch()
         b.touch()
         # _make_batch_result's default per_file already carries
-        # import_id="abc123" and rows_loaded=15 for status="imported".
+        # import_id="abc123" and row_count=15 for outcome="imported".
 
         result = runner.invoke(app, ["files", str(a), str(b)])
 
@@ -1211,13 +1215,13 @@ class TestImportFilesCommand:
             per_file=[
                 PerFileResult(
                     path=str(a),
-                    status="failed",
+                    outcome="needs_help",
                     source_type=None,
                     error="Operation not permitted: a.csv",
                     hint="💡 Grant Full Disk Access, then restart.",
                 ),
                 PerFileResult(
-                    path=str(a), status="imported", source_type="tabular", rows_loaded=1
+                    path=str(a), outcome="imported", source_type="tabular", row_count=1
                 ),
             ],
             transforms_applied=False,
@@ -1350,7 +1354,7 @@ class TestConfirmationEnvelopeData:
         data = _confirmation_envelope_data(self._bridge_outcome())
         assert data.bridge_payload == {"ir": "request"}
 
-    def test_matches_canonical_helper_plus_status(self) -> None:
+    def test_matches_canonical_helper_plus_outcome(self) -> None:
         """The typed payload must carry the canonical dict field-for-field.
 
         Compared through ``asdict`` rather than by dropping the type: the type
@@ -1367,7 +1371,6 @@ class TestConfirmationEnvelopeData:
         outcome = self._bridge_outcome()
         data = _confirmation_envelope_data(outcome)
         assert asdict(data) == {
-            "status": "confirmation_required",
             **confirmation_payload_dict(outcome),
             "outcome": "needs_decision",
             "row_count": 0,

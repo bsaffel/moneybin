@@ -88,11 +88,7 @@ def links_run(
     if output == OutputFormat.JSON:
         from moneybin.cli.output import render_or_json
 
-        render_or_json(
-            build_envelope(data=payload),
-            output,
-            cli_actor="accounts_links_run",
-        )
+        render_or_json(build_envelope(data=payload), output)
         return
 
     result = (

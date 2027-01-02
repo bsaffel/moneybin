@@ -336,7 +336,7 @@ def import_files_command(
         "--confirm/--no-confirm",
         help=(
             "Accept the proposed column mapping without prompting. "
-            "Use when a previous import returned confirmation_required. "
+            "Use when a previous import returned needs_decision. "
             "Single-file mode only."
         ),
     ),
@@ -509,12 +509,12 @@ def import_files_command(
         # first-encounter layout in the batch sight-unseen. Each layout is a
         # separate trust decision; refuse the batch and require per-file
         # invocations or use `moneybin import confirm <file>` after the
-        # confirmation_required envelopes surface.
+        # files that need a decision are known.
         raise typer.BadParameter(
             "--confirm and --confirm-sign cannot be combined with multiple files. Each first-"
             "encounter layout requires its own confirmation. Re-run per-file "
-            "or import without --confirm to surface confirmation_required "
-            "envelopes, then ratify with `moneybin import confirm <file>`."
+            "or import without --confirm to see which files return "
+            "needs_decision, then ratify with `moneybin import confirm <file>`."
         )
 
     from moneybin.database import get_database
@@ -534,7 +534,7 @@ def import_files_command(
     next_steps: list[str] = []
     try:
         with (
-            handle_cli_errors(cli_actor="import_files_command"),
+            handle_cli_errors(),
             repeating_no_file_text(),
         ):
             # Single-file invocations keep fast-fail on missing paths (typo
@@ -650,7 +650,7 @@ def import_files_command(
                             #
                             # Deliberately narrow: a locked or uninitialised
                             # database is not a failed file, and reporting it as
-                            # `failed_count: 1` would blame a file that was never
+                            # `unsupported` would blame a file that was never
                             # read. Those stay with handle_cli_errors, which is
                             # also where anything unclassified still surfaces,
                             # unless the import log says this file needs help: its
@@ -739,7 +739,7 @@ def import_files_command(
                     landed = [
                         r
                         for r in batch_result.per_file
-                        if r.status in ("imported", "already_imported")
+                        if r.disposition in ("imported", "already_imported")
                     ]
                     import_receipt = read_import_receipt(
                         db,
@@ -781,7 +781,7 @@ def import_files_command(
             )
 
         if isinstance(_exc, ImportConfirmationRequiredError):
-            # Surface the confirmation_required envelope.  Non-TTY / --output
+            # Surface the envelope for a file that stopped to ask.  Non-TTY / --output
             # json callers get JSON directly; interactive callers see a
             # human-readable summary with re-run instructions.
             outcome = _exc.outcome
@@ -795,11 +795,7 @@ def import_files_command(
                     sensitivity="medium",
                     actions=_confirmation_actions(outcome, file_path_str, request),
                 )
-                render_or_json(
-                    confirm_envelope,
-                    OutputFormat.JSON,
-                    cli_actor="import_files_command",
-                )
+                render_or_json(confirm_envelope, OutputFormat.JSON)
                 raise typer.Exit(1) from _exc
             # Text remains text under redirection. This receipt does not prompt;
             # it records the required confirmation and exits nonzero.
@@ -817,9 +813,8 @@ def import_files_command(
                     outcome, overrides, reviewed_omissions
                 )
                 if reviewed_mapping is not None:
-                    with handle_cli_errors(cli_actor="import_files_command"):
+                    with handle_cli_errors():
                         _complete_import_confirmation(
-                            cli_actor="import_files_command",
                             file_path=file_paths[0],
                             request=replace(
                                 request,
@@ -850,7 +845,7 @@ def import_files_command(
     # Bump sensitivity to "medium" when any per-file entry carries a
     # confirmation_payload — those payloads include detector samples
     # (description / merchant cells) and must match the single-file
-    # confirmation_required envelope's medium tier so agents apply the
+    # envelope's medium tier for a file that stopped to ask so agents apply the
     # same consent gate to batch proposals.
     # `error` and `hint` are DESCRIPTION-tier in `ImportPerFileRow`, which is
     # what the MCP path derives its tier from. They are prose that can name the
@@ -930,19 +925,14 @@ def import_files_command(
     # checking .status proceeds as though the data landed.
     envelope = mark_total_failure(envelope, batch_result)
     if output == OutputFormat.JSON:
-        render_or_json(
-            envelope,
-            output,
-            cli_actor="import_files_command",
-            classes_returned=classes_returned,
-        )
+        render_or_json(envelope, output, classes_returned=classes_returned)
     else:
         # A receipt is the requested result, not optional chatter.  In
         # particular, --quiet cannot hide a saved file, a failed requested
         # file, or its service-provided recovery.  It is intentionally a
         # finite, unpaged answer even when a shell expands a large glob.
         emit_human_result(
-            _batch_receipt(data),
+            _batch_receipt(batch_result, data, finished),
             policy=get_terminal_policy(),
             finite_read=False,
             receipt=True,
@@ -996,8 +986,8 @@ def import_files_command(
         data.get("transforms_error")
         or envelope.status == "error"
         or (refresh_steps is not None and refresh_steps.transform_blocked)
-        or data.get("failed_count")
-        or data.get("confirmation_required_count")
+        or batch_result.failed_count
+        or batch_result.asking_count
     ):
         raise typer.Exit(1)
 
@@ -1079,9 +1069,7 @@ def _batch_payload(
     files_list = [
         {
             "path": r.path,
-            "status": r.status,
             "source_type": r.source_type,
-            "rows_loaded": r.rows_loaded,
             "import_id": r.import_id,
             "outcome": r.outcome,
             "row_count": r.row_count,
@@ -1125,10 +1113,6 @@ def _batch_payload(
         for r in batch.per_file
     ]
     data: dict[str, Any] = {
-        "imported_count": batch.imported_count,
-        "already_imported_count": batch.already_imported_count,
-        "failed_count": batch.failed_count,
-        "confirmation_required_count": batch.confirmation_required_count,
         "total_count": batch.total_count,
         "outcome_counts": batch.outcome_counts,
         "transforms_applied": batch.transforms_applied,
@@ -1262,30 +1246,31 @@ def _retry_steps(finished: FinishedImport | None, inbox_root: Path) -> list[str]
     )
 
 
-def _retried_rows(data: Mapping[str, Any]) -> list[tuple[str, str | int]]:
+def _retried_rows(finished: FinishedImport | None) -> list[tuple[str, str | int]]:
     """Receipt rows naming every file one answer retried."""
     rows: list[tuple[str, str | int]] = []
-    for entry in cast("list[dict[str, Any]]", data.get("retried_files") or []):
-        record = entry.get("sidecar") or entry["moved_to"]
-        status = entry["status"]
-        if status == "imported":
+    if finished is None:
+        return rows
+    for file in finished.files:
+        record = file.sidecar or file.moved_to
+        if file.status == "imported":
             into = ""
-            if bound := entry.get("bound_account"):
-                into = f" into {bound['account_name']} ({bound['account_id']})"
+            if bound := file.bound_account:
+                into = f" into {bound.account_name} ({bound.account_id})"
             what = (
-                f"{entry['row_count']:,} rows loaded{into} "
-                f"(import {entry.get('import_id')}), now {entry['moved_to']}"
+                f"{file.row_count:,} rows loaded{into} "
+                f"(import {file.import_id}), now {file.moved_to}"
             )
-        elif status == "already_imported":
-            what = f"already imported, now {entry['moved_to']}"
-        elif status == "confirmation_required":
-            what = f"asks another question ({entry.get('reason')}), see {record}"
-        elif status == "failed":
-            what = f"failed ({entry.get('error_code')}), see {record}"
+        elif file.status == "already_imported":
+            what = f"already imported, now {file.moved_to}"
+        elif file.status == "confirmation_required":
+            what = f"asks another question ({file.reason}), see {record}"
+        elif file.status == "failed":
+            what = f"failed ({file.error_code}), see {record}"
         else:
             what = "still waiting"
-        rows.append(("Retried", terminal_safe_line(f"{entry['filename']} — {what}")))
-    if waiting := data.get("files_still_waiting"):
+        rows.append(("Retried", terminal_safe_line(f"{file.filename} — {what}")))
+    if waiting := finished.still_waiting:
         rows.append(("Still waiting", f"{waiting} file{'' if waiting == 1 else 's'}"))
     return rows
 
@@ -1316,18 +1301,22 @@ def _also_waiting(file_path_str: str, request: ImportRequest, proposed: object) 
     return also_waiting_sentence(len(files), same_card=same_card)
 
 
-def _batch_receipt(data: Mapping[str, Any]) -> object:
+def _batch_receipt(
+    batch: BatchImportResult,
+    data: Mapping[str, Any],
+    finished: FinishedImport | None,
+) -> object:
     """Build the complete unpaged text receipt for ``import files``.
 
     The JSON projection remains `_batch_payload`; this only arranges its known
     facts for people.  Keeping the decision here prevents quiet and redirected
     text from losing a partial batch's saved/failed scope.
     """
-    imported = int(data["imported_count"])
-    repeats = int(data["already_imported_count"])
-    failed = int(data["failed_count"])
-    pending = int(data["confirmation_required_count"])
-    total = int(data["total_count"])
+    imported = batch.imported_count
+    repeats = batch.already_imported_count
+    failed = batch.failed_count
+    pending = batch.asking_count
+    total = batch.total_count
     transforms_error = data.get("transforms_error")
     from moneybin.services.import_service import outcome_phrase
 
@@ -1351,30 +1340,25 @@ def _batch_receipt(data: Mapping[str, Any]) -> object:
             + (f", {repeats} already imported" if repeats else ""),
         )
     ]
-    for file_result in cast("list[dict[str, Any]]", data["files"]):
-        path = str(file_result["path"])
-        status = str(file_result["status"])
-        phrase = outcome_phrase(
-            file_result.get("outcome"),
-            int(file_result.get("row_count") or 0),
-            str(file_result.get("row_kind")),
-        )
-        if status == "imported":
+    files = cast("list[dict[str, Any]]", data["files"])
+    for file, file_result in zip(batch.per_file, files, strict=True):
+        path = file.path
+        phrase = outcome_phrase(file.outcome, file.row_count, file.row_kind)
+        if file.disposition == "imported":
             # The id `import history` lists and `import revert` takes for this
             # same batch — omitting it left the receipt naming no way to
             # revert what it just reported saving.
-            import_id = file_result.get("import_id")
-            id_note = f" (import {import_id})" if import_id else ""
+            id_note = f" (import {file.import_id})" if file.import_id else ""
             details.append((
                 "Saved",
-                f"{path} — {file_result.get('rows_loaded') or 0:,} rows loaded{id_note}",
+                f"{path} — {file.row_count:,} rows loaded{id_note}",
             ))
-        elif status == "already_imported":
+        elif file.disposition == "already_imported":
             details.append((
                 "Unchanged",
-                f"{path} (import {file_result['import_id']})",
+                f"{path} (import {file.import_id})",
             ))
-        elif status == "confirmation_required":
+        elif file.disposition == "asking":
             details.append((
                 "Needs confirmation",
                 f"{path} — no transactions imported from this file",
@@ -1382,17 +1366,15 @@ def _batch_receipt(data: Mapping[str, Any]) -> object:
         else:
             details.append((
                 "Failed",
-                f"{path} — {file_result.get('error') or 'Import failed'}",
+                f"{path} — {file.error or 'Import failed'}",
             ))
             # A PDF statement's hint only repeats the numbered choices.
-            if (hint := file_result.get("hint")) and (
-                file_result.get("error_code") != error_codes.IMPORT_PDF_NEEDS_HELP
-            ):
-                details.append(("Recovery", str(hint)))
+            if file.hint and file.error_code != error_codes.IMPORT_PDF_NEEDS_HELP:
+                details.append(("Recovery", file.hint))
         details.extend(_loaded_rows(file_result))
         details.append(("Outcome", phrase))
 
-    details.extend(_retried_rows(data))
+    details.extend(_retried_rows(finished))
     if repeats:
         details.append(("Load again", "Pass --force"))
     if data["transforms_applied"]:
@@ -1475,7 +1457,7 @@ def _receipt_steps(
         )
     if not blocked:
         steps.extend(_report_step(receipt, rebuilt=rebuilt))
-    imported = [r for r in landed if r.status == "imported" and r.import_id]
+    imported = [r for r in landed if r.disposition == "imported" and r.import_id]
     for r in imported:
         what = "this import" if len(landed) == 1 else Path(r.path).name
         steps.append(_undo_step(what, cast("str", r.import_id)))
@@ -1730,13 +1712,13 @@ def _single_file_failure(
 def _confirmation_envelope_data(
     outcome: ConfirmationRequired,
 ) -> CLIConfirmationRequiredPayload:
-    """Build the ``confirmation_required`` envelope ``data`` from an outcome.
+    """Build the envelope ``data`` for an import that stopped to ask.
 
     Shared by ``import files`` and ``import confirm`` so the JSON shape cannot
     drift between the two surfaces. Delegates to the canonical
     ``confirmation_payload_dict`` — the single source MCP and the batch service
     also use — so a new channel field (e.g. ``bridge_payload``) lands in one
-    place; this wrapper only prepends the CLI-envelope ``status`` field. The
+    place; this wrapper only adds the three outcome fields. The
     per-command ``actions[]`` hints differ (files-level vs confirm-subcommand
     context) and stay in the callers.
 
@@ -1759,7 +1741,6 @@ def _confirmation_envelope_data(
 
     stopped = stop_outcome(outcome)
     return CLIConfirmationRequiredPayload(
-        status="confirmation_required",
         outcome=stopped,
         row_count=0,
         row_kind=row_kind_for(stopped),
@@ -2066,6 +2047,7 @@ _SIGN_LABELS = {
     "negative_is_expense": "Negative amounts are money out",
     "negative_is_income": "Negative amounts are money in",
     "split_debit_credit": "Separate columns for money out and money in",
+    "sign_from_type": "Debits are money out, credits are money in",
 }
 
 
@@ -2547,7 +2529,7 @@ def import_confirm_command(
 ) -> None:
     """Accept or override the proposed mapping for a file awaiting confirmation.
 
-    Use after 'import files' returns confirmation_required.  Pass --accept to
+    Use after 'import files' returns needs_decision.  Pass --accept to
     ratify the detected mapping as-is, or supply --mapping field=column (repeatable)
     to override specific destination fields.
 
@@ -2565,11 +2547,10 @@ def import_confirm_command(
     from moneybin.services.import_service import confirm_outcome_errors
 
     with (
-        handle_cli_errors(cli_actor="import_confirm_command"),
+        handle_cli_errors(),
         confirm_outcome_errors(),
     ):
         _complete_import_confirmation(
-            cli_actor="import_confirm_command",
             file_path=file_path,
             request=ImportRequest(
                 format_name=format_name,
@@ -2610,7 +2591,6 @@ def _outcome_fact(fields: dict[str, Any]) -> tuple[str, str]:
 
 def _complete_import_confirmation(
     *,
-    cli_actor: str,
     file_path: Path,
     request: ImportRequest,
     output: OutputFormat,
@@ -3012,7 +2992,7 @@ def _complete_import_confirmation(
                     outcome, str(file_path), request, bridge_response=bridge_response
                 ),
             )
-            render_or_json(envelope, OutputFormat.JSON, cli_actor=cli_actor)
+            render_or_json(envelope, OutputFormat.JSON)
             # JSON confirm is a proposal/confirmation loop: exit 0 delivers the
             # next action. Unlike import files, it has not promised ingestion.
             # Keep this asymmetry; explicit text uses the refusal receipt below.
@@ -3033,7 +3013,6 @@ def _complete_import_confirmation(
             data = {
                 **unread,
                 **diagnosis_fields(diagnosis, choices),
-                "status": "invalid",
                 "reject_reason": bridge_result.reject_reason,
                 "expected_row_count": bridge_result.expected_row_count,
                 "actual_row_count": bridge_result.actual_row_count,
@@ -3041,7 +3020,7 @@ def _complete_import_confirmation(
             }
             envelope = build_envelope(data=data, sensitivity="medium", actions=[])
             if output == OutputFormat.JSON:
-                render_or_json(envelope, output, cli_actor=cli_actor)
+                render_or_json(envelope, output)
             else:
                 _confirm_receipt(
                     f"{get_terminal_policy().symbols.failure} Import failed",
@@ -3064,11 +3043,8 @@ def _complete_import_confirmation(
         if bridge_result.import_result is None:
             raise RuntimeError("applied PDF bridge import carries no import result")
         loaded = bridge_result.import_result
-        rows_loaded = bridge_result.rows_loaded
         data: dict[str, Any] = {
-            "status": bridge_result.outcome,
             "import_id": bridge_result.import_id,
-            "rows_loaded": rows_loaded,
             "format_name": bridge_result.format_name,
             "expected_row_count": bridge_result.expected_row_count,
             "actual_row_count": bridge_result.actual_row_count,
@@ -3076,14 +3052,8 @@ def _complete_import_confirmation(
         }
     else:
         loaded = cast("ImportResult", result)
-        rows_loaded = loaded.rows_loaded
         data = {
-            # Mirror the confirmation_required envelope's top-level status
-            # field so scripted propose→review→confirm loops branch on a
-            # single discriminant (`data.status`) regardless of outcome.
-            "status": loaded.file_status,
             "import_id": loaded.import_id,
-            "rows_loaded": rows_loaded,
             "file_type": loaded.file_type,
             "sign_correction_suggested": loaded.sign_correction_suggested,
             "sign_assumed": loaded.sign_assumed,
@@ -3187,7 +3157,6 @@ def _complete_import_confirmation(
                 recovery_actions=recovery_actions or None,
             ),
             output,
-            cli_actor=cli_actor,
         )
         if refresh_failed or transform_blocked:
             raise typer.Exit(1)
@@ -3199,7 +3168,7 @@ def _complete_import_confirmation(
         (
             ("Load again", "Pass --force")
             if loaded.already_imported
-            else ("Saved", f"{rows_loaded:,} rows")
+            else ("Saved", f"{loaded.row_count:,} rows")
         ),
         *_loaded_rows(data),
         _outcome_fact(outcome_facts),
@@ -3237,7 +3206,7 @@ def _complete_import_confirmation(
                 "Derived data",
                 "Refreshed" if loaded.core_tables_rebuilt else _REFRESH_DEFERRED_HINT,
             ))
-    rows.extend(_retried_rows(data))
+    rows.extend(_retried_rows(finished))
     _confirm_receipt(title, rows)
     _echo_retried_needs_help(finished, inbox.root)
     for step in retry_steps:
@@ -3344,7 +3313,6 @@ def import_history(
             ],
         ),
         output,
-        cli_actor="import_history",
     )
     if output == OutputFormat.JSON:
         return
@@ -3636,7 +3604,6 @@ def _preview_pdf(
                     actions=steps,
                 ),
                 output,
-                cli_actor="import_preview",
             )
             if output == OutputFormat.JSON:
                 return
@@ -3670,7 +3637,6 @@ def _preview_pdf(
             },
         ),
         output,
-        cli_actor="import_preview",
     )
     if output == OutputFormat.JSON:
         return
@@ -3727,7 +3693,7 @@ def import_diagnose(
     from moneybin.protocol.envelope import build_envelope
     from moneybin.services.import_service import check_file, outcome_phrase
 
-    with handle_cli_errors(cli_actor="import_diagnose"):
+    with handle_cli_errors():
         # The lazy resolver runs first-run setup, which creates a profile.
         register_profile_resolver(None)
         resolve_profile(read_only=True)
@@ -3749,7 +3715,6 @@ def import_diagnose(
             },
         ),
         output,
-        cli_actor="import_diagnose",
     )
     if output == OutputFormat.TEXT:
         name = terminal_safe_line(row.path)
@@ -4181,7 +4146,6 @@ def _emit_tabular_preview(
             )
         ),
         output,
-        cli_actor="import_preview",
     )
 
 
@@ -4271,11 +4235,7 @@ def formats_list(
         )
     if show_pdf:
         rows.extend(pdf_format_row(pf) for pf in pdf_formats)
-    render_or_json(
-        build_envelope(data=ImportFormatsPayload(formats=rows)),
-        output,
-        cli_actor="import_formats_list",
-    )
+    render_or_json(build_envelope(data=ImportFormatsPayload(formats=rows)), output)
     if output == OutputFormat.JSON:
         return
 
@@ -4387,9 +4347,7 @@ def formats_show(
         # `ImportPdfFormatDetail` of the two payloads this command can return:
         # it is the stricter tier, so a not-found row that names neither
         # over-declares rather than under-.
-        with handle_cli_errors(
-            cli_actor="import_formats_show", payload_type=ImportPdfFormatDetail
-        ):
+        with handle_cli_errors(payload_type=ImportPdfFormatDetail):
             raise UserError(
                 f"Format not found: {name!r}",
                 code=error_codes.IMPORT_SAVED_FORMAT_NOT_FOUND,
@@ -4412,7 +4370,6 @@ def formats_show(
             # signature's columns — 9, 8 and 11 for the shipped formats.
             build_envelope(data=tabular_format_detail(fmt), returned_count=1),
             output,
-            cli_actor="import_formats_show",
         )
         if output == OutputFormat.JSON:
             return
@@ -4471,7 +4428,6 @@ def formats_show(
         # happens to agree, and a field added later must not change it.
         build_envelope(data=pdf_format_detail(pdf_fmt), returned_count=1),
         output,
-        cli_actor="import_formats_show",
     )
     if output == OutputFormat.JSON:
         return
@@ -4611,9 +4567,7 @@ def import_status(
         # so the two cannot drift and the JSON failure gets the audit row every
         # other one gets. Both modes still exit non-zero, which is how a script
         # detects uninitialized state.
-        with handle_cli_errors(
-            cli_actor="import_status", payload_type=ImportRawSummaryPayload
-        ):
+        with handle_cli_errors(payload_type=ImportRawSummaryPayload):
             raise UserError(
                 f"No MoneyBin database at {db_path}.",
                 code=error_codes.INFRA_DATABASE_NOT_INITIALIZED,
@@ -4646,7 +4600,6 @@ def import_status(
             ),
         ),
         output,
-        cli_actor="import_status",
     )
     if output == OutputFormat.JSON:
         return

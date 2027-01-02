@@ -54,7 +54,7 @@ def transactions_audit(
         total_count=total,
         returned_count=len(events),
     )
-    render_or_json(envelope, output, cli_actor="transactions_audit")
+    render_or_json(envelope, output)
     if output == OutputFormat.JSON:
         return
     policy = get_terminal_policy(no_pager=no_pager)

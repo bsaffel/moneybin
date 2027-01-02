@@ -47,7 +47,6 @@ def privacy_log(
             returned_count=len(payload.events),
         ),
         output,
-        cli_actor="privacy_log",
     )
     if output == OutputFormat.JSON:
         return

@@ -187,7 +187,7 @@ def _embedded_envelopes(
         sync, "_build_sync_service", lambda *, local_only=False: sync_service
     )
     batch = BatchImportResult(
-        per_file=[PerFileResult(path="a.csv", status="imported", source_type="csv")],
+        per_file=[PerFileResult(path="a.csv", outcome="imported", source_type="csv")],
         transforms_applied=outcome.applied,
         transforms_duration_seconds=outcome.duration_seconds,
         transforms_error=outcome.error,
@@ -422,7 +422,7 @@ def test_cli_embedded_json_keeps_stage_recovery_and_pending_actions(
         lambda *, local_only=False: sync_service,
     )
     batch = BatchImportResult(
-        per_file=[PerFileResult(path="a.csv", status="imported", source_type="csv")],
+        per_file=[PerFileResult(path="a.csv", outcome="imported", source_type="csv")],
         transforms_applied=False,
         transforms_duration_seconds=None,
         refresh_steps=outcome,
@@ -570,7 +570,7 @@ def test_actual_single_file_import_preserves_blocked_planner_stage(
         monkeypatch.setattr(import_tools, "_validate_file_path", validated_path)
         monkeypatch.setattr("moneybin.orchestration.refresh.refresh", scoped_refresh)
         envelope = asyncio.run(import_tools.import_files([str(source)])).to_dict()
-    assert envelope["data"]["imported_count"] == 1
+    assert envelope["data"]["outcome_counts"] == {"imported": 1}
     assert envelope["data"]["files"][0]["import_id"] == "import-test"
     assert envelope["data"].get("transforms_error") is None
     assert envelope["data"]["transforms_applied"] is False

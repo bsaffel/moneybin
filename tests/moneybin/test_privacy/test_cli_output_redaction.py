@@ -2,7 +2,7 @@
 
 Three tests covering:
 1. CRITICAL fields are masked in --output json, non-CRITICAL pass through.
-2. A privacy.log.jsonl event is written with cli.* actor when cli_actor= is set.
+2. A privacy.log.jsonl event is written named after the running command.
 3. TEXT output reaches the caller's renderer and writes the same log event.
 """
 
@@ -26,6 +26,13 @@ class _AccountPayload:
     amount: Annotated[float, DataClass.TXN_AMOUNT]
 
 
+@pytest.fixture(autouse=True)
+def _running_command(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "moneybin.cli.output.derive_cli_actor", lambda: "transactions_list"
+    )
+
+
 def test_render_or_json_leaves_account_id_unredacted(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -42,7 +49,7 @@ def test_render_or_json_leaves_account_id_unredacted(
     payload = _AccountPayload(account_id="acct_1234567890", amount=42.50)
     envelope = build_envelope(data=payload, sensitivity="critical")
 
-    render_or_json(envelope, OutputFormat.JSON, cli_actor="transactions_list")
+    render_or_json(envelope, OutputFormat.JSON)
 
     captured = capsys.readouterr()
     data = json.loads(captured.out)
@@ -66,7 +73,7 @@ def test_render_or_json_writes_privacy_log(
     payload = _AccountPayload(account_id="acct_1234567890", amount=10.00)
     envelope = build_envelope(data=payload, sensitivity="critical")
 
-    render_or_json(envelope, OutputFormat.JSON, cli_actor="transactions_list")
+    render_or_json(envelope, OutputFormat.JSON)
 
     log_path = log_dir / "privacy.log.jsonl"
     assert log_path.exists(), "privacy.log.jsonl was not created"
@@ -96,15 +103,13 @@ def test_text_output_logs_the_same_event_as_json(
     payload = _AccountPayload(account_id="acct_1234567890", amount=10.00)
     envelope = build_envelope(data=payload, sensitivity="critical")
 
-    render_or_json(
-        envelope, OutputFormat.TEXT, render_fn=_render_fn, cli_actor="transactions_list"
-    )
+    render_or_json(envelope, OutputFormat.TEXT, render_fn=_render_fn)
 
     # TEXT path calls render_fn, not typer.echo — verify render_fn was called
     assert rendered == ["rendered"]
     assert capsys.readouterr().out == ""
 
-    render_or_json(envelope, OutputFormat.JSON, cli_actor="transactions_list")
+    render_or_json(envelope, OutputFormat.JSON)
     text_event, json_event = (
         json.loads(line)
         for line in (log_dir / "privacy.log.jsonl").read_text().splitlines()
