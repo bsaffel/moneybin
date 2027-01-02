@@ -1,1 +1,0 @@
-`moneybin review list` shows any review queue, waiting or decided, and `moneybin review decide <id> <answer>` answers it, so every kind of review can be handled from one command in a script. An imported category that is already mapped can be answered again in one step.

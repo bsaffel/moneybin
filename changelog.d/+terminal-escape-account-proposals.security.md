@@ -1,1 +1,0 @@
-Account details read from a file can no longer steer the terminal in the import account-binding prompt. The account key, suggested name and candidate accounts each print on one line without control characters.

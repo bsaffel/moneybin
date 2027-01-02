@@ -1,1 +1,0 @@
-Listing pending matches (`moneybin review list --type matches`) now shows the date, account, amount and description of both transactions in each match, in one table instead of one per match. `--output json` and MCP `reviews(kind="matches")` carry the same details, so a match can be decided without looking up either transaction.

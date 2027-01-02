@@ -1,1 +1,0 @@
-New accounts from CSV, Excel, Google Sheets and PDF files now take the currency the file states, or your home currency when it states none, so they count in your totals without another step. The import names each new account's currency and the command that changes it. An existing account with no currency takes your home currency at its next file import.

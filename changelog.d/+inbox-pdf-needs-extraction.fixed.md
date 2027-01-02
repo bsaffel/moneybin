@@ -1,1 +1,0 @@
-A PDF statement MoneyBin cannot read now fails on the CLI, MCP and inbox, with the reason and a next step, and is recorded as `failed` with zero rows. It used to land as raw table cells in `raw.pdf_seeds` and count as imported; only PDFs that are not statements are still stored as tables.

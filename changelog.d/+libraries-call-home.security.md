@@ -1,1 +1,0 @@
-MoneyBin now sends no telemetry and makes no update checks, as its documentation says. Two bundled libraries did so by default: SQLMesh reported usage when tables were rebuilt, and FastMCP asked PyPI for its latest version when the MCP server started. Neither sent financial data.

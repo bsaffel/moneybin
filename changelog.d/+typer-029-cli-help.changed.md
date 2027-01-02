@@ -1,1 +1,0 @@
-- Upgraded Typer to 0.29: `--help` marks on/off flags with `<bool>`, and messages for invalid option values are worded differently.

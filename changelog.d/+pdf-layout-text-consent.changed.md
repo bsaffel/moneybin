@@ -1,1 +1,0 @@
-`sql_query` returns saved PDF layout text (`app.pdf_formats.extraction_recipe` and `layout_fingerprint`) once the AI app has a remembered PDF consent, and masks it until then; `moneybin sql query` returns it. `app.import_log.rejection_details` is now readable. PDF consents remembered earlier are asked for again.

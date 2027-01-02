@@ -1,1 +1,0 @@
-Confirming one PDF statement now also puts the waiting statements of the same card into its account, instead of asking about each one. They must print the same recognized institution and last four digits; a statement that could belong to another account still waits in `pending/` with its question.

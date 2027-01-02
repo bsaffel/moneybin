@@ -1,1 +1,0 @@
-An inbox sync that creates an account from a PDF statement no longer creates it again for a later statement showing only the same last four digits from the same institution. That statement waits in `pending/` for you to confirm it belongs to the account.

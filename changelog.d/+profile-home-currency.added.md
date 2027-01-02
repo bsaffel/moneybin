@@ -1,1 +1,0 @@
-`moneybin profile create` and the first-run setup ask for your home currency and suggest the one your computer's region uses. Scripts can pass `--home-currency`; without it the profile starts with none and the receipt says how to set it.

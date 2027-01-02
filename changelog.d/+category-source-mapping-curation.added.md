@@ -1,1 +1,0 @@
-Added curation of imported category text: `moneybin review list --type source-categories` lists each distinct unmapped term, and `moneybin review decide` maps it to an existing or newly created category.

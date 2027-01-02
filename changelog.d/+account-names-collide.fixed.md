@@ -1,1 +1,0 @@
-Accounts whose names differ only in punctuation or other symbols, such as `Savings!` and `Savings?`, no longer merge silently. A file import stops and names them so you can edit the file; a connected Google Sheet keeps them as separate accounts from the first pull.

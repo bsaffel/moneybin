@@ -1,1 +1,0 @@
-`system doctor`'s currency-integrity check now warns when an unknown-currency account mirrors an existing account's transactions, and directs you to resolve account identity before assigning a currency. Rejecting the proposed merge of a genuinely distinct pair lifts the withheld advice for that pair, so the check does not keep demanding a decision you already made.

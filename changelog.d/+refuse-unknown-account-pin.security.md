@@ -1,1 +1,0 @@
-An account id naming no existing account is now refused instead of creating an account under that text, for file imports and Google Sheets connections. Create a new account by naming it with `--new-account` (`new_account` in MCP).

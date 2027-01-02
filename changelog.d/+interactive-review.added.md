@@ -1,1 +1,0 @@
-`moneybin review --interactive` now walks the review queues with explicit decisions, category or identity target selection, skip, quit, and partial-progress receipts. Review counts and `categorize pending --pending-only` use current versioned attempts, whose IDs `moneybin review decide` takes.

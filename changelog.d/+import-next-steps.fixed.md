@@ -1,1 +1,0 @@
-Every import that stops to ask now prints the same answers in the terminal, the inbox and MCP, as `moneybin import confirm` commands that run as printed and repeat the options you already gave. The old hints sent some people to `import files`, which left an inbox file in `pending/`, and said `import confirm` does not take `--date-format`, which it does.

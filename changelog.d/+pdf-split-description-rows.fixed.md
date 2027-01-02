@@ -1,1 +1,0 @@
-A PDF statement with one description column and the amount in its last column now imports every activity row when a wide gap splits a description into extra columns. Rows printed without a year now import when dated up to 90 days before the statement period. Previously one such row could keep the whole statement's transactions from importing.

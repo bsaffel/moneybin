@@ -1,1 +1,0 @@
-Answering a PDF layout's sign question once now also imports the other statements in the inbox's `pending/` folder that were waiting on it, with one refresh, and lists what happened to each file on the CLI and over MCP. `moneybin import files` with a single PDF from `pending/` now moves it to `processed/` once it imports.

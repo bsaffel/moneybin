@@ -1,1 +1,0 @@
-`db query`, `db shell` and `db ui` no longer print DuckDB's `-- Loading resources from …` notice around the result, and a failed `db query` no longer repeats your SQL in the error line or the log file.

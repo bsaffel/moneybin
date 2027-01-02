@@ -1,1 +1,0 @@
-MoneyBin now asks what to call an account it had to name itself. The import confirmation offers a suggested name you can accept or change, and accounts created without a confirmation wait in `moneybin review --type account-names` and `reviews(kind='account_names')` until you keep or change the name.

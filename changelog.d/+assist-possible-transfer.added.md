@@ -1,1 +1,0 @@
-`moneybin transactions categorize assist`, `export-uncategorized`, and the MCP `transactions_categorize_assist` tool mark each row the bank typed as a transfer but MoneyBin has not paired with `possible_transfer`.

@@ -1,1 +1,0 @@
-Every command that is not implemented yet (`budget set`/`delete`, `sync key rotate`, `transactions categorize ml …`) now exits `1`, as `db key export`/`import` already did, so a script can tell that nothing happened.

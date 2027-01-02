@@ -1,1 +1,0 @@
-Each account now has one stored name that only you change: it no longer includes the last four, no longer changes when a card is reissued or a bank relabels the account, and two accounts can no longer share one. Existing names you chose are kept, and other accounts are named at the next refresh.

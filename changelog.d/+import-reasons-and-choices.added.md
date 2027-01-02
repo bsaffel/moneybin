@@ -1,1 +1,0 @@
-When a file needs help, `moneybin import files` now says which part could not be read, names the rows it could not place, and lists what you can do next with the exact command. JSON output carries the same as `diagnosis` and `choices`.

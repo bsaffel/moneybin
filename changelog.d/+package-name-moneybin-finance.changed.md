@@ -1,1 +1,0 @@
-The Python package is named `moneybin-finance`, and each release publishes it to PyPI after its GitHub Release. The `moneybin` name on PyPI belongs to an unrelated party. The `moneybin` command and import package keep their names.
