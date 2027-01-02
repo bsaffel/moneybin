@@ -939,11 +939,7 @@ def db_key_show(
             )
         )
 
-        render_or_json(
-            build_envelope(data={"key": key}, sensitivity="high"),
-            output,
-            cli_actor="db_key_show",
-        )
+        render_or_json(build_envelope(data={"key": key}, sensitivity="high"), output)
         if output == OutputFormat.JSON:
             return
 
@@ -1176,7 +1172,7 @@ def db_key_verify(
     from moneybin.database import verify_database_key
     from moneybin.secrets import SecretStore
 
-    with handle_cli_errors(cli_actor="db_key_verify"):
+    with handle_cli_errors():
         # Recovery must not trigger the lazy resolver's first-run wizard.
         register_profile_resolver(None)
         resolve_profile(read_only=True)
@@ -1187,7 +1183,7 @@ def db_key_verify(
         envelope = build_envelope(
             data={"verified": True, "profile": settings.profile}, sensitivity="low"
         )
-        render_or_json(envelope, output, cli_actor="db_key_verify")
+        render_or_json(envelope, output)
         if output == OutputFormat.JSON:
             return
         policy = get_terminal_policy()

@@ -2351,7 +2351,8 @@ def require_rows_imported(result: ImportResult) -> None:
 def imported_file_result(path: str, result: ImportResult) -> PerFileResult:
     """The per-file row for an import that returned.
 
-    One that landed no rows is never counted or worded as imported. An outcome the importer did not set is never reported as success.
+    One that landed no rows is never counted or worded as imported. An outcome
+    the importer did not set is never reported as success.
     """
     outcome: ResultOutcome = result.outcome or "needs_help"
     succeeded = outcome in SUCCESS_OUTCOMES

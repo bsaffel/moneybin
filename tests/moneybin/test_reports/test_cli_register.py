@@ -163,7 +163,6 @@ def test_report_next_step_keeps_quoted_command_on_one_physical_line(
     render_report_result(
         cast(CatalogReportResult, result),
         OutputFormat.TEXT,
-        cli_actor="test",
         no_pager=True,
     )
     output = capsys.readouterr().out
@@ -180,7 +179,6 @@ def test_report_next_step_keeps_quoted_command_on_one_physical_line(
     render_report_result(
         cast(CatalogReportResult, result),
         OutputFormat.TEXT,
-        cli_actor="test",
         quiet=True,
         no_pager=True,
     )
@@ -1601,7 +1599,6 @@ def test_report_human_instants_and_machine_dates_use_separate_formats(
     render_report_result(
         result,
         OutputFormat.TEXT,
-        cli_actor="test",
         reporting_timezone="America/New_York",
         no_pager=True,
     )
@@ -1611,7 +1608,6 @@ def test_report_human_instants_and_machine_dates_use_separate_formats(
     render_report_result(
         result,
         OutputFormat.JSON,
-        cli_actor="test",
         reporting_timezone="America/New_York",
     )
     machine = json.loads(capsys.readouterr().out)

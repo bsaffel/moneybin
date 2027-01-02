@@ -52,7 +52,7 @@ def merchants_list(
             payload = CategorizationService(db).queries.list_merchants()
 
     envelope = build_envelope(data=payload, sensitivity="medium")
-    render_or_json(envelope, output, cli_actor="merchants_list")
+    render_or_json(envelope, output)
     if output == OutputFormat.JSON:
         return
     policy = get_terminal_policy(no_pager=no_pager)
@@ -133,7 +133,6 @@ def merchants_create(
                 )
             ),
             output,
-            cli_actor="merchants_create",
         )
         return
     emit_human_result(
@@ -155,12 +154,7 @@ def merchants_create(
 
 
 def _emit_write(
-    merchant_id: str,
-    action: str,
-    rows: list[tuple[str, str]],
-    output: OutputFormat,
-    *,
-    cli_actor: str,
+    merchant_id: str, action: str, rows: list[tuple[str, str]], output: OutputFormat
 ) -> None:
     """Report one changed (or unchanged) mapping, with its undo command.
 
@@ -201,7 +195,6 @@ def _emit_write(
         ),
         output,
         render_fn=_text,
-        cli_actor=cli_actor,
     )
 
 
@@ -282,7 +275,7 @@ def merchants_set(
         omitted=frozenset(omitted),
         **fields,
     )
-    with handle_cli_errors(cli_actor="merchants_set"):
+    with handle_cli_errors():
         with get_database(read_only=False) as db:
             service = CategorizationService(db)
             changed = bool(service.applier.plan_taxonomy_targets([target]).changed)
@@ -292,13 +285,7 @@ def merchants_set(
             stored = _stored_mapping(
                 service.applier.plan_taxonomy_targets([target]).items[0]
             )
-        _emit_write(
-            merchant_id,
-            "updated" if changed else "unchanged",
-            stored,
-            output,
-            cli_actor="merchants_set",
-        )
+        _emit_write(merchant_id, "updated" if changed else "unchanged", stored, output)
 
 
 @app.command("delete")
@@ -329,10 +316,9 @@ def merchants_delete(
             ),
             output=output,
             exit_code=2,
-            cli_actor="merchants_delete",
             payload_type=MerchantWritePayload,
         )
-    with handle_cli_errors(cli_actor="merchants_delete"):
+    with handle_cli_errors():
         with get_database(read_only=True) as db:
             stored = _stored_mapping(
                 CategorizationService(db)
@@ -357,9 +343,7 @@ def merchants_delete(
                 receipt=True,
             )
             raise typer.Exit(0)
-    with handle_cli_errors(cli_actor="merchants_delete"):
+    with handle_cli_errors():
         with get_database(read_only=False) as db:
             CategorizationService(db).apply_taxonomy_targets([target], actor="cli")
-        _emit_write(
-            merchant_id, "deleted", stored, output, cli_actor="merchants_delete"
-        )
+        _emit_write(merchant_id, "deleted", stored, output)

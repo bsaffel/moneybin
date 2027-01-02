@@ -96,7 +96,6 @@ def transform_plan(
             sensitivity="low",
         ),
         output,
-        cli_actor="transform_plan",
     )
     if output == OutputFormat.JSON:
         return
@@ -142,7 +141,7 @@ def transform_apply(
     terminal = get_terminal_policy()
     try:
         with (
-            handle_cli_errors(cli_actor="transform_apply"),
+            handle_cli_errors(),
             get_database(read_only=False, operation_type="transform_apply") as db,
         ):
             with operation_progress(terminal, quiet=quiet) as report:
@@ -156,8 +155,7 @@ def transform_apply(
                     code=error_codes.REFRESH_MODEL_FAILED,
                     hint="Run 'moneybin transform status' to inspect derived data.",
                     details={"saved_scope": "unknown", "outcome": "cancelled"},
-                ),
-                cli_actor="transform_apply",
+                )
             )
         else:
             emit_human_result(
@@ -183,11 +181,7 @@ def transform_apply(
         data = serialize_payload(envelope.data)
         if result.error is None:
             data.pop("error", None)
-        render_or_json(
-            replace(envelope, data=data),
-            output,
-            cli_actor="transform_apply",
-        )
+        render_or_json(replace(envelope, data=data), output)
         # JSON mode must still exit non-zero on failure so scripts can detect
         # it from $?; the envelope alone isn't enough for shell pipelines.
         if not result.applied:
@@ -285,7 +279,6 @@ def transform_status(
             actions=actions,
         ),
         output,
-        cli_actor="transform_status",
     )
     if output == OutputFormat.JSON:
         return
@@ -339,7 +332,6 @@ def transform_validate(
             sensitivity="low",
         ),
         output,
-        cli_actor="transform_validate",
     )
     if output == OutputFormat.JSON:
         if not result.valid:
@@ -395,7 +387,6 @@ def transform_audit(
             sensitivity="low",
         ),
         output,
-        cli_actor="transform_audit",
     )
     if output == OutputFormat.JSON:
         if result.failed:

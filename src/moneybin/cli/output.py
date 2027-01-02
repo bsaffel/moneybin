@@ -17,9 +17,6 @@ Usage::
         json_fields: str | None = json_fields_option,
     ) -> None:
         ...
-        # cli_actor is optional: the privacy.log audit event names the
-        # command it was invoked as (`derive_cli_actor`). Pass it only to
-        # keep an actor string that predates that rule.
         render_or_json(envelope, output, json_fields=json_fields)
 """
 
@@ -286,9 +283,7 @@ def derive_cli_actor() -> str | None:
 
     ``moneybin transactions matches run`` becomes
     ``transactions_matches_run``; hyphens in a command name normalize to
-    underscores so ``mcp list-tools`` audits as ``mcp_list_tools`` — the
-    spelling the hand-written actors and the report framework's
-    ``f"reports_{spec.name}"`` both already use.
+    underscores so ``mcp list-tools`` audits as ``mcp_list_tools``.
 
     Walks the context chain instead of splitting ``Context.command_path`` so
     the program name is dropped by position: click builds the root context's
@@ -318,7 +313,6 @@ def render_or_json(
     output: OutputFormat,
     render_fn: Callable[[ResponseEnvelope[Any]], None] | None = None,
     json_fields: str | None = None,
-    cli_actor: str | None = None,
     classes_returned: list[str] | None = None,
 ) -> None:
     """Render a response envelope as text or JSON.
@@ -327,8 +321,7 @@ def render_or_json(
     ``actor="cli.<actor>"`` and ``action="tool_call"``: an AI host reads a
     command's text as easily as its JSON. A command that renders its own text
     calls this first, unguarded, then returns when ``output`` is JSON.
-    ``actor`` is ``cli_actor`` when given and the derived command path
-    otherwise, so a command cannot lose its audit row by forgetting a keyword.
+    ``actor`` is the command path the user typed (``derive_cli_actor``).
     A call with no click context writes nothing rather than falling back to
     ``"unknown"`` the way the error path does: that path only ever runs under a
     CLI invocation, while this one is also called directly by unit tests and
@@ -394,7 +387,7 @@ def render_or_json(
         if projected is not None:
             envelope = dataclasses.replace(envelope, data=projected)  # pyright: ignore[reportUnknownArgumentType]
 
-    actor = cli_actor or derive_cli_actor()
+    actor = derive_cli_actor()
     if actor is not None:
         # Dynamic-classification commands (sql query) resolve classes via SQL
         # lineage, not the static payload type, and pass them explicitly — a
@@ -482,12 +475,7 @@ def _project_fields(data: Any, fields: set[str]) -> Any | None:
     return None if projected is None else {**body, key: projected}
 
 
-def render_export_receipt(
-    receipt: ExportReceipt,
-    output: OutputFormat,
-    *,
-    cli_actor: str,
-) -> None:
+def render_export_receipt(receipt: ExportReceipt, output: OutputFormat) -> None:
     """Render one export receipt through the standard typed envelope path."""
     payload = ExportReceiptOutput.from_receipt(receipt)
 
@@ -516,7 +504,6 @@ def render_export_receipt(
         ),
         output,
         render_fn=_render_text,
-        cli_actor=cli_actor,
     )
 
 

@@ -55,7 +55,7 @@ def categories_list(
             )
 
     envelope = build_envelope(data=payload, sensitivity="low")
-    render_or_json(envelope, output, cli_actor="categories_list")
+    render_or_json(envelope, output)
     if output == OutputFormat.JSON:
         return
     policy = get_terminal_policy(no_pager=no_pager)
@@ -121,11 +121,7 @@ def categories_create(
         display=f"{category}{sub}",
     )
     if output == OutputFormat.JSON:
-        render_or_json(
-            build_envelope(data=payload),
-            output,
-            cli_actor="categories_create",
-        )
+        render_or_json(build_envelope(data=payload), output)
         return
     emit_human_result(
         compose_human_result([
@@ -163,11 +159,7 @@ def categories_set(
         action="enabled" if is_active else "disabled",
     )
     if output == OutputFormat.JSON:
-        render_or_json(
-            build_envelope(data=payload),
-            output,
-            cli_actor="categories_set",
-        )
+        render_or_json(build_envelope(data=payload), output)
         return
     emit_human_result(
         compose_human_result([
@@ -222,7 +214,7 @@ def categories_delete(
         sensitivity="low",
     )
     if output == OutputFormat.JSON:
-        render_or_json(envelope, output, cli_actor="categories_delete")
+        render_or_json(envelope, output)
         return
     emit_human_result(
         compose_human_result([

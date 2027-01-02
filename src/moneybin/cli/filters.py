@@ -64,14 +64,14 @@ def limit_option(
 
 
 def parse_date_range(
-    date_from: str | None, date_to: str | None, *, cli_actor: str | None = None
+    date_from: str | None, date_to: str | None
 ) -> tuple[date | None, date | None]:
     """Parse ``--from`` and ``--to`` as calendar dates."""
 
     def parse(value: str | None, shared: SharedFilter) -> date | None:
         if value is None:
             return None
-        return parse_cli_date(value, shared.option, cli_actor=cli_actor)
+        return parse_cli_date(value, shared.option)
 
     return parse(date_from, filters.START), parse(date_to, filters.END)
 
@@ -104,13 +104,13 @@ def _is_bare_date(value: str) -> bool:
 
 
 def parse_amount_range(
-    min_amount: str | None, max_amount: str | None, *, cli_actor: str | None = None
+    min_amount: str | None, max_amount: str | None
 ) -> tuple[Decimal | None, Decimal | None]:
     """Parse ``--min-amount`` and ``--max-amount`` as exact decimals."""
 
     def parse(value: str | None, shared: SharedFilter) -> Decimal | None:
         if value is None:
             return None
-        return parse_cli_decimal(value, shared.option, cli_actor=cli_actor)
+        return parse_cli_decimal(value, shared.option)
 
     return parse(min_amount, filters.MIN_AMOUNT), parse(max_amount, filters.MAX_AMOUNT)

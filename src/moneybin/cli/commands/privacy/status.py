@@ -49,7 +49,6 @@ def privacy_status(
             ],
         ),
         output,
-        cli_actor="privacy_status",
     )
     if output == OutputFormat.JSON:
         return

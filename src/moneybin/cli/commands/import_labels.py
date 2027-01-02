@@ -42,7 +42,7 @@ def import_labels_add(
             with get_database(read_only=False) as db:
                 updated = ImportService(db).add_labels(import_id, labels, actor="cli")
     except ValueError as e:
-        abort_cli_error(e, output=output, exit_code=1, cli_actor="import_labels_add")
+        abort_cli_error(e, output=output, exit_code=1)
 
     if output == OutputFormat.JSON:
         render_or_json(
@@ -50,7 +50,6 @@ def import_labels_add(
                 data={"import_id": import_id, "labels": updated}, sensitivity="low"
             ),
             output,
-            cli_actor="import_labels_add",
         )
         return
     emit_human_result(
@@ -85,7 +84,7 @@ def import_labels_remove(
                     import_id, labels, actor="cli"
                 )
     except ValueError as e:
-        abort_cli_error(e, output=output, exit_code=1, cli_actor="import_labels_remove")
+        abort_cli_error(e, output=output, exit_code=1)
 
     if output == OutputFormat.JSON:
         render_or_json(
@@ -93,7 +92,6 @@ def import_labels_remove(
                 data={"import_id": import_id, "labels": updated}, sensitivity="low"
             ),
             output,
-            cli_actor="import_labels_remove",
         )
         return
     emit_human_result(
@@ -135,7 +133,6 @@ def import_labels_list(
                         sensitivity="low",
                     ),
                     output,
-                    cli_actor="import_labels_list",
                 )
                 if output == OutputFormat.JSON:
                     return
@@ -176,7 +173,6 @@ def import_labels_list(
             sensitivity="low",
         ),
         output,
-        cli_actor="import_labels_list",
     )
     if output == OutputFormat.JSON:
         return

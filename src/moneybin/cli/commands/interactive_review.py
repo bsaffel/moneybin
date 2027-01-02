@@ -627,7 +627,7 @@ def run_review(type_: str, limit: int, policy: TerminalPolicy) -> None:
     shown = saved = skipped = stale = unavailable = 0
     outcome = "complete"
     try:
-        with handle_cli_errors(cli_actor="review"):
+        with handle_cli_errors():
             unavailable = _count_unavailable_matches(type_)
             selection = load_items(type_, limit)[:limit]
             for item in selection:

@@ -35,9 +35,7 @@ def privacy_revoke_all(
     quiet: bool = quiet_option,
 ) -> None:
     """Revoke ALL active AI consent grants."""
-    with handle_cli_errors(
-        cli_actor="privacy_revoke_all", payload_type=ConsentRevokeAllPayload
-    ):
+    with handle_cli_errors(payload_type=ConsentRevokeAllPayload):
         if not require_confirmation(
             yes=yes,
             output=output,
@@ -102,9 +100,7 @@ def privacy_revoke_all(
             ) from exc
     if output == OutputFormat.JSON:
         render_or_json(
-            build_envelope(data=ConsentRevokeAllPayload(revoked_count=count)),
-            output,
-            cli_actor="privacy_revoke_all",
+            build_envelope(data=ConsentRevokeAllPayload(revoked_count=count)), output
         )
         return
     emit_receipt(

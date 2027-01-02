@@ -100,9 +100,7 @@ def transactions_splits_add(
                 )
                 residual = svc.splits_balance(transaction_id)
     except LookupError as e:
-        abort_cli_error(
-            e, output=output, exit_code=1, cli_actor="transactions_splits_add"
-        )
+        abort_cli_error(e, output=output, exit_code=1)
 
     if output == OutputFormat.JSON:
         render_or_json(
@@ -110,7 +108,6 @@ def transactions_splits_add(
                 data=SplitAddPayload(split=_split_row(split), residual=str(residual)),
             ),
             output,
-            cli_actor="transactions_splits_add",
         )
         return
     _emit_split_receipt(
@@ -137,7 +134,6 @@ def transactions_splits_list(
             data=SplitsPayload(splits=[_split_row(s) for s in splits]),
         ),
         output,
-        cli_actor="transactions_splits_list",
     )
     if output == OutputFormat.JSON:
         return
@@ -199,7 +195,6 @@ def transactions_splits_remove(
                 ),
                 output=output,
                 exit_code=2,
-                cli_actor="transactions_splits_remove",
                 payload_type=SplitRemovePayload,
             )
         if not typer.confirm(f"Remove split {split_id}?"):
@@ -217,15 +212,12 @@ def transactions_splits_remove(
                         LookupError(f"split_id={split_id} not found"),
                         output=output,
                         exit_code=1,
-                        cli_actor="transactions_splits_remove",
                     )
                 transaction_id = existing.transaction_id
                 svc.remove_split(split_id, actor="cli")
                 residual = svc.splits_balance(transaction_id)
     except LookupError as e:
-        abort_cli_error(
-            e, output=output, exit_code=1, cli_actor="transactions_splits_remove"
-        )
+        abort_cli_error(e, output=output, exit_code=1)
 
     if output == OutputFormat.JSON:
         render_or_json(
@@ -237,7 +229,6 @@ def transactions_splits_remove(
                 ),
             ),
             output,
-            cli_actor="transactions_splits_remove",
         )
         return
     _emit_split_receipt("Split removed", split_id, transaction_id, None, residual)
@@ -262,7 +253,6 @@ def transactions_splits_clear(
                 ),
                 output=output,
                 exit_code=2,
-                cli_actor="transactions_splits_clear",
             )
         if not typer.confirm(f"Clear all splits on {transaction_id}?"):
             _emit_split_cancellation("Split clear cancelled", "No splits were removed")
@@ -279,7 +269,6 @@ def transactions_splits_clear(
                 sensitivity="low",
             ),
             output,
-            cli_actor="transactions_splits_clear",
         )
         return
     emit_human_result(

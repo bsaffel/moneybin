@@ -20,6 +20,7 @@ from pytest_mock import MockerFixture
 from typer.testing import CliRunner
 
 from moneybin.cli.commands.import_cmd import app
+from moneybin.cli.main import app as root_app
 from moneybin.extractors.confidence import Confidence
 from moneybin.services.import_confirmation import (
     ConfirmationRequired,
@@ -886,8 +887,16 @@ def test_released_json_privacy_log_records_bridge_classes(
     monkeypatch.delenv("CLAUDECODE", raising=False)
     rid = _request_id(canary_pdf)
     out = runner.invoke(
-        app,
-        ["preview", str(canary_pdf), "--allow-ai-disclosure", rid, "-o", "json"],
+        root_app,
+        [
+            "import",
+            "preview",
+            str(canary_pdf),
+            "--allow-ai-disclosure",
+            rid,
+            "-o",
+            "json",
+        ],
     )
     assert out.exit_code == 0, out.output
 

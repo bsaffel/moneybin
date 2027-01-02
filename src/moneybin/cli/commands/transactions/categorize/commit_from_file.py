@@ -74,20 +74,10 @@ def categorize_commit_from_file(
                 raw = json.load(f)
     except FileNotFoundError as e:
         abort_cli_error(
-            e,
-            output=output,
-            exit_code=2,
-            cli_actor="categorize_commit_from_file",
-            message=f"File not found: {input_path}",
+            e, output=output, exit_code=2, message=f"File not found: {input_path}"
         )
     except json.JSONDecodeError as e:
-        abort_cli_error(
-            e,
-            output=output,
-            exit_code=1,
-            cli_actor="categorize_commit_from_file",
-            message=f"Invalid JSON: {e}",
-        )
+        abort_cli_error(e, output=output, exit_code=1, message=f"Invalid JSON: {e}")
 
     # Map export-shape rows into CategorizationItem-shape rows. The export
     # command emits {transaction_id, description_scrubbed, source_type} for the
@@ -110,17 +100,12 @@ def categorize_commit_from_file(
     try:
         items, parse_errors = validate_items(normalized)
     except ValueError as e:
-        abort_cli_error(
-            e,
-            output=output,
-            exit_code=1,
-            cli_actor="categorize_commit_from_file",
-        )
+        abort_cli_error(e, output=output, exit_code=1)
 
     if items:
         from moneybin.services.categorization import CategorizationService
 
-        with handle_cli_errors(cli_actor="categorize_commit_from_file"):
+        with handle_cli_errors():
             with get_database(read_only=False) as db:
                 result = CategorizationService(db).orchestrator.categorize_items(items)
     else:
@@ -175,12 +160,7 @@ def categorize_commit_from_file(
                 code=error_codes.TRANSACTION_CATEGORIZATION_ERRORS,
             )
         )
-    render_or_json(
-        envelope,
-        output,
-        render_fn=_render_table,
-        cli_actor="categorize_commit_from_file",
-    )
+    render_or_json(envelope, output, render_fn=_render_table)
 
     if result.errors > 0 or result.skipped > 0:
         raise typer.Exit(1)

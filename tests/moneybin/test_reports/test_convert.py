@@ -780,9 +780,7 @@ def test_missing_target_recovery_survives_conversion_and_quiet_rendering(
     monkeypatch.setattr(
         "moneybin.reports._framework.cli_register.get_terminal_policy", _policy
     )
-    render_report_result(
-        result, OutputFormat.TEXT, cli_actor="test", quiet=quiet, no_pager=True
-    )
+    render_report_result(result, OutputFormat.TEXT, quiet=quiet, no_pager=True)
     output = capsys.readouterr().out
     commands = [
         shlex.split(line)

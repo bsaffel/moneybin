@@ -281,7 +281,6 @@ def _emit_ai_assistance_required(
                 ],
             ),
             output,
-            cli_actor="import_preview",
             classes_returned=classification.classes_returned,
         )
         return
@@ -347,7 +346,6 @@ def emit_released_bridge(
                 ],
             ),
             output,
-            cli_actor="import_preview",
             classes_returned=classification.classes_returned,
         )
         return

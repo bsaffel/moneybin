@@ -95,7 +95,7 @@ def sql_query_command(
     # render_or_json stays inside handle_cli_errors so a rendering/serialization
     # failure (e.g. an unusual DuckDB column type) surfaces as a clean CLI error
     # envelope, not an unhandled traceback.
-    with handle_cli_errors(cli_actor="sql_query"):
+    with handle_cli_errors():
         with get_database(read_only=True) as db:
             result = execute_sql_query(
                 db, query, max_rows=get_max_rows(), pdf_row_gate=allow_pdf_rows
@@ -132,7 +132,6 @@ def sql_query_command(
             envelope,
             output,
             json_fields=json_fields,
-            cli_actor="sql_query",
             classes_returned=result.classes_returned,
         )
         if output == OutputFormat.JSON:
